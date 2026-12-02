@@ -636,6 +636,8 @@ pub struct InstanceConfig {
     #[serde(default)]
     pub ui_config: String,
     #[serde(default)]
+    pub ui_agent: bool,
+    #[serde(default)]
     pub ui_mcp_proxy: bool,
     #[serde(default)]
     pub agent: bool,
@@ -1083,6 +1085,7 @@ impl Default for InstanceConfig {
             offline: false,
             ui_config_file: String::new(),
             ui_config: String::new(),
+            ui_agent: false,
             ui_mcp_proxy: false,
             agent: false,
             tools_runtime: String::new(),

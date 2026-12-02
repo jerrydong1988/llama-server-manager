@@ -3,6 +3,7 @@ import { engineBuildNumber, speculativeBackendSamplingSupport, type ParameterEng
 import {
   draftContextEnabled,
   draftSamplingEnabled,
+  llamaUiEnabled,
   ngramCacheEnabled,
   projectorEnabled,
   reasoningBudgetEnabled,
@@ -168,6 +169,7 @@ export const PARAMETER_CATALOG: Partial<Record<keyof InstanceConfig, ParameterDe
   fit_ctx: { flags: ['--fit-ctx', '-fitc'], dependency: config => fitEnabled(config) },
 
   backend_sampling: { flags: ['--backend-sampling', '-bs'], dependency: backendSamplingCompatible },
+  ui_agent: { flags: ['--ui-agent'], dependency: (config, isEmbedding) => !isEmbedding && llamaUiEnabled(config) },
   tools: { flags: ['--tools'], dependency: (config, isEmbedding) => !isEmbedding && config.jinja },
   agent: { flags: ['--agent', '--no-agent', '-ag', '-no-ag'], dependency: (config, isEmbedding) => !isEmbedding && config.jinja },
   tools_runtime: { flags: ['--tools-runtime'], dependency: (config, isEmbedding) => !isEmbedding && config.jinja && toolsEnabled(config) },

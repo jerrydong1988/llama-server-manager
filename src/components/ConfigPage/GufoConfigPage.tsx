@@ -122,7 +122,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     const store = useAppStore.getState()
     const previous = store.instances.find(item => item.id === instance.id)?.config
     try {
-      if (draftTokensIgnored === undefined) await store.probeEngineCapabilities(engine.id)
+      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 4) await store.probeEngineCapabilities(engine.id)
       const preview = await store.generateCommand(local, engine.exe)
       setCommand(preview.command.map((arg, index, all) => all[index - 1] === '--api-key' ? '"***"' : JSON.stringify(arg)).join(' '))
       if (!persist) return
@@ -181,6 +181,12 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             {field('ctx_size', copy.context, true)}{field('n_predict', copy.maxTokens, true)}
             {gufoField('startup_timeout_seconds', copy.timeout, true)}
           </div>
+          {(local.api_key || instance.config.api_key || engine?.capabilities?.supportedFlags.includes('--api-key')) && <div className="grid gap-2 text-sm">
+            <label htmlFor={`${id}-engine-key`} className="font-medium">{copy.engineKey}</label>
+            <TextInput id={`${id}-engine-key`} type="password" autoComplete="off" aria-describedby={`${id}-engine-key-hint`}
+              value={local.api_key} onChange={event => set('api_key', event.target.value)} />
+            <span id={`${id}-engine-key-hint`} className="text-ui-muted">{copy.engineKeyHint}</span>
+          </div>}
         </GufoSection>
         <GufoSection id={`${id}-speculation`} title={copy.speculationSection}>
           <div className={`grid items-end gap-4 ${local.gufo.speculative === 'off' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>

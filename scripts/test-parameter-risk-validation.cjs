@@ -71,6 +71,10 @@ const entry = `
 
   // External draft sources supplied through custom args satisfy draft modes.
   assert.equal(has('warnA3', { spec_type: 'draft-simple' }), true)
+  for (const spec_type of ['draft-dflash2', 'draft-lilicorr']) {
+    assert.equal(has('warnA3', { spec_type }), true)
+    assert.equal(has('warnA3', { spec_type, draft_model_path: 'draft.gguf' }), false)
+  }
   assert.equal(has('warnA3', { spec_type: 'draft-simple', custom_args: ['--spec-draft-hf owner/model'] }), false)
   assert.equal(has('warnA3', { spec_type: 'draft-dflash', custom_args: ['--spec-draft-model draft.gguf'] }), false)
 
@@ -142,6 +146,11 @@ const entry = `
   assert.equal(has('warnToolsRuntimeInvalid', { tools_runtime: 'docker:ubuntu:24.04' }), false)
   assert.equal(has('warnPrivilegedToolsExposure', { tools: 'all', host: '0.0.0.0' }), true)
   assert.equal(has('warnPrivilegedToolsExposure', { agent: true, cors_origins: '*' }), true)
+  assert.equal(has('warnPrivilegedToolsExposure', { ui_agent: true, cors_origins: '*' }), false)
+  const browserAgent = config({ ui_agent: true, no_ui: true, explicit_overrides: ['ui_agent'] })
+  assert.equal(getActiveParams(browserAgent, false).has('ui_agent'), true)
+  browserAgent.explicit_overrides.push('no_ui')
+  assert.equal(getActiveParams(browserAgent, false).has('ui_agent'), false)
   assert.equal(has('warnPrivilegedToolsExposure', { mcp_servers_config: 'mcp.json' }), false)
   assert.equal(has('warnSamplerDefinitionsConflict', { samplers: 'top_k', sampler_seq: 'k' }), true)
 
@@ -191,7 +200,7 @@ const entry = `
   assert.equal(has('warnD1', { custom_args: ['--temp=0.5'] }), true)
   assert.equal(has('warnD1', { custom_args: ['--connect'] }), true)
   assert.equal(has('warnD1', { custom_args: ['--connect-code=example'] }), true)
-  for (const flag of ['--ple', '--shard', '--allow-unauthenticated-tools', '--media-allow-private-urls']) {
+  for (const flag of ['--ple', '--shard', '--allow-unauthenticated-tools', '--media-allow-private-urls', '--ui-mcp-proxy-allow-private-urls']) {
     assert.equal(has('warnD1', { custom_args: [flag + '=value'] }), true, flag)
     assert.equal(has('warnD1', { custom_args: [flag + ' value'] }), true, flag)
   }

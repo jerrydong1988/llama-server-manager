@@ -17,6 +17,10 @@ export function projectorEnabled(config: InstanceConfig, isEmbedding = config.em
     || Boolean(config.mmproj_url.trim())
 }
 
+export function llamaUiEnabled(config: InstanceConfig): boolean {
+  return !config.no_ui || config.explicit_overrides?.includes('no_ui') === false
+}
+
 export function speculativeType(config: InstanceConfig): string {
   const type = normalizeSpeculativeTypes(config.spec_type)
   return type === 'none' ? '' : type

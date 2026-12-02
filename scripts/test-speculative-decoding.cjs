@@ -74,6 +74,7 @@ const entry = `
   assert.equal(isSpeculativeDecodingConfigured({ spec_type: 'none,ngram-mod' }), false)
   assert.deepEqual(parseSpeculativeTypes(' ngram-mod, draft-mtp,ngram-mod '), ['ngram-mod', 'draft-mtp'])
   assert.equal(normalizeSpeculativeTypes('draft-mtp,ngram-mod'), 'ngram-mod,draft-mtp')
+  assert.equal(normalizeSpeculativeTypes('draft-lilicorr,draft-dflash2,draft-dspark'), 'draft-dspark,draft-dflash2,draft-lilicorr')
   assert.equal(normalizeSpeculativeTypes('none,ngram-mod'), 'none')
   assert.equal(hasSpeculativeType('ngram-mod,draft-mtp', 'draft-mtp'), true)
   assert.equal(hasDraftSpeculativeType('ngram-mod,draft-mtp'), true)

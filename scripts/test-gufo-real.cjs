@@ -1,5 +1,5 @@
 // Explicit opt-in, real Manager CLI/MCP + Gufo test. All writable state is under --root.
-// node scripts/test-gufo-real.cjs --root ABS --launcher ABS [--context 32768] [--profile debug]
+// node scripts/test-gufo-real.cjs --root ABS --launcher ABS [--engine ABS] [--context 32768] [--cache-disk-gib N] [--profile debug]
 const fs = require('node:fs')
 const path = require('node:path')
 const net = require('node:net')
@@ -11,9 +11,10 @@ for (const key of ['root', 'launcher']) assert.ok(args[key] && path.isAbsolute(a
 assert.ok(!fs.existsSync(args.root), 'use a new validation root to preserve previous evidence')
 fs.mkdirSync(args.root, { recursive: true })
 const data = path.join(args.root, 'data')
-const authKey = args.extended ? 'isolated-gufo-engine-acceptance-key' : ''
+let authKey = ''
 const source = JSON.parse(fs.readFileSync(args.launcher, 'utf8'))
-const enginePath = source.launcher.executable
+const enginePath = args.engine || source.launcher.executable
+assert.ok(path.isAbsolute(enginePath), 'select an absolute Gufo executable path')
 const bin = args.bin || path.resolve('src-tauri/target', args.profile || 'debug')
 const client = managementClient({ cli: path.join(bin, 'lsm.exe'), app: path.join(bin, 'llama-server-manager.exe'), data, timeout: 900000 })
 const report = { started_at: new Date().toISOString(), engine: enginePath, context: Number(args.context || 32768), data, checks: [] }
@@ -77,22 +78,33 @@ async function main() {
   await client.mutate('engines.probe', { id: engine.id })
   const probed = (await client.call('engines.list')).engines.find(e => e.id === engine.id)
   assert.equal(probed.capabilities.status, 'detected')
-  assert.match(probed.version, /0\.28\.1/)
-  record('engine_discovery_and_probe', { id: engine.id, version: probed.version, kind: probed.kind })
+  assert.match(probed.version, /^gufo version \S+/i)
+  const flags = probed.capabilities.supportedFlags
+  for (const flag of ['--model', '--port', '--context', '--served-model-name', '--speculative']) assert.ok(flags.includes(flag), flag)
+  if (args.extended && flags.includes('--api-key')) authKey = 'isolated-gufo-engine-acceptance-key'
+  record('engine_discovery_and_probe', { id: engine.id, version: probed.version, kind: probed.kind,
+    sha256: before[enginePath], native_api_key: flags.includes('--api-key'), model_owned_drafts: probed.capabilities.gufoDraftTokensIgnored })
   mcp = await client.mcp()
   for (const [index, preset] of (args['only-llama'] ? [] : source.presets).entries()) {
     const s = preset.settings, id = `gufo-real-${index}`, port = await freePort()
     ids.push(id); ports.push(port)
+    const preserveThinking = s.preserve_thinking ?? true
+    assert.ok([true, false, 'on', 'off'].includes(preserveThinking), 'Select an explicit preserve-thinking value for the managed Gufo preset')
     const config = { engine_kind: 'gufo', engine_id: engine.id, name: preset.name, model_path: s.model, mmproj_path: s.mmproj,
       alias: s.served_model_name, api_key: authKey, host: '127.0.0.1', port, ctx_size: report.context, n_predict: s.max_tokens,
       temp: s.temperature, top_k: s.top_k, top_p: s.top_p, min_p: s.min_p, seed: s.seed, repeat_penalty: s.repeat_penalty,
       repeat_last_n: s.repeat_last_n, presence_penalty: s.presence_penalty, frequency_penalty: s.frequency_penalty,
       gufo: { model_family: s.model_family, speculative: s.speculative, mtp_model: s.mtp_model, dflash_model: s.dflash_model,
-        draft_tokens: s.draft_tokens, sessions: 1, think: s.think, reasoning_effort: s.reasoning_effort, preserve_thinking: s.preserve_thinking,
-        cache_ram_mode: 'auto', cache_ram_gib: 4, cache_disk: true, cache_disk_gib: s.cache_disk_gib, startup_timeout_seconds: 600 } }
+        draft_tokens: s.draft_tokens, sessions: 1, think: s.think, reasoning_effort: s.reasoning_effort, reasoning_budget: s.reasoning_budget ?? -1,
+        preserve_thinking: preserveThinking === true || preserveThinking === 'on',
+        cache_ram_mode: 'auto', cache_ram_gib: 4, cache_disk: true, cache_disk_gib: Number(args['cache-disk-gib'] ?? s.cache_disk_gib), startup_timeout_seconds: 600 } }
     await client.mutate('instances.create', { id, config, revision: (await client.call('service.status')).revision })
     const preview = await mcp.tool('instances.validate', { id })
     assert.ok(preview.command.includes('--speculative'))
+    if (['mtp', 'dflash2'].includes(s.speculative)) {
+      assert.equal(preview.command.includes('--draft-tokens'), !probed.capabilities.gufoDraftTokensIgnored)
+    }
+    assert.equal(preview.command.includes('--api-key'), Boolean(authKey))
     const cache = preview.command[preview.command.indexOf('--cache-disk') + 1]
     const relativeCache = path.relative(path.toNamespacedPath(data), path.toNamespacedPath(cache))
     assert.ok(relativeCache && !relativeCache.startsWith('..') && !path.isAbsolute(relativeCache), cache)
@@ -113,8 +125,11 @@ async function main() {
     }
     assert.equal(health.health, 'ok', 'Manager readiness timeout')
     const props = await request(port, '/props')
-    assert.match(props.build_info, /408a043/)
+    const ready = await request(port, '/ready')
+    assert.equal(ready.status, 'ready')
+    assert.equal(ready.model, s.served_model_name)
     assert.equal(props.default_generation_settings.n_ctx, report.context)
+    record('model_identity', { id, model: ready.model, build_info: props.build_info ?? null, context: report.context })
     const body = { model: s.served_model_name, messages: [{ role: 'user', content: 'Compute 6 times 7. Reply only with the number.' }], reasoning_effort: 'none', max_tokens: 32, temperature: 0, seed: 42 }
     const answer = await request(port, '/v1/chat/completions', body)
     assert.match(answer.choices[0].message.content, /42/)

@@ -16,6 +16,7 @@ const MAX_PROBE_STREAM_BYTES: usize = 512 * 1024;
 const MIN_CONFIDENT_FLAG_COUNT: usize = 10;
 // Revision 3 also records the per-option KV type enums from --help.
 const REPORTED_DEFAULTS_VERSION: u8 = 3;
+const GUFO_HELP_VERSION: u8 = 4; // Includes declarations from both serve and serve llm.
 const CONTEXT_CHECKPOINT_HELP_MARKER: &str = "path to save slot kv cache and context checkpoints";
 #[cfg(test)]
 #[path = "engine_capabilities_b12469_tests.rs"]
@@ -864,7 +865,8 @@ pub(crate) fn capabilities_match_executable(
 ) -> bool {
     capabilities.persistence_revision == PERSISTENCE_REVISION
         && (crate::gufo::EngineKind::for_executable(executable) != crate::gufo::EngineKind::Gufo
-            || capabilities.gufo_draft_tokens_ignored.is_some())
+            || (capabilities.gufo_draft_tokens_ignored.is_some()
+                && capabilities.reported_defaults_version >= GUFO_HELP_VERSION))
         && !capabilities.executable_fingerprint.is_empty()
         && capabilities.executable_fingerprint == executable_fingerprint(executable)
         && (capabilities.persistence_profile.is_none() ||
@@ -878,10 +880,19 @@ pub(crate) fn capabilities_match_executable(
 fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
     let fingerprint_before = executable_fingerprint(&engine.exe);
     let version_output = run_bounded(&engine.exe, "--version");
-    let help_output = if engine.kind == crate::gufo::EngineKind::Gufo {
-        run_bounded_args(&engine.exe, &["serve", "llm", "--help"])
+    let is_gufo = engine.kind == crate::gufo::EngineKind::Gufo;
+    let help_output = if is_gufo {
+        let mut llm = run_bounded_args(&engine.exe, &["serve", "llm", "--help"]);
+        if !llm.timed_out && llm.error.is_none() {
+            let server = run_bounded_args(&engine.exe, &["serve", "--help"]);
+            llm.timed_out = server.timed_out;
+            llm.error = server.error;
+            llm.text.push('\n');
+            llm.text.push_str(&server.text);
+        }
+        llm
     } else { run_bounded(&engine.exe, "--help") };
-    let supported_flags = extract_supported_flags(&help_output.text);
+    let supported_flags = if is_gufo { crate::gufo::help_flags(&help_output.text) } else { extract_supported_flags(&help_output.text) };
     let reported_defaults = extract_reported_defaults(&help_output.text);
     let speculative_types = extract_speculative_types(&help_output.text);
     let kv_cache_types = extract_kv_cache_types(&help_output.text);
@@ -947,7 +958,7 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         gufo_draft_tokens_ignored: (engine.kind == crate::gufo::EngineKind::Gufo)
             .then(|| crate::gufo::draft_tokens_ignored(&help_output.text)),
         reported_defaults,
-        reported_defaults_version: REPORTED_DEFAULTS_VERSION,
+        reported_defaults_version: if is_gufo { GUFO_HELP_VERSION } else { REPORTED_DEFAULTS_VERSION },
         speculative_types,
         kv_cache_types,
         context_checkpoint_persistence,
@@ -1176,6 +1187,8 @@ fn known_flag_value_count(flag: &str) -> Option<usize> {
         | "--cors-credentials"
         | "--no-cors-credentials"
         | "--ui-mcp-proxy"
+        | "--ui-agent"
+        | "--ui-mcp-proxy-allow-private-urls"
         | "--allow-unauthenticated-tools"
         | "--media-allow-private-urls"
         | "--agent"
@@ -1273,14 +1286,15 @@ pub(crate) fn unsupported_command_flags(
             }
             continue;
         }
-        // Older/forked engines can advertise the flag without printing its enum.
-        // Preserve the historical flag-level behavior unless the engine supplied
-        // an authoritative value list; checkpoint eligibility remains stricter.
-        if !fully_detected || group.flag != "--spec-type" || reported_speculative_types.is_empty() {
+        if group.flag != "--spec-type" {
             continue;
         }
         for speculative_type in crate::speculative::parse_speculative_types(value) {
-            if !reported_speculative_types.contains(&speculative_type) {
+            // Older help may omit the enum. Preserve legacy modes, but require
+            // positive evidence before sending the two v1.1 draft modes.
+            let needs_evidence = matches!(speculative_type.as_str(), "draft-dflash2" | "draft-lilicorr");
+            let reported = fully_detected && reported_speculative_types.contains(&speculative_type);
+            if !reported && (needs_evidence || (fully_detected && !reported_speculative_types.is_empty())) {
                 unsupported.insert(format!("--spec-type={speculative_type}"));
             }
         }
@@ -1738,6 +1752,9 @@ mod tests {
         assert!(!capabilities_match_executable(executable, &caps));
         for ignored in [false, true] {
             caps.gufo_draft_tokens_ignored = Some(ignored);
+            caps.reported_defaults_version = REPORTED_DEFAULTS_VERSION;
+            assert!(!capabilities_match_executable(executable, &caps));
+            caps.reported_defaults_version = GUFO_HELP_VERSION;
             assert!(capabilities_match_executable(executable, &caps));
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -1978,6 +1995,22 @@ mod tests {
 
         capabilities.speculative_types.clear();
         assert!(unsupported_command_flags(&command, &capabilities).is_empty());
+    }
+
+    #[test]
+    fn v11_draft_modes_require_an_explicit_engine_enum() {
+        for mode in ["draft-dflash2", "draft-lilicorr"] {
+            let command = vec!["llama-server".into(), format!("--spec-type={mode}")];
+            let mut caps = detected(&["--spec-type"]);
+            let unsupported = vec![format!("--spec-type={mode}")];
+            assert_eq!(unsupported_command_flags(&command, &caps), unsupported);
+            caps.speculative_types.push("draft-dflash".into());
+            assert_eq!(unsupported_command_flags(&command, &caps), unsupported);
+            caps.speculative_types.push(mode.into());
+            assert!(unsupported_command_flags(&command, &caps).is_empty());
+            caps.status = "partial".into();
+            assert_eq!(unsupported_command_flags(&command, &caps), unsupported);
+        }
     }
 
     #[test]

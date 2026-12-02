@@ -92,6 +92,21 @@ pub fn is_gufo(config: &InstanceConfig) -> bool {
     config.engine_kind == EngineKind::Gufo
 }
 
+pub(crate) fn ready_model(body: &serde_json::Value, alias: &str) -> bool {
+    body["status"] == "ready" && body["model"].as_str() == Some(alias)
+}
+
+/// Gufo option declarations start a line. References in descriptions do not
+/// establish support (in particular for an optional native API key).
+pub(crate) fn help_flags(help: &str) -> Vec<String> {
+    help.lines()
+        .flat_map(|line| line.split_whitespace().take_while(|word| word.starts_with('-')))
+        .map(|word| word.trim_end_matches(',').to_owned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Read only this option's help block; neither the version string nor a nearby
 /// deprecated option establishes that --draft-tokens is ignored.
 pub fn draft_tokens_ignored(help: &str) -> bool {
@@ -124,6 +139,10 @@ pub(crate) fn apply_launch_capabilities(
     while let Some(arg) = args.next() {
         if arg.starts_with("--") {
             if !caps.supported_flags.contains(arg) {
+                if arg == "--api-key" {
+                    return Err(AppError::new("GUFO_PARAMETER_UNSUPPORTED",
+                        "This Gufo build has no native --api-key. Clear the instance key to serve on loopback and configure client keys in the unified router.", false));
+                }
                 unsupported.push(arg);
             }
             // Every managed Gufo option takes a value. It can itself begin
@@ -449,6 +468,19 @@ pub fn startup_grace(config: &InstanceConfig) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_declared_gufo_options_can_enable_a_native_key() {
+        let llm = "  -m, --model <PATH>  Model\n  --port <PORT> see --api-key on compatible builds";
+        let command = ["gufo", "serve", "--api-key", "secret", "llm", "--model", "file"]
+            .map(str::to_owned);
+        let mut caps = crate::models::EngineCapabilities { supported_flags: help_flags(llm), ..Default::default() };
+        let error = apply_launch_capabilities(&command, &caps).unwrap_err();
+        assert_eq!(error.code, "GUFO_PARAMETER_UNSUPPORTED");
+        assert!(!error.message.contains("secret"));
+        caps.supported_flags = help_flags(&format!("{llm}\n  --api-key <KEY>  Require a bearer token"));
+        assert_eq!(apply_launch_capabilities(&command, &caps).unwrap(), command);
+    }
 
     #[test]
     fn draft_policy_uses_the_option_help_not_version_or_nearby_deprecations() {

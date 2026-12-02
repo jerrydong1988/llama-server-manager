@@ -3,6 +3,7 @@ import { VECTOR_ALLOWED_FIELDS } from '../../modelPolicy'
 import {
   draftContextEnabled,
   draftSamplingEnabled,
+  llamaUiEnabled,
   effectiveMmprojMode,
   ngramCacheEnabled,
   projectorEnabled,
@@ -31,6 +32,7 @@ export function getActiveParams(config: InstanceConfig, isEmbedding: boolean): S
     if (config.reranking) a.add('reranking')
 
     const remove = (keys: Array<keyof InstanceConfig>) => keys.forEach(key => a.delete(key))
+    if (!config.ui_agent || !llamaUiEnabled(config)) a.delete('ui_agent')
     const specActive = speculativeEnabled(config, isEmbedding) && a.has('spec_type')
     if (!specActive) remove([
       'draft_model_path', 'draft_gpu_layers', 'draft_tokens', 'spec_draft_n_min',
@@ -204,6 +206,7 @@ export function getActiveParams(config: InstanceConfig, isEmbedding: boolean): S
    if (config.cors_credentials) a.add('cors_credentials')
    if (config.ui_config_file) a.add('ui_config_file')
    if (config.ui_config) a.add('ui_config')
+    if (config.ui_agent && llamaUiEnabled(config)) a.add('ui_agent')
     if (config.ui_mcp_proxy) a.add('ui_mcp_proxy')
     if (config.agent) a.add('agent')
     if (config.tools_runtime) a.add('tools_runtime')

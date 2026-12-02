@@ -11,6 +11,8 @@ const RUNTIME_PRIORITY: &[&str] = &[
     "draft-mtp",
     "draft-dflash",
     "draft-dspark",
+    "draft-dflash2",
+    "draft-lilicorr",
 ];
 const REBUILDABLE_NGRAM_TYPES: &[&str] = &[
     "ngram-simple",
@@ -125,11 +127,16 @@ mod tests {
             "ngram-mod,draft-mtp"
         );
         assert_eq!(normalize_speculative_types("none,ngram-mod"), "none");
+        assert_eq!(normalize_speculative_types("draft-lilicorr,draft-dflash2,draft-dspark"),
+            "draft-dspark,draft-dflash2,draft-lilicorr");
         assert_eq!(normalize_speculative_types(""), "");
     }
 
     #[test]
     fn checkpoint_support_requires_engine_reported_types_and_full_draft_contexts() {
+        for kind in ["draft-dflash2", "draft-lilicorr"] {
+            assert!(!checkpoint_speculative_types_supported(kind, &[kind.into()], true));
+        }
         let engine_types = vec![
             "ngram-mod".to_string(),
             "ngram-cache".to_string(),

@@ -203,7 +203,7 @@ export interface InstanceConfig {
   host: string; port: number; api_key: string; api_key_file: string;
   ssl_key_file: string; ssl_cert_file: string; path_prefix: string; api_prefix: string;
   cors_origins: string; cors_methods: string; cors_headers: string; cors_credentials: string;
-  no_ui: boolean; offline: boolean; ui_config_file: string; ui_config: string; ui_mcp_proxy: boolean; agent: boolean;
+  no_ui: boolean; offline: boolean; ui_config_file: string; ui_config: string; ui_agent: boolean; ui_mcp_proxy: boolean; agent: boolean;
   tools_runtime: string; mcp_servers_config: string; mcp_servers_json: string;
   embedding: boolean; pooling: string; embd_normalize: number; reranking: boolean;
   metrics: boolean; props: boolean; slots_enabled: boolean;

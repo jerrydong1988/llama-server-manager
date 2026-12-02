@@ -319,6 +319,10 @@ Scan model assets and the Gufo installation, create an instance with that engine
 
 ![Gufo 模型文件、推测解码与思考设置 / Gufo model, speculation, and thinking controls](public/docs/guide/12-gufo-configuration.png)
 
+官方 Gufo 在回环地址提供免密服务。若从其他引擎继承了密钥，可在“服务与限制”中清空引擎密钥，再到统一路由设置客户端密钥。“测试连接”会核对 `/ready` 返回的模型名称与实例的 API 模型名。
+
+Official Gufo serves locally without a native API key. Clear an inherited engine key under Service & limits and configure client keys in the unified router. Test Connection checks that `/ready` identifies the configured API model.
+
 ### 思考预算与缓存 / Reasoning Budget and Cache
 
 - 思考预算为 `−1` 时不限，`0` 时不生成思考，正整数限制思考 Token 数；最大输出 Token 数仍约束思考与最终回答的总长度。旧配置默认保留 `−1`，Gufo 与 llama.cpp 的预算字段独立。
@@ -335,9 +339,13 @@ A reasoning budget of `−1` is unlimited, `0` disables reasoning, and a positiv
 
 This section applies to llama.cpp instances; Gufo uses the separate configuration described above.
 
-参数配置按当前实例保存，覆盖模型、生成、采样、性能、上下文、网络、鉴权、缓存、推测解码和多模型路由等结构化选项。程序会读取所选 `llama-server --help` 协商实际能力；当前上游稳定版 v1.0.0 基线跟踪 266 个参数条目。实例的主机字段仍填写单个监听地址，不支持逗号分隔的多地址列表。
+参数配置按当前实例保存，覆盖模型、生成、采样、性能、上下文、网络、鉴权、缓存、推测解码和多模型路由等结构化选项。程序会读取所选 `llama-server --help` 协商实际能力。当前上游稳定版 v1.1.0 基线跟踪 268 个参数条目。实例的主机字段填写单个监听地址。
 
-Configuration is stored per instance and covers structured options for models, generation, sampling, performance, context, networking, authentication, cache, speculative decoding, and routing. The app negotiates actual capabilities from the selected `llama-server --help`; the current stable upstream v1.0.0 baseline tracks 266 parameter entries. An instance's host field still accepts a single listen address, not a comma-separated list of addresses.
+Configuration is stored per instance and covers structured options for models, generation, sampling, performance, context, networking, authentication, cache, speculative decoding, and routing. The app negotiates actual capabilities from the selected `llama-server --help`. The current stable upstream v1.1.0 baseline tracks 268 parameter entries. The host field accepts one listen address per instance.
+
+v1.1.0 增加了“浏览器智能体”开关 `--ui-agent`，可单独开启 Llama Chat 的浏览器工具。MCP 代理访问私网地址需在手动启动命令中显式指定 `--ui-mcp-proxy-allow-private-urls` 并启用代理。推测解码新增 `draft-dflash2` 和 `draft-lilicorr`，需要匹配的草稿模型，且所选引擎须明确列出该类型。Inkling2、Inkling2 Loop、Raon1、Zaya1 和 Zonos3 按混合内存架构处理，启动时使用冷缓存。
+
+In v1.1.0, Browser agent (`--ui-agent`) enables browser tools in Llama Chat. Private MCP destinations require an enabled proxy and the explicit manual option `--ui-mcp-proxy-allow-private-urls`. The new `draft-dflash2` and `draft-lilicorr` modes require a matching draft model and a selected engine that advertises the mode. Managed checkpoint recovery uses a cold start for the newly classified Inkling2, Inkling2 Loop, Raon1, Zaya1 and Zonos3 hybrid architectures.
 
 v1.0.0 适配：主模型与草稿 KV 类型可选择 `f8_e4m3`，但所选引擎的完整能力探测必须明确列出该值；这不代表所有 GPU 后端或检查点组合已获验证。推理保留在继承状态下跟随引擎；v0.9.0 与 v1.0.0 源码均默认开启，本次仅补正旧 README 的过时说明。`--defrag-thold` / `-dt` 已移除，旧自定义命令在不支持它的引擎上会被阻止，不会自动删除配置。新增 `kimi-k31` hybrid 分类已受现有检查点限制覆盖。
 

@@ -25,6 +25,8 @@ export const SPECULATIVE_RUNTIME_PRIORITY = [
   'draft-mtp',
   'draft-dflash',
   'draft-dspark',
+  'draft-dflash2',
+  'draft-lilicorr',
 ] as const
 
 const runtimeRank = new Map<string, number>(

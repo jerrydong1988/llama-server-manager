@@ -1,4 +1,5 @@
 const en = {
+  engineKey: 'Engine API key', engineKeyHint: 'Official Gufo accepts local connections without a key. Clear this field for official builds. Set client keys in the unified router.',
   title: 'Gufo configuration', description: 'Configure a local Gufo LLM instance. Stop the instance before editing.',
   scope: 'Single session · Supports the unified API router. Gufo manages its own cache; llama.cpp checkpoint actions do not apply.',
   filesSection: 'Model files', serviceSection: 'Service & limits', speculationSection: 'Speculative decoding', thinkingSection: 'Thinking controls',
@@ -21,6 +22,7 @@ const en = {
   running: 'Stop this instance before changing its configuration.', loading: 'Loading model',
 }
 const zh: typeof en = {
+  engineKey: '引擎 API 密钥', engineKeyHint: '官方 Gufo 允许本机免密连接。使用官方构建时请清空此项，客户端密钥可在统一路由中设置。',
   title: 'Gufo 参数配置', description: '配置本地 Gufo 模型实例；修改前请先停止实例。',
   scope: '单会话 · 支持统一 API 路由。Gufo 管理自己的缓存，不使用 llama.cpp 检查点操作。',
   filesSection: '模型文件', serviceSection: '服务与容量', speculationSection: '推测解码', thinkingSection: '思考控制',

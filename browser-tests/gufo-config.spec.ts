@@ -1,5 +1,30 @@
 import { expect, test } from '@playwright/test'
 
+test('an inherited Gufo engine key can be cleared before saving an official build', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'en-US')
+    localStorage.setItem('lastTab', 'instances')
+  })
+  await page.goto('/?scenario=gufo')
+  await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    const store = useAppStore.getState()
+    const instance = store.instances.find((item: { id: string }) => item.id === 'browser-test-instance')
+    store.updateInstance(instance.id, { config: { ...instance.config, api_key: 'legacy-test-key' } })
+    useAppStore.setState({ engines: store.engines.map((engine: { capabilities: object }) => ({ ...engine,
+      capabilities: { ...engine.capabilities, supportedFlags: ['--model'], reportedDefaultsVersion: 4 } })) })
+  })
+  await page.getByRole('button', { name: 'Configure', exact: true }).last().click()
+  const field = page.getByLabel('Engine API key', { exact: true })
+  await expect(field).toHaveAttribute('type', 'password')
+  await field.fill('')
+  await expect(field).toBeVisible()
+  await page.getByRole('button', { name: 'Validate and save' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Configuration saved' })).toBeVisible()
+  await expect(field).toHaveCount(0)
+})
+
 for (const language of ['zh-CN', 'en-US']) {
   test(`Gufo model-controlled drafts preserve legacy values in ${language}`, async ({ page }, testInfo) => {
     await page.addInitScript(lang => {

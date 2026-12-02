@@ -67,7 +67,7 @@ export const KNOWN_FLAGS = new Set([
   '--path', '--api-prefix', '--cors-origins', '--cors-methods', '--cors-headers',
   '--cors-credentials', '--no-cors-credentials', '--ui', '--webui', '--no-ui', '--no-webui', '--offline',
   '--ui-config-file', '--webui-config-file', '--ui-config', '--webui-config',
-  '--ui-mcp-proxy', '--webui-mcp-proxy', '--no-ui-mcp-proxy', '--no-webui-mcp-proxy',
+  '--ui-agent', '--ui-mcp-proxy', '--webui-mcp-proxy', '--no-ui-mcp-proxy', '--no-webui-mcp-proxy',
   '--tools-runtime', '--mcp-servers-config', '--mcp-servers-json',
   '-ag', '--agent', '-no-ag', '--no-agent',
   // Embedding and server features
@@ -99,7 +99,7 @@ export const KNOWN_FLAGS = new Set([
 ])
 
 export const SECURITY_SENSITIVE_CUSTOM_FLAGS = new Set([
-  '--ple', '--shard', '--allow-unauthenticated-tools', '--media-allow-private-urls',
+  '--ple', '--shard', '--allow-unauthenticated-tools', '--media-allow-private-urls', '--ui-mcp-proxy-allow-private-urls',
   '--connect', '--connect-code',
   '--host', '--port', '--api-key', '--api-key-file', '--ssl-key-file', '--ssl-cert-file',
   '--path', '--api-prefix', '--cors-origins', '--cors-methods', '--cors-headers',
@@ -312,7 +312,7 @@ export function validateConfig(
   // External draft requirements, including sources supplied through the managed escape hatch.
   if (specActive) {
     const isDraftMtp = hasSpeculativeType(specType, 'draft-mtp')
-    const needsExternalDraft = ['draft-simple', 'draft-eagle3', 'draft-dflash', 'draft-dspark']
+    const needsExternalDraft = ['draft-simple', 'draft-eagle3', 'draft-dflash', 'draft-dspark', 'draft-dflash2', 'draft-lilicorr']
       .some(type => specTypes.includes(type))
     const hasExternalDraft = Boolean(config.draft_model_path.trim())
       || flags.has('--spec-draft-hf')
