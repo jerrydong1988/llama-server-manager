@@ -1025,7 +1025,8 @@ fn append_network_flags(config: &InstanceConfig, is_emb: bool, cmd: &mut Vec<Str
     if !config.ssl_cert_file.is_empty() {
         cmd.extend_from_slice(&["--ssl-cert-file".into(), config.ssl_cert_file.clone()]);
     }
-    if should_emit(config, "no_ui", config.no_ui) {
+    let emit_ui = should_emit(config, "no_ui", config.no_ui);
+    if emit_ui {
         cmd.push(if config.no_ui { "--no-ui" } else { "--ui" }.into());
     }
     if should_emit(config, "offline", config.offline) && config.offline {
@@ -1077,6 +1078,9 @@ fn append_network_flags(config: &InstanceConfig, is_emb: bool, cmd: &mut Vec<Str
             && !config.ui_config.is_empty()
         {
             cmd.extend_from_slice(&["--ui-config".into(), config.ui_config.clone()]);
+        }
+        if !(emit_ui && config.no_ui) && config.ui_agent && should_emit(config, "ui_agent", true) {
+            cmd.push("--ui-agent".into());
         }
         if should_emit(config, "ui_mcp_proxy", config.ui_mcp_proxy) && config.ui_mcp_proxy {
             cmd.push("--ui-mcp-proxy".into());
@@ -1931,6 +1935,7 @@ const SECURITY_SENSITIVE_CUSTOM_FLAGS: &[&str] = &[
     "--shard",
     "--allow-unauthenticated-tools",
     "--media-allow-private-urls",
+    "--ui-mcp-proxy-allow-private-urls",
     "--connect",
     "--connect-code",
     "--host",
@@ -2810,7 +2815,7 @@ pub(crate) fn probe_config_readiness(
     let mut request = client.get(format!("{endpoint}/ready")).timeout(std::time::Duration::from_secs(2));
     if !key.is_empty() { request = request.bearer_auth(key); }
     request.send().ok().filter(|r| r.status().is_success()).and_then(|r| r.json::<serde_json::Value>().ok())
-        .is_some_and(|v| v["status"] == "ready" && v["model"].as_str() == Some(config.alias.as_str()))
+        .is_some_and(|v| crate::gufo::ready_model(&v, &config.alias))
 }
 
 pub async fn generate_server_command(
@@ -4638,6 +4643,18 @@ pub async fn test_connection(
     };
     let scheme = effective_server_scheme(&launch_config);
     let prefix = launch_config.api_prefix.as_str();
+    if crate::gufo::is_gufo(&launch_config) {
+        let url = crate::utils::service_url(scheme, connect_host, endpoint_port, prefix, "/ready");
+        let body = http_get(&url, (!api_key.is_empty()).then_some(api_key.as_str()))
+            .timeout(std::time::Duration::from_secs(3)).send().await
+            .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
+            .json::<serde_json::Value>().await.map_err(|e| e.to_string())?;
+        return if crate::gufo::ready_model(&body, &launch_config.alias) {
+            Ok("✓ Gufo 模型已就绪".into())
+        } else {
+            Err("Gufo 尚未就绪或服务模型与实例配置不匹配".into())
+        };
+    }
     let health_url =
         crate::utils::service_url(scheme, connect_host, endpoint_port, prefix, "/health");
     let health_status = match http_get(
@@ -6764,6 +6781,8 @@ mod perf_parser_tests {
             "--connect-code=0123456789012345678901234567890123456789",
             "--allow-unauthenticated-tools",
             "--media-allow-private-urls",
+            "--ui-mcp-proxy-allow-private-urls",
+            "--ui-mcp-proxy-allow-private-urls=true",
             "--ple C:/outside/extra.gguf",
             "--ple=C:/outside/extra.gguf",
             "--shard C:/outside/extra.gguf",
@@ -6831,7 +6850,7 @@ mod perf_parser_tests {
         for (flag, value) in [("--moe-cache-cpu-share", "0.25"), ("--tts-lang", "en"), ("--tts-voice", "speaker")] {
             assert!(has_flag_value(&command, flag, value));
         }
-        for argument in ["--ple extra.gguf", "--shard=extra.gguf", "--allow-unauthenticated-tools", "--media-allow-private-urls"] {
+        for argument in ["--ple extra.gguf", "--shard=extra.gguf", "--allow-unauthenticated-tools", "--media-allow-private-urls", "--ui-mcp-proxy-allow-private-urls"] {
             let config = InstanceConfig {
                 launch_mode: "manual".into(),
                 manual_command: format!("-m model.gguf {argument}"),
@@ -6842,6 +6861,20 @@ mod perf_parser_tests {
         }
         let default = generate_normalized_command(&InstanceConfig::default(), "llama-server");
         assert!(!default.iter().any(|arg| ["--allow-unauthenticated-tools", "--media-allow-private-urls", "--ple", "--shard", "f8_e4m3"].contains(&arg.as_str())));
+    }
+
+    #[test]
+    fn browser_agent_follows_ui_intent_without_enabling_server_tools() {
+        let mut config = InstanceConfig {
+            ui_agent: true, no_ui: true, explicit_overrides: Some(vec!["ui_agent".into()]),
+            ..InstanceConfig::default()
+        };
+        let command = generate_normalized_command(&config, "llama-server");
+        assert!(command.iter().any(|arg| arg == "--ui-agent"));
+        assert!(!command.iter().any(|arg| matches!(arg.as_str(), "--agent" | "--tools" | "--ui-mcp-proxy")));
+        config.explicit_overrides.as_mut().unwrap().push("no_ui".into());
+        assert!(!generate_normalized_command(&config, "llama-server").iter().any(|s| s == "--ui-agent"));
+        assert!(!generate_normalized_command(&InstanceConfig::default(), "llama-server").iter().any(|s| s == "--ui-agent"));
     }
 
     #[test]

@@ -2,7 +2,7 @@ import type { InstanceConfig } from './types'
 
 export function defaultInstanceConfig(): InstanceConfig {
   return {
-    engine_kind: 'llama_cpp', gufo: { model_family: 'qwen38_flash_next', speculative: 'off', mtp_model: '', dflash_model: '',
+    engine_kind: 'llama_cpp', gufo: { model_family: 'qwen38_flash_next', enable_yarn: false, speculative: 'off', mtp_model: '', dflash_model: '',
       draft_tokens: 7, sessions: 1, think: 'on', reasoning_effort: 'auto', reasoning_budget: -1, preserve_thinking: true,
       cache_ram_mode: 'auto', cache_ram_gib: 4, cache_disk: false, cache_disk_gib: 10, startup_timeout_seconds: 600 },
     launch_mode: 'managed', manual_command: '', explicit_overrides: [],
@@ -38,7 +38,7 @@ export function defaultInstanceConfig(): InstanceConfig {
     host: '127.0.0.1', port: 8080, api_key: '', api_key_file: '',
     ssl_key_file: '', ssl_cert_file: '', path_prefix: '', api_prefix: '',
     cors_origins: '', cors_methods: '', cors_headers: '', cors_credentials: '',
-    no_ui: false, offline: false, ui_config_file: '', ui_config: '', ui_mcp_proxy: false, agent: false,
+    no_ui: false, offline: false, ui_config_file: '', ui_config: '', ui_agent: false, ui_mcp_proxy: false, agent: false,
     tools_runtime: '', mcp_servers_config: '', mcp_servers_json: '',
     embedding: false, pooling: '', embd_normalize: 2, reranking: false,
     metrics: true, props: true, slots_enabled: true,

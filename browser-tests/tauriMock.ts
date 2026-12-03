@@ -293,10 +293,14 @@ const instanceConfig: InstanceConfig = {
 }
 
 if (BROWSER_SCENARIO === 'gufo' || BROWSER_SCENARIO === 'gufo-delayed-config-save' || BROWSER_SCENARIO === 'preview-probe-gufo') {
+  model.context_length = 262_144
   engine.kind = 'gufo'
   engine.name = 'Gufo'
   engine.exe = 'C:\\browser-test\\engine\\gufo.exe'
-  if (engine.capabilities) engine.capabilities.gufoDraftTokensIgnored = false
+  if (engine.capabilities) {
+    engine.capabilities.gufoDraftTokensIgnored = false
+    engine.capabilities.supportedFlags.push('--enable-yarn')
+  }
   instanceConfig.engine_kind = 'gufo'
   instanceConfig.ctx_size = 32768
   instanceConfig.explicit_overrides = []

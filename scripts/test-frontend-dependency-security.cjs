@@ -63,7 +63,7 @@ async function main() {
   // GHSA-g3hv-75wg-m249: keep every lint/parser consumer on the bounded matcher.
   for (const consumer of ['eslint', '@eslint/config-array', '@typescript-eslint/typescript-estree']) {
     const consumerRequire = createRequire(require.resolve(consumer))
-    assert.equal(consumerRequire('minimatch/package.json').version, '11.0.3', consumer)
+    assert.equal(consumerRequire('minimatch/package.json').version, '11.0.8', consumer)
     const { minimatch } = consumerRequire('minimatch')
     assert.equal(minimatch('src/App.tsx', 'src/**/*.{ts,tsx}'), true, consumer)
     assert.equal(minimatch('src/icon.png', 'src/**/*.{ts,tsx}'), false, consumer)
@@ -74,7 +74,7 @@ async function main() {
   assert.equal(boundedGlob.error, undefined, String(boundedGlob.error))
   assert.equal(boundedGlob.status, 0, boundedGlob.stderr)
   for (const [location, metadata] of Object.entries(lock.packages)) {
-    if (location.endsWith('node_modules/minimatch')) assert.equal(metadata.version, '11.0.3')
+    if (location.endsWith('node_modules/minimatch')) assert.equal(metadata.version, '11.0.8')
     if (location.endsWith('node_modules/braces')) {
       assert.equal(metadata.link, true, location)
       assert.equal(metadata.resolved, 'vendor/braces', location)
@@ -156,8 +156,10 @@ async function main() {
 
 if (process.argv[2] === '--minimatch-adversarial') {
   const { Minimatch } = require('minimatch')
-  const expanded = new Minimatch(Array(24).fill('**/../a/b').join('/'), { optimizationLevel: 2, braceExpandMax: 64 })
-  assert.ok(expanded.set.length > 1 && expanded.set.length <= 64)
+  assert.throws(
+    () => new Minimatch(Array(24).fill('**/../a/b').join('/'), { optimizationLevel: 2, braceExpandMax: 64 }),
+    { name: 'RangeError', message: /^optimizationLevel 2: too many patterns/ },
+  )
   const normal = new Minimatch('**/../a/b/**/../c/d', { optimizationLevel: 2 })
   assert.equal(normal.match('../a/b/../c/d'), true)
   assert.equal(normal.match('x/a/b/y/c/d'), true)

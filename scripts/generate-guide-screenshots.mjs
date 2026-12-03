@@ -333,6 +333,7 @@ try {
       if (await navigation.getAttribute('aria-current') !== 'page') await navigation.click()
     }
     if (shot.scenario === 'gufo') {
+      await page.getByRole('button', { name: '384K', exact: true }).click()
       await page.getByLabel('思考预算（Token 数）', { exact: true }).fill('4096')
       await page.getByRole('combobox', { name: '推测解码', exact: true }).selectOption('mtp')
       await page.getByLabel('匹配的 MTP 模型', { exact: true }).fill('C:\\Models\\Qwen3.8-Flash-Next-MTP-Q4_0.gguf')

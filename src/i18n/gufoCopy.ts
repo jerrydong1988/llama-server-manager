@@ -1,4 +1,9 @@
 const en = {
+  enableYarn: 'Enable YaRN', contextPresets: 'Extended context presets',
+  yarnHint: (native: number) => `Input and output share the context limit. The native context is ${native.toLocaleString('en-US')} tokens. Select 384K or 512K to set the total and enable YaRN.`,
+  yarnUnsupported: 'The selected engine does not advertise --enable-yarn.',
+  yarnContextInvalid: (native: number) => `This model has a native context of ${native.toLocaleString('en-US')} tokens. Enable YaRN for a larger total, or turn it off at or below the native size.`,
+  engineKey: 'Engine API key', engineKeyHint: 'Official Gufo accepts local connections without a key. Clear this field for official builds. Set client keys in the unified router.',
   title: 'Gufo configuration', description: 'Configure a local Gufo LLM instance. Stop the instance before editing.',
   scope: 'Single session · Supports the unified API router. Gufo manages its own cache; llama.cpp checkpoint actions do not apply.',
   filesSection: 'Model files', serviceSection: 'Service & limits', speculationSection: 'Speculative decoding', thinkingSection: 'Thinking controls',
@@ -21,6 +26,11 @@ const en = {
   running: 'Stop this instance before changing its configuration.', loading: 'Loading model',
 }
 const zh: typeof en = {
+  enableYarn: '启用 YaRN', contextPresets: '长上下文预设',
+  yarnHint: (native: number) => `输入和输出共用上下文额度。原生上下文为 ${native.toLocaleString('zh-CN')} Token，选择 384K 或 512K 会设置总额度并开启 YaRN。`,
+  yarnUnsupported: '所选引擎未提供 --enable-yarn 参数。',
+  yarnContextInvalid: (native: number) => `该模型的原生上下文为 ${native.toLocaleString('zh-CN')} Token。超过此额度时请开启 YaRN，使用原生或更短上下文时请关闭 YaRN。`,
+  engineKey: '引擎 API 密钥', engineKeyHint: '官方 Gufo 允许本机免密连接。使用官方构建时请清空此项，客户端密钥可在统一路由中设置。',
   title: 'Gufo 参数配置', description: '配置本地 Gufo 模型实例；修改前请先停止实例。',
   scope: '单会话 · 支持统一 API 路由。Gufo 管理自己的缓存，不使用 llama.cpp 检查点操作。',
   filesSection: '模型文件', serviceSection: '服务与容量', speculationSection: '推测解码', thinkingSection: '思考控制',

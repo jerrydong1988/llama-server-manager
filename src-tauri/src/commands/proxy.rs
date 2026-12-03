@@ -2246,10 +2246,7 @@ async fn probe_target(
         fetch_target_json(&target, "/ready", &config)
             .await
             .and_then(|value| {
-                if value.get("status").and_then(serde_json::Value::as_str) == Some("ready")
-                    && value.get("model").and_then(serde_json::Value::as_str)
-                        == Some(target.upstream_model_id.as_str())
-                {
+                if crate::gufo::ready_model(&value, &target.upstream_model_id) {
                     Ok(value)
                 } else {
                     Err("Gufo model is not ready or its identity does not match".into())

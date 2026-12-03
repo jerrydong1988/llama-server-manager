@@ -47,11 +47,17 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     ? engine.capabilities.gufoDraftTokensIgnored ?? undefined : undefined
   const running = instance.status === 'running'
   const reasoningBudget = local.gufo.reasoning_budget ?? -1
-  const set = <K extends keyof InstanceConfig>(key: K, value: InstanceConfig[K]) => {
+  const flashNext = local.gufo.model_family === 'qwen38_flash_next'
+  const nativeContext = flashNext ? models.find(model => model.path === local.model_path)?.context_length : undefined
+  const yarnUnsupported = engine?.capabilities?.status === 'detected'
+    && (engine.capabilities.reportedDefaultsVersion ?? 0) >= 4
+    && !engine.capabilities.supportedFlags.includes('--enable-yarn')
+  const edit = (changes: Partial<InstanceConfig>) => {
     setSaved(false); setCommand(''); setError('')
     draft.editRevisionRef.current += 1
-    setLocal(current => current ? ({ ...current, [key]: value, explicit_overrides: [] }) : current)
+    setLocal(current => current ? ({ ...current, ...changes, explicit_overrides: [] }) : current)
   }
+  const set = <K extends keyof InstanceConfig>(key: K, value: InstanceConfig[K]) => edit({ [key]: value })
   const gufo = <K extends keyof GufoConfig>(key: K, value: GufoConfig[K]) => set('gufo', { ...local.gufo, [key]: value })
   const pathLabels: Record<GufoPathField, string> = {
     model_path: copy.model, mmproj_path: copy.projector, mtp_model: copy.mtp, dflash_model: copy.dflash,
@@ -95,16 +101,17 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <span className="font-medium leading-5">{label}</span>
       <SelectInput id={`${id}-${key}`} value={String(local.gufo[key])} onChange={event => {
         const value = event.target.value
-        set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off' } : {}) })
+        set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off', enable_yarn: false } : {}) })
       }} className="w-full">
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </SelectInput>
     </label>
   )
-  const checkbox = (key: 'preserve_thinking' | 'cache_disk', label: string) => (
+  const checkbox = (key: 'preserve_thinking' | 'cache_disk' | 'enable_yarn', label: string, disabled = false, hintId?: string) => (
     <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium">
       <input type="checkbox" className="h-4 w-4 shrink-0 accent-ui-positive focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ui-focus"
-        checked={local.gufo[key]} onChange={event => gufo(key, event.target.checked)} />{label}
+        checked={local.gufo[key] ?? false} disabled={disabled} aria-describedby={hintId}
+        onChange={event => gufo(key, event.target.checked)} />{label}
     </label>
   )
   const probeDraftPolicy = async () => {
@@ -117,12 +124,16 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const validate = async (persist: boolean) => {
     if (saving.current || running) return
     if (!engine) { setError(copy.missing); return }
+    if (nativeContext && engine.capabilities?.status === 'detected' && engine.capabilities.supportedFlags.includes('--enable-yarn')
+      && Boolean(local.gufo.enable_yarn) !== (local.ctx_size > nativeContext)) {
+      setError(copy.yarnContextInvalid(nativeContext)); return
+    }
     if (!Number.isSafeInteger(reasoningBudget) || reasoningBudget < -1) { setError(copy.reasoningBudgetInvalid); return }
     saving.current = true; draft.setSaveStage('validating'); setBusy(true); setError(''); setSaved(false)
     const store = useAppStore.getState()
     const previous = store.instances.find(item => item.id === instance.id)?.config
     try {
-      if (draftTokensIgnored === undefined) await store.probeEngineCapabilities(engine.id)
+      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 4) await store.probeEngineCapabilities(engine.id)
       const preview = await store.generateCommand(local, engine.exe)
       setCommand(preview.command.map((arg, index, all) => all[index - 1] === '--api-key' ? '"***"' : JSON.stringify(arg)).join(' '))
       if (!persist) return
@@ -181,6 +192,24 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             {field('ctx_size', copy.context, true)}{field('n_predict', copy.maxTokens, true)}
             {gufoField('startup_timeout_seconds', copy.timeout, true)}
           </div>
+          {flashNext && <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {checkbox('enable_yarn', copy.enableYarn, yarnUnsupported && !local.gufo.enable_yarn, `${id}-yarn-hint`)}
+              <div role="group" aria-label={copy.contextPresets} className="flex gap-2">
+                {[384, 512].map(k => <Button key={k} size="sm" variant="secondary" disabled={yarnUnsupported}
+                  className="min-h-9 aria-pressed:border-ui-focus"
+                  aria-pressed={local.gufo.enable_yarn === true && local.ctx_size === k * 1024}
+                  onClick={() => edit({ ctx_size: k * 1024, gufo: { ...local.gufo, enable_yarn: true } })}>{k}K</Button>)}
+              </div>
+            </div>
+            <p id={`${id}-yarn-hint`} className="text-sm leading-6 text-ui-muted">{copy.yarnHint(nativeContext || 262_144)}{yarnUnsupported && ` ${copy.yarnUnsupported}`}</p>
+          </div>}
+          {(local.api_key || instance.config.api_key || engine?.capabilities?.supportedFlags.includes('--api-key')) && <div className="grid gap-2 text-sm">
+            <label htmlFor={`${id}-engine-key`} className="font-medium">{copy.engineKey}</label>
+            <TextInput id={`${id}-engine-key`} type="password" autoComplete="off" aria-describedby={`${id}-engine-key-hint`}
+              value={local.api_key} onChange={event => set('api_key', event.target.value)} />
+            <span id={`${id}-engine-key-hint`} className="text-ui-muted">{copy.engineKeyHint}</span>
+          </div>}
         </GufoSection>
         <GufoSection id={`${id}-speculation`} title={copy.speculationSection}>
           <div className={`grid items-end gap-4 ${local.gufo.speculative === 'off' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>

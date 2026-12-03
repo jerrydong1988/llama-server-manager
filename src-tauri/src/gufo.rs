@@ -46,6 +46,7 @@ pub fn ensure_port_available(config: &InstanceConfig) -> AppResult<()> {
 #[serde(default, deny_unknown_fields)]
 pub struct GufoConfig {
     pub model_family: String,
+    pub enable_yarn: bool,
     pub speculative: String,
     pub mtp_model: String,
     pub dflash_model: String,
@@ -66,6 +67,7 @@ impl Default for GufoConfig {
     fn default() -> Self {
         Self {
             model_family: "qwen38_flash_next".into(),
+            enable_yarn: false,
             speculative: "off".into(),
             mtp_model: String::new(),
             dflash_model: String::new(),
@@ -92,6 +94,39 @@ pub fn is_gufo(config: &InstanceConfig) -> bool {
     config.engine_kind == EngineKind::Gufo
 }
 
+pub(crate) fn ready_model(body: &serde_json::Value, alias: &str) -> bool {
+    body["status"] == "ready" && body["model"].as_str() == Some(alias)
+}
+
+/// Gufo decides when to scale from the loaded model's native context. When
+/// the GGUF is in the inventory, catch inconsistent settings before loading it.
+pub(crate) fn validate_yarn_context(config: &InstanceConfig, models: &[crate::models::ModelInfo]) -> AppResult<()> {
+    if config.gufo.model_family != "qwen38_flash_next" {
+        return Ok(());
+    }
+    let native = models.iter()
+        .find(|model| crate::path_utils::paths_equal(Path::new(&model.path), Path::new(&config.model_path)))
+        .and_then(|model| model.context_length)
+        .filter(|&size| size > 0);
+    if let Some(native) = native {
+        if config.gufo.enable_yarn != (config.ctx_size > native) {
+            return Err(invalid(format!("Flash-Next 的原生上下文为 {native} Token。超过该长度时请开启 YaRN，使用原生长度或更短上下文时请关闭 YaRN。")));
+        }
+    }
+    Ok(())
+}
+
+/// Gufo option declarations start a line. References in descriptions do not
+/// establish support (in particular for an optional native API key).
+pub(crate) fn help_flags(help: &str) -> Vec<String> {
+    help.lines()
+        .flat_map(|line| line.split_whitespace().take_while(|word| word.starts_with('-')))
+        .map(|word| word.trim_end_matches(',').to_owned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Read only this option's help block; neither the version string nor a nearby
 /// deprecated option establishes that --draft-tokens is ignored.
 pub fn draft_tokens_ignored(help: &str) -> bool {
@@ -114,6 +149,11 @@ pub fn draft_tokens_ignored(help: &str) -> bool {
     description.to_ascii_lowercase().contains("deprecated and ignored")
 }
 
+// Skip option values even when a key or model alias looks like another switch.
+fn takes_value(arg: &str) -> bool {
+    arg.starts_with("--") && arg != "--enable-yarn"
+}
+
 pub(crate) fn apply_launch_capabilities(
     command: &[String],
     caps: &crate::models::EngineCapabilities,
@@ -124,11 +164,15 @@ pub(crate) fn apply_launch_capabilities(
     while let Some(arg) = args.next() {
         if arg.starts_with("--") {
             if !caps.supported_flags.contains(arg) {
+                if arg == "--api-key" {
+                    return Err(AppError::new("GUFO_PARAMETER_UNSUPPORTED",
+                        "This Gufo build has no native --api-key. Clear the instance key to serve on loopback and configure client keys in the unified router.", false));
+                }
                 unsupported.push(arg);
             }
-            // Every managed Gufo option takes a value. It can itself begin
-            // with "--", including for --api-key and --served-model-name.
-            args.next();
+            if takes_value(arg) {
+                args.next();
+            }
         }
     }
     if !unsupported.is_empty() {
@@ -141,8 +185,6 @@ pub(crate) fn apply_launch_capabilities(
 pub fn command_for_draft_policy(command: &[String], ignored: bool) -> Vec<String> {
     let mut command = command.to_vec();
     if !ignored { return command; }
-    // prepare() emits only value-taking long options. Skip their values so a
-    // literal alias or API key equal to --draft-tokens cannot be removed.
     let mut index = 1;
     while index < command.len() {
         if command[index] == "--draft-tokens" {
@@ -150,7 +192,7 @@ pub fn command_for_draft_policy(command: &[String], ignored: bool) -> Vec<String
             command.drain(index..end);
             break;
         }
-        index += if command[index].starts_with("--") { 2 } else { 1 };
+        index += if takes_value(&command[index]) { 2 } else { 1 };
     }
     command
 }
@@ -264,6 +306,9 @@ pub fn prepare(
         ));
     }
     let g = &config.gufo;
+    if g.enable_yarn && g.model_family != "qwen38_flash_next" {
+        return Err(invalid("Gufo YaRN context extension requires Qwen3.8-Flash-Next"));
+    }
     // Keep JSON numbers lossless through the JavaScript configuration editor.
     if !(-1..=9_007_199_254_740_991).contains(&g.reasoning_budget) {
         return Err(invalid(
@@ -346,9 +391,14 @@ pub fn prepare(
     if !config.api_key.is_empty() {
         command.extend(["--api-key".into(), config.api_key.clone()]);
     }
-    command.extend(["llm".into(), "--model".into(), config.model_path.clone()]);
+    command.extend([
+        "llm".into(), "--model".into(), config.model_path.clone(),
+        "--context".into(), config.ctx_size.to_string(),
+    ]);
+    if g.enable_yarn {
+        command.push("--enable-yarn".into());
+    }
     for (flag, value) in [
-        ("--context", config.ctx_size.to_string()),
         ("--max-tokens", config.n_predict.to_string()),
         ("--served-model-name", config.alias.clone()),
         ("--think", g.think.clone()),
@@ -451,6 +501,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_declared_gufo_options_can_enable_a_native_key() {
+        let llm = "  -m, --model <PATH>  Model\n  --port <PORT> see --api-key on compatible builds";
+        let command = ["gufo", "serve", "--api-key", "secret", "llm", "--model", "file"]
+            .map(str::to_owned);
+        let mut caps = crate::models::EngineCapabilities { supported_flags: help_flags(llm), ..Default::default() };
+        let error = apply_launch_capabilities(&command, &caps).unwrap_err();
+        assert_eq!(error.code, "GUFO_PARAMETER_UNSUPPORTED");
+        assert!(!error.message.contains("secret"));
+        caps.supported_flags = help_flags(&format!("{llm}\n  --api-key <KEY>  Require a bearer token"));
+        assert_eq!(apply_launch_capabilities(&command, &caps).unwrap(), command);
+    }
+
+    #[test]
     fn draft_policy_uses_the_option_help_not_version_or_nearby_deprecations() {
         for help in [
             "  -d, --draft-tokens <N> Deprecated and ignored: each model sets its draft length\n",
@@ -489,6 +552,65 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(apply_launch_capabilities(&command, &caps).unwrap(), expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn flash_next_yarn_emits_one_switch_and_keeps_the_output_limit_independent() {
+        let root = std::env::temp_dir().join(format!("lsm-gufo-yarn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let model = root.join("flash-next.gguf");
+        std::fs::write(&model, b"GGUF").unwrap();
+        let mut config = InstanceConfig {
+            id: "yarn-test".into(), engine_kind: EngineKind::Gufo,
+            model_path: model.to_string_lossy().into_owned(), ctx_size: 262_144, n_predict: 127,
+            ..Default::default()
+        };
+        let inventory = [serde_json::from_value(serde_json::json!({
+            "id": "flash", "name": "flash", "path": config.model_path, "size": 4,
+            "context_length": 262144, "has_mtp_head": true, "file_type": "gguf"
+        })).unwrap()];
+        let legacy: GufoConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.enable_yarn);
+        assert_eq!(serde_json::to_value(legacy).unwrap()["enable_yarn"], false);
+        assert!(validate_yarn_context(&config, &inventory).is_ok());
+        assert!(!prepare(config.clone(), "gufo.exe").unwrap().1.iter().any(|arg| arg == "--enable-yarn"));
+        config.gufo.enable_yarn = true;
+        assert!(validate_yarn_context(&config, &inventory).is_err());
+        for size in [393_216, 524_288] {
+            config.ctx_size = size;
+            assert!(validate_yarn_context(&config, &inventory).is_ok());
+            let (_, command) = prepare(config.clone(), "gufo.exe").unwrap();
+            assert!(command.windows(3).any(|v| v[0] == "--context" && v[1] == size.to_string() && v[2] == "--enable-yarn"));
+            assert_eq!(command.iter().filter(|s| *s == "--enable-yarn").count(), 1);
+            assert!(command.windows(2).any(|v| v == ["--max-tokens", "127"]));
+        }
+        config.gufo.enable_yarn = false;
+        assert!(validate_yarn_context(&config, &inventory).is_err());
+        config.gufo.model_family = "qwen38_27b".into();
+        assert!(validate_yarn_context(&config, &inventory).is_ok());
+        config.gufo.enable_yarn = true;
+        assert!(prepare(config, "gufo.exe").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn yarn_does_not_consume_the_next_option_or_misinterpret_literal_values() {
+        let command = ["gufo", "serve", "--api-key", "--enable-yarn", "llm", "--context", "393216",
+            "--enable-yarn", "--draft-tokens", "4", "--served-model-name", "--draft-tokens", "--max-tokens", "32"]
+            .map(str::to_owned);
+        let mut caps = crate::models::EngineCapabilities {
+            gufo_draft_tokens_ignored: Some(true),
+            supported_flags: ["--api-key", "--context", "--enable-yarn", "--served-model-name", "--max-tokens"].map(str::to_owned).to_vec(),
+            ..Default::default()
+        };
+        let validated = apply_launch_capabilities(&command, &caps).unwrap();
+        assert_eq!(validated, [&command[..8], &command[10..]].concat());
+        caps.supported_flags.retain(|flag| flag != "--served-model-name");
+        assert!(apply_launch_capabilities(&command, &caps).unwrap_err().message.contains("--served-model-name"));
+        caps.supported_flags.retain(|flag| flag != "--enable-yarn");
+        assert!(apply_launch_capabilities(&command, &caps).unwrap_err().message.contains("--enable-yarn"));
+        assert!(apply_launch_capabilities(&command[..4], &caps).is_ok());
     }
 
     #[cfg(windows)]

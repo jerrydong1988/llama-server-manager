@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const CHECKPOINT_SLOT_OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-// v0.9.0 adds Clover MoE and Metis 1.6 to the hybrid denylist.
+// v1.1.0 adds the Inkling2, Raon1, Zaya1 and Zonos3 hybrid families.
 // Persisted eligibility must be reassessed before any checkpoint is restored.
-pub const CHECKPOINT_ELIGIBILITY_REVISION: u32 = 9;
+pub const CHECKPOINT_ELIGIBILITY_REVISION: u32 = 10;
 const MAX_CHECKPOINT_SLOTS: u32 = 4;
 fn one_slot() -> u32 {
     1
@@ -383,6 +383,10 @@ fn is_known_hybrid_or_recurrent(architecture: &str) -> bool {
         "glm5next",
         "clovermoe",
         "metis16",
+        "inkling2",
+        "raon1",
+        "zaya1",
+        "zonos3",
     ];
     UNSUPPORTED_HINTS
         .iter()
@@ -5053,6 +5057,11 @@ mod tests {
             "CLOVER-MOE",
             "metis16",
             "Metis-1.6",
+            "inkling2",
+            "inkling2_loop",
+            "raon1",
+            "zaya1",
+            "zonos3",
         ] {
             for persistence in [false, true] {
                 let result = evaluate_checkpoint_eligibility(CheckpointEligibilityContext {

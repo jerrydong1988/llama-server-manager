@@ -54,6 +54,8 @@ The help marker is a necessary capability claim, not proof of reuse. Draft state
 
 ## 上游监控 / Upstream Watcher
 
+2026-12-03（北京时间）复核了稳定版 v1.1.0 的 268 个参数条目。`--ui` 更新了内置聊天应用名称，`--tts-lang` 和 `--tts-voice` 新增模型用法说明。三项沿用原参数处理。草稿类型、浏览器智能体和私网 MCP 代理的使用条件见[参数配置](../GUIDE.md#参数配置--parameter-configuration)。检查点资格版本升至 10，恢复前重新评估旧记录中的混合架构。[稳定版参数表](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/tools/server/README.md) · [推测解码顺序](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/common/speculative.cpp) · [内存分类](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/src/llama-arch.cpp)
+
 2026-09-05 已复核 v0.4.0（`5266f24da75dc449bd56cbed7addb9c8e4a6a73e`）的 [参数表](https://github.com/ggml-org/llama.cpp/blob/5266f24da75dc449bd56cbed7addb9c8e4a6a73e/tools/server/README.md) 和 [参数解析](https://github.com/ggml-org/llama.cpp/blob/5266f24da75dc449bd56cbed7addb9c8e4a6a73e/common/arg.cpp)。相对 v0.3.0 新增 8 项，已有条目的别名、语法及说明摘要均未改变。新增参数的处理如下；基线通过代表命令契约复核，不代表真实模型或 GPU 的端到端验证。
 
 | 参数 | 管理器处理 |

@@ -1,5 +1,89 @@
 import { expect, test } from '@playwright/test'
 
+test('Flash-Next YaRN presets save the total context and leave the output budget independent', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zh-CN')
+    localStorage.setItem('lastTab', 'instances')
+  })
+  await page.goto('/?scenario=gufo')
+  const configure = page.getByRole('button', { name: '配置参数', exact: true }).last()
+  await configure.click()
+  const yarn = page.getByRole('checkbox', { name: '启用 YaRN' })
+  const family = page.locator('select[id$="-model_family"]')
+  const context = page.getByRole('spinbutton', { name: '上下文 Token 数', exact: true })
+  const maxTokens = page.getByLabel('最大输出 Token 数', { exact: false })
+  const originalMax = await maxTokens.inputValue()
+  const lastPreview = () => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
+    .filter(call => call.command === 'generate_server_command').pop()?.payload)
+  await expect(yarn).not.toBeChecked()
+  for (const [preset, size] of [['384K', 393216], ['512K', 524288]] as const) {
+    await page.getByRole('button', { name: preset, exact: true }).click()
+    await expect(yarn).toBeChecked()
+    await expect(context).toHaveValue(String(size))
+    await expect(maxTokens).toHaveValue(originalMax)
+    await page.getByRole('button', { name: '预览命令', exact: true }).click()
+    await expect.poll(lastPreview).toMatchObject({
+      config: { ctx_size: size, gufo: { enable_yarn: true } },
+    })
+  }
+  await page.getByRole('button', { name: '校验并保存', exact: true }).click()
+  await expect(page.getByText('配置已保存', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '返回实例列表', exact: true }).click()
+  await configure.click()
+  await expect(yarn).toBeChecked()
+  await expect(context).toHaveValue('524288')
+  await yarn.uncheck()
+  await page.getByRole('button', { name: '预览命令', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('超过此额度时请开启 YaRN')
+  await context.fill('32768')
+  await page.getByRole('button', { name: '预览命令', exact: true }).click()
+  await expect.poll(lastPreview).toMatchObject({
+    config: { ctx_size: 32768, gufo: { enable_yarn: false } },
+  })
+  await page.getByRole('button', { name: '384K', exact: true }).click()
+  await family.selectOption('qwen38_27b')
+  await expect(yarn).toHaveCount(0)
+  await page.getByRole('button', { name: '预览命令', exact: true }).click()
+  await expect.poll(lastPreview).toMatchObject({
+    config: { gufo: { model_family: 'qwen38_27b', enable_yarn: false } },
+  })
+  await family.selectOption('qwen38_flash_next')
+  await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    useAppStore.setState({ engines: useAppStore.getState().engines.map((engine: { capabilities: object }) => ({
+      ...engine, capabilities: { ...engine.capabilities, supportedFlags: ['--context'], reportedDefaultsVersion: 4 },
+    })) })
+  })
+  await expect(yarn).toBeDisabled()
+  await expect(page.getByRole('button', { name: '512K', exact: true })).toBeDisabled()
+})
+
+test('an inherited Gufo engine key can be cleared before saving an official build', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'en-US')
+    localStorage.setItem('lastTab', 'instances')
+  })
+  await page.goto('/?scenario=gufo')
+  await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    const store = useAppStore.getState()
+    const instance = store.instances.find((item: { id: string }) => item.id === 'browser-test-instance')
+    store.updateInstance(instance.id, { config: { ...instance.config, api_key: 'legacy-test-key' } })
+    useAppStore.setState({ engines: store.engines.map((engine: { capabilities: object }) => ({ ...engine,
+      capabilities: { ...engine.capabilities, supportedFlags: ['--model'], reportedDefaultsVersion: 4 } })) })
+  })
+  await page.getByRole('button', { name: 'Configure', exact: true }).last().click()
+  const field = page.getByLabel('Engine API key', { exact: true })
+  await expect(field).toHaveAttribute('type', 'password')
+  await field.fill('')
+  await expect(field).toBeVisible()
+  await page.getByRole('button', { name: 'Validate and save' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Configuration saved' })).toBeVisible()
+  await expect(field).toHaveCount(0)
+})
+
 for (const language of ['zh-CN', 'en-US']) {
   test(`Gufo model-controlled drafts preserve legacy values in ${language}`, async ({ page }, testInfo) => {
     await page.addInitScript(lang => {

@@ -53,8 +53,9 @@ startup grace expires (default 600 seconds; accepted range 60–3600). llama.cpp
 retains its existing probe and 120-second grace. A timeout reports failure;
 it does not repeatedly restart the model.
 
-The runtime advertises `gufo_engine_v2`; a client requiring this capability
-cannot treat a phase-one daemon as API-capable, even with an identical app version.
+The runtime advertises `gufo_engine_v4` for Flash-Next YaRN launches. The manager
+checks this capability before handing launches to a background daemon. Older clients
+can still negotiate the v2 and v3 capabilities.
 Persisted Gufo launch arguments
 are reconstructed and checked against their configuration before replay.
 

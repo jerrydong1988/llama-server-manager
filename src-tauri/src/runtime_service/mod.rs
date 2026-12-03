@@ -8,7 +8,7 @@ pub mod update;
 use fs2::FileExt;
 use protocol::{
     RuntimeCommand, RuntimeReply, RuntimeRequest, RuntimeResponse, RuntimeServiceStatus,
-    BACKGROUND_DETACH_CAPABILITY, CONFIG_SYNC_ACK_CAPABILITY, KV_CHECKPOINT_CAPABILITY,
+    BACKGROUND_DETACH_CAPABILITY, CONFIG_SYNC_ACK_CAPABILITY, GUFO_ENGINE_CAPABILITY, KV_CHECKPOINT_CAPABILITY,
     ROUTER_LISTENER_CAPABILITY, ROUTER_USAGE_CAPABILITY, RUNTIME_ERROR_ACK_CAPABILITY,
     RUNTIME_PROTOCOL_VERSION,
 };
@@ -48,7 +48,7 @@ fn has_required_runtime_capabilities(status: &RuntimeServiceStatus) -> bool {
         KV_CHECKPOINT_CAPABILITY,
         ROUTER_USAGE_CAPABILITY,
         ROUTER_LISTENER_CAPABILITY,
-        "gufo_engine_v3",
+        GUFO_ENGINE_CAPABILITY,
     ]
     .iter()
     .all(|required| {
@@ -984,7 +984,7 @@ mod tests {
                 KV_CHECKPOINT_CAPABILITY.into(),
                 ROUTER_USAGE_CAPABILITY.into(),
                 ROUTER_LISTENER_CAPABILITY.into(),
-                "gufo_engine_v3".into(),
+                GUFO_ENGINE_CAPABILITY.into(),
             ],
             config_revision: 1,
             background_enabled: false,
@@ -1022,13 +1022,13 @@ mod tests {
         old_router.capabilities.push("router_usage_v5".into());
         assert!(!has_required_runtime_capabilities(&old_router));
 
-        for missing in [RUNTIME_ERROR_ACK_CAPABILITY, ROUTER_LISTENER_CAPABILITY, "gufo_engine_v3"] {
+        for missing in [RUNTIME_ERROR_ACK_CAPABILITY, ROUTER_LISTENER_CAPABILITY, GUFO_ENGINE_CAPABILITY] {
             let mut legacy_status = status.clone();
             legacy_status
                 .capabilities
                 .retain(|capability| capability != missing);
-            if missing == "gufo_engine_v3" {
-                legacy_status.capabilities.push("gufo_engine_v2".into());
+            if missing == GUFO_ENGINE_CAPABILITY {
+                legacy_status.capabilities.push("gufo_engine_v3".into());
             }
             assert!(!has_required_runtime_capabilities(&legacy_status));
         }
