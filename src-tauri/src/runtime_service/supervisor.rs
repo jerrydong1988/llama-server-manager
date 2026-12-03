@@ -453,6 +453,7 @@ impl RuntimeSupervisor {
                 ROUTER_LISTENER_CAPABILITY.to_string(),
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
+                super::protocol::GUFO_ENGINE_CAPABILITY.to_string(),
             ],
             config_revision,
             background_enabled,
@@ -2431,6 +2432,15 @@ mod tests {
         spec.gufo_draft_tokens_ignored = true;
         let port = spec.command.iter().position(|arg| arg == "--port").unwrap() + 1;
         spec.command[port] = "23456".into();
+        assert!(validate_gufo_launch_command(&spec).is_err());
+        spec.config.ctx_size = 524_288;
+        spec.config.gufo.enable_yarn = true;
+        let (_, extended) = crate::gufo::prepare(spec.config.clone(), "gufo.exe").unwrap();
+        spec.command = crate::gufo::command_for_draft_policy(&extended, true);
+        let restored: RuntimeLaunchSpec = serde_json::from_value(serde_json::to_value(&spec).unwrap()).unwrap();
+        assert!(restored.config.gufo.enable_yarn);
+        assert!(validate_gufo_launch_command(&restored).is_ok());
+        spec.command.retain(|s| s != "--enable-yarn");
         assert!(validate_gufo_launch_command(&spec).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }

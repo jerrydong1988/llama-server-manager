@@ -317,11 +317,15 @@ Gufo integration currently supports single-session local instances on Windows. C
 
 Scan model assets and the Gufo installation, create an instance with that engine and a free port, then open Configuration. File buttons select the model's first shard, optional projector, MTP sidecar, or DFlash2 draft from the model repository. Service & limits controls the API model name, context, output limit, and startup timeout. Choose the matching family and speculation files, review Thinking controls, Cache, and Sampling, then preview, validate, and save. Start and test the instance from Instance Management; stop it before editing.
 
-![Gufo 模型文件、推测解码与思考设置 / Gufo model, speculation, and thinking controls](public/docs/guide/12-gufo-configuration.png)
+![Gufo 模型文件、上下文与 YaRN 设置 / Gufo model files, context and YaRN settings](public/docs/guide/12-gufo-configuration.png)
 
 官方 Gufo 在回环地址提供免密服务。若从其他引擎继承了密钥，可在“服务与限制”中清空引擎密钥，再到统一路由设置客户端密钥。“测试连接”会核对 `/ready` 返回的模型名称与实例的 API 模型名。
 
 Official Gufo serves locally without a native API key. Clear an inherited engine key under Service & limits and configure client keys in the unified router. Test Connection checks that `/ready` identifies the configured API model.
+
+Gufo 的 Flash-Next 实例在“服务与容量”中提供 **启用 YaRN** 开关。选择 **384K** 会生成 `--context 393216 --enable-yarn`，选择 **512K** 会生成 `--context 524288 --enable-yarn`。输入与输出共用所选额度。也可以手动输入总长度。使用原生 262,144 Token 或更短上下文时关闭 YaRN。
+
+For Gufo Flash-Next, choose **384K** or **512K** under **Service & limits** to set the context and enable YaRN. Input and generated output share that total. You can also enter a custom total and use **Enable YaRN**. Leave it off for the native 262,144-token context or a shorter one.
 
 ### 思考预算与缓存 / Reasoning Budget and Cache
 

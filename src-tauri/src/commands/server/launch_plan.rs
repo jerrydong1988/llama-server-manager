@@ -67,7 +67,13 @@ impl LaunchPlan {
         )
         .await;
         timing.mark("capabilities");
-        plan.with_capabilities(evidence, purpose)
+        let plan = plan.with_capabilities(evidence, purpose)?;
+        if crate::gufo::is_gufo(&plan.config)
+            && plan.capabilities.as_deref().is_some_and(|caps| caps.supported_flags.iter().any(|flag| flag == "--enable-yarn"))
+        {
+            crate::gufo::validate_yarn_context(&plan.config, &state.models.lock().unwrap())?;
+        }
+        Ok(plan)
     }
 
     fn with_capabilities(

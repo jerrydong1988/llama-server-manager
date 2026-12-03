@@ -921,6 +921,24 @@ mod tests {
         assert!(repository_file(&files, "missing.gguf").is_err());
     }
     #[test]
+    fn gufo_context_extension_can_be_enabled_and_cleared_on_a_legacy_config() {
+        let mut old = serde_json::to_value(InstanceConfig {
+            engine_kind: crate::gufo::EngineKind::Gufo,
+            ..InstanceConfig::default()
+        }).unwrap();
+        old["gufo"].as_object_mut().unwrap().remove("enable_yarn");
+        let config: InstanceConfig = serde_json::from_value(old).unwrap();
+        let mut target = serde_json::to_value(config).unwrap();
+        for (size, enabled) in [(393_216, true), (524_288, true), (262_144, false)] {
+            patch_instance(&mut target, &json!({"ctx_size": size, "gufo": {"enable_yarn": enabled}})).unwrap();
+            let config: InstanceConfig = serde_json::from_value(target.clone()).unwrap();
+            assert_eq!(config.ctx_size, size);
+            assert_eq!(config.gufo.enable_yarn, enabled);
+            assert_eq!(config.gufo.sessions, 1);
+        }
+    }
+
+    #[test]
     fn patches_do_not_silently_ignore_unknown_fields_or_redacted_secrets() {
         let mut target = json!({"name":"a","nested":{"port":8080},"api_key":"private"});
         assert!(patch(&mut target, &json!({"typo":true})).is_err());
