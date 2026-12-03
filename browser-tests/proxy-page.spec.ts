@@ -144,6 +144,45 @@ test('production scheduling and scoped API keys round-trip through the settings 
   })
 })
 
+test('route target pickers show running instances first and retain the selection across status updates', async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zh-CN')
+    localStorage.setItem('lastTab', 'proxy')
+  })
+  await page.goto('/?scenario=proxy-route-health')
+
+  await page.getByRole('button', { name: '编辑 public-browser-model' }).first().click()
+  const target = page.getByRole('combobox', { name: '目标', exact: true })
+  const groups = target.locator('optgroup')
+  await expect(groups).toHaveCount(2)
+  await expect(groups.first()).toHaveAttribute('label', '运行中 (1)')
+  await expect(groups.last()).toHaveAttribute('label', '已停止 (1)')
+  await expect(target.locator('option')).toHaveText(['请选择目标', 'Browser Parameter Regression · 运行中', 'Stopped Primary · 已停止'])
+  await expect(target).toHaveValue('browser-stopped-instance')
+
+  await target.press('b')
+  await expect(target).toHaveValue('browser-test-instance')
+  await page.evaluate(() => { window.__TAURI_BROWSER_TEST__.failProxyTargets = true })
+  await page.clock.fastForward(5_000)
+  await expect(groups).toHaveCount(1)
+  await expect(groups).toHaveAttribute('label', '未知 (2)')
+  await expect(target).toHaveValue('browser-test-instance')
+
+  await page.evaluate(() => { window.__TAURI_BROWSER_TEST__.failProxyTargets = false })
+  await page.clock.fastForward(5_000)
+  await expect(groups.first()).toHaveAttribute('label', '运行中 (1)')
+  await expect(target).toHaveValue('browser-test-instance')
+  await target.selectOption('browser-stopped-instance')
+  await expect(target).toHaveValue('browser-stopped-instance')
+
+  await page.getByRole('tab', { name: '路由设置' }).click()
+  await page.locator('summary').filter({ hasText: '模型调度' }).click()
+  const defaultTarget = page.getByRole('combobox', { name: '默认实例' })
+  await expect(defaultTarget).toHaveValue('')
+  await expect(defaultTarget.locator('optgroup').first()).toHaveAttribute('label', '运行中 (1)')
+})
+
 test('route health separates enabled rules from currently healthy failover targets', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('lang', 'zh-CN')

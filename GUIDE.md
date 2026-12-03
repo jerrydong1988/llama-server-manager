@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.61 · Windows / macOS / Linux
+> v2.9.62 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -495,6 +495,10 @@ Instance Routing exposes native OpenAI and Anthropic formats on one listener, ro
 4. In API Key, search by name or filter by status. Each page shows eight keys. Select a caller to edit its permissions, rate limits, concurrency or token quotas. Save this key applies only that credential’s changes.
 5. Copy newly created or rotated credentials before saving. Temporary reveal lasts ten seconds. Only a non-recoverable digest is stored. Usage statistics shows recorded traffic.
 6. Start routing and validate `/ready`, `/v1/models`, `/slots?model=<public-model>`, and the native OpenAI or Anthropic client path.
+
+「编辑路由」中的「目标」和「模型调度」中的「默认实例」按实例状态分组。运行中的实例置顶并标绿，组名旁显示数量。状态刷新时，已选的实例保持选中。
+
+The Target and Default Instance lists group instances by status and show the count in each group. Running instances appear first in green. The selected instance stays selected when its status changes.
 
 ![实例、别名和统一 API 的请求路径 / Request path from instances and aliases to the unified API](public/docs/guide/flow-03-route-requests.png)
 

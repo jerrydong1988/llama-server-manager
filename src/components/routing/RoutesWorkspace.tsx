@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n'
 import { getProxyLabels } from '../../i18n/pageLabels'
 import { getRoutingWorkspaceLabels } from '../../i18n/routingWorkspace'
 import { Button, EmptyPanel, SelectInput, StatusBadge, TextInput } from '../ui'
+import TargetOptions from './TargetOptions'
 import {
   routeAvailabilityView,
   type ProxyRoute,
@@ -185,11 +186,7 @@ export default function RoutesWorkspace({
                     onChange={(e) => onUpdate(selected.id, { targetInstanceId: e.target.value })}
                   >
                     <option value="">{l.selectTarget}</option>
-                    {targets.map((t) => (
-                      <option key={t.instanceId} value={t.instanceId}>
-                        {t.name} · {t.status === 'running' ? l.running : t.status === 'stopped' ? l.stopped : l.unknown}
-                      </option>
-                    ))}
+                    <TargetOptions targets={targets} labels={l} />
                   </SelectInput>
                   {issue?.targetInstanceId && (
                     <span role="alert" className="text-xs text-rose-600 dark:text-rose-300">
@@ -281,7 +278,7 @@ export default function RoutesWorkspace({
                       <StatusBadge
                         tone={t.status === 'running' ? 'emerald' : t.status === 'stopped' ? 'slate' : 'amber'}
                       >
-                        {t.status === 'running' ? l.running : t.status === 'stopped' ? l.stopped : l.unknown}
+                        {l[t.status]}
                       </StatusBadge>
                     </td>
                   </tr>

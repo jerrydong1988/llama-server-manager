@@ -6,6 +6,7 @@ import { getRouterManagementLabels } from '../../i18n/routerManagement'
 import { getRoutingWorkspaceLabels } from '../../i18n/routingWorkspace'
 import { Button, SelectInput, TextInput } from '../ui'
 import type { NumericProxyConfigKey, ProxyConfig, ProxyTarget, RuntimeServiceView } from './model'
+import TargetOptions from './TargetOptions'
 
 function Group({
   title,
@@ -155,11 +156,7 @@ export default function RouterSettings({
                 onChange={(e) => onChange({ defaultInstanceId: e.target.value })}
               >
                 <option value="">{l.noDefault}</option>
-                {targets.map((t) => (
-                  <option key={t.instanceId} value={t.instanceId}>
-                    {t.name} · {t.status === 'running' ? l.running : t.status === 'stopped' ? l.stopped : l.unknown}
-                  </option>
-                ))}
+                <TargetOptions targets={targets} labels={l} />
               </SelectInput>
             </label>
             <label>
