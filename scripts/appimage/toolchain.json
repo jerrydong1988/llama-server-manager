@@ -1,11 +1,11 @@
 {
   "tauriRevision": "8e7028331ad37ac2db74d4ec20e66be5cacf2c40",
-  "reviewedAt": "2026-10-17",
+  "reviewedAt": "2026-12-03",
   "appImagePlugin": {
     "repository": "linuxdeploy/linuxdeploy-plugin-appimage",
     "revision": "536b068787179ea901964bd7dabc7bf61e4941c3",
-    "workflowRun": "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/actions/runs/36815339264",
-    "rebuiltAt": "2026-10-01"
+    "workflowRun": "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/actions/runs/46669275166",
+    "rebuiltAt": "2026-12-01"
   },
   "architectures": {
     "x86_64": [
@@ -22,7 +22,7 @@
       {
         "name": "linuxdeploy-plugin-appimage.AppImage",
         "url": "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage",
-        "sha256": "49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e"
+        "sha256": "31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098"
       }
     ],
     "aarch64": [
@@ -39,7 +39,7 @@
       {
         "name": "linuxdeploy-plugin-appimage.AppImage",
         "url": "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-aarch64.AppImage",
-        "sha256": "518f4b49a561c157b23fd1ba4e857b8fa2271a038ac711bdedab6f018acbe7e5"
+        "sha256": "158b3310cc30fbebd934accc0d14a4975125882ad45a52623b7d8bccb0be7d7d"
       }
     ]
   }
