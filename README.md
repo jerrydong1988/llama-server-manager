@@ -46,9 +46,9 @@ Use the [Download Center](https://download.cnzone.net/) for the recommended plat
 
 ## 界面预览 / Interface Preview
 
-截图来自使用隔离演示数据的 v2.9.60 前端。使用顶栏的主题按钮切换明暗外观。侧栏“实例管理”和“下载管理”分别显示正在运行的实例数和正在传输的文件数。
+截图采用隔离演示数据。常规工作区展示 v2.9.60 界面，Gufo 配置示例展示 v2.9.61 的 Flash-Next 长上下文选项。使用顶栏的主题按钮切换明暗外观。侧栏“实例管理”和“下载管理”分别显示正在运行的实例数和正在传输的文件数。
 
-The screenshots show v2.9.60 with isolated demonstration data. Switch between light and dark themes in the header. The sidebar shows running instances beside Instances and active file transfers beside Downloads.
+The screenshots use isolated demonstration data. The general workspaces show v2.9.60, and the Gufo example shows the Flash-Next context controls introduced in v2.9.61. Switch between light and dark themes in the header. The sidebar shows running instances beside Instances and active file transfers beside Downloads.
 
 ### 系统总览 / Dashboard
 
