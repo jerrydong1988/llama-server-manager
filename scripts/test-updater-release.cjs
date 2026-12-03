@@ -22,6 +22,7 @@ try {
     fs.writeFileSync(path.join(target, fileName), `${directory}\n`)
   }
   fs.writeFileSync(path.join(inputRoot, 'macos', 'platform.txt'), 'darwin-aarch64\n')
+  fs.writeFileSync(path.join(inputRoot, 'windows', 'runtime-compatibility.txt'), 'contract-0123456789abcdef\n')
 
   const environment = {
     ...process.env,
@@ -53,6 +54,7 @@ try {
 
   const manifest = JSON.parse(fs.readFileSync(path.join(outputRoot, 'latest.json'), 'utf8'))
   assert.equal(manifest.version, version)
+  assert.equal(manifest.runtimeCompatibility, 'contract-0123456789abcdef')
   assert.deepEqual(
     Object.keys(manifest.platforms).sort(),
     ['darwin-aarch64', 'windows-x86_64-msi', 'windows-x86_64-nsis'],

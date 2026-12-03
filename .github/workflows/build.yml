@@ -168,6 +168,9 @@ jobs:
         run: |
           $destination = Join-Path $env:RUNNER_TEMP 'updater-windows'
           New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          $contract = & 'src-tauri/gen/live-upgrade/x64/lsm-handoff.exe' contract
+          if ($LASTEXITCODE -ne 0 -or $contract -notmatch '^contract-[0-9a-f]{16}$') { throw 'Missing runtime upgrade contract' }
+          $contract | Set-Content -LiteralPath (Join-Path $destination 'runtime-compatibility.txt') -Encoding ascii
           if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') {
             $candidates = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'signed-windows') -Recurse -File | Where-Object { $_.Extension -in '.exe','.msi' })
             $unsigned = $false

@@ -15,6 +15,9 @@ interface AppUpdaterCopy {
   updateReadyTitle: string
   updateInstallDescription: string
   updateActiveWorkloadsDescription: string
+  updateMaintenanceTitle: string
+  updateMaintenanceDescription: string
+  updateMaintenanceNow: string
   updateInstallNow: string
   updateLater: string
   updateFailedTitle: string
@@ -153,7 +156,25 @@ export function useAppUpdater(hasRunningInstances: boolean, copy: AppUpdaterCopy
         downloadedUpdateRef.current = update
       }
       preparingRuntime = true
-      await invoke('prepare_app_update')
+      const targetContract = typeof update.rawJson.runtimeCompatibility === 'string'
+        ? update.rawJson.runtimeCompatibility : null
+      type Preparation = 'ready' | 'requires_restart'
+      let decision = await invoke<Preparation>('prepare_app_update', { targetContract, allowRestart: false })
+      if (decision === 'requires_restart') {
+        const restart = await confirm(copy.updateMaintenanceDescription, {
+          title: copy.updateMaintenanceTitle,
+          kind: 'warning',
+          okLabel: copy.updateMaintenanceNow,
+          cancelLabel: copy.updateLater,
+        })
+        if (!restart) {
+          installingRef.current = false
+          setUpdateInfo(current => current ? { ...current, progress: null, busy: false } : current)
+          return
+        }
+        decision = await invoke<Preparation>('prepare_app_update', { targetContract, allowRestart: true })
+      }
+      if (decision !== 'ready') throw new Error('Runtime update preparation was not acknowledged')
       await update.install()
       downloadedUpdateRef.current = null
       await relaunch()

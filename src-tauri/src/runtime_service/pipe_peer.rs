@@ -75,6 +75,9 @@ pub(super) fn validate(client: &NamedPipeClient) -> Result<(), String> {
         let expected = std::env::current_exe().map_err(|error| error.to_string())?;
         if crate::path_utils::path_identity_key(&peer_exe)
             != crate::path_utils::path_identity_key(&expected)
+            && !expected
+                .parent()
+                .is_some_and(|install| super::super::host_files::belongs_to(install, &peer_exe))
         {
             return Err("runtime pipe server is not this application".into());
         }

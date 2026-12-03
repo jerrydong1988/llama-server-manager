@@ -22,7 +22,17 @@ fn runtime_executable() -> Result<PathBuf, String> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(appimage));
     }
-    std::env::current_exe().map_err(|error| format!("无法获取程序路径: {error}"))
+    let executable =
+        std::env::current_exe().map_err(|error| format!("无法获取程序路径: {error}"))?;
+    #[cfg(windows)]
+    if let Some(root) = executable
+        .ancestors()
+        .nth(3)
+        .filter(|p| super::host_files::belongs_to(p, &executable))
+    {
+        return Ok(root.join("llama-server-manager.exe"));
+    }
+    Ok(executable)
 }
 
 #[cfg(target_os = "windows")]

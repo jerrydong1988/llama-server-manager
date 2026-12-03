@@ -109,6 +109,8 @@ function createManifest() {
   }
 
   const releaseMap = JSON.parse(fs.readFileSync(releaseMapPath, 'utf8'))
+  const runtimeCompatibility = fs.readFileSync(path.join(inputRoot, 'windows', 'runtime-compatibility.txt'), 'utf8').trim()
+  if (!/^contract-[0-9a-f]{16}$/.test(runtimeCompatibility)) throw new Error('Invalid runtime compatibility marker')
   const platforms = {}
   for (const [platform, fileName] of Object.entries(releaseMap)) {
     const payloadPath = path.join(releaseRoot, fileName)
@@ -129,6 +131,7 @@ function createManifest() {
     ? fs.readFileSync(notesPath, 'utf8').trim()
     : ''
   const manifest = {
+    runtimeCompatibility,
     version,
     notes,
     pub_date: new Date().toISOString(),

@@ -2,16 +2,13 @@ use crate::models::{InstanceConfig, ProxyConfig, ProxyStatus, RunningInstance};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const RUNTIME_PROTOCOL_VERSION: u32 = 1;
+pub use super::compatibility::{
+    BACKGROUND_DETACH_CAPABILITY, CONFIG_SYNC_ACK_CAPABILITY, GUFO_ENGINE_CAPABILITY,
+    KV_CHECKPOINT_CAPABILITY, ROUTER_LISTENER_CAPABILITY, ROUTER_USAGE_CAPABILITY,
+    RUNTIME_ERROR_ACK_CAPABILITY, RUNTIME_PROTOCOL_VERSION,
+};
 pub const RUNTIME_STATE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_RUNTIME_FRAME_BYTES: usize = 8 * 1024 * 1024;
-pub const BACKGROUND_DETACH_CAPABILITY: &str = "background_detach_v1";
-pub const RUNTIME_ERROR_ACK_CAPABILITY: &str = "runtime_error_ack_v1";
-pub const CONFIG_SYNC_ACK_CAPABILITY: &str = "config_sync_ack_v1";
-pub const GUFO_ENGINE_CAPABILITY: &str = "gufo_engine_v4";
-pub const KV_CHECKPOINT_CAPABILITY: &str = "kv_checkpoint_v4_local_qualification";
-pub const ROUTER_USAGE_CAPABILITY: &str = "router_usage_v6";
-pub const ROUTER_LISTENER_CAPABILITY: &str = "router_listener_no_inherit_v2_authorized_replay";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeCheckpointLaunchSpec {
@@ -48,6 +45,12 @@ pub struct RuntimeServiceStatus {
     pub protocol_version: u32,
     pub service_version: String,
     pub service_pid: u32,
+    #[serde(default)]
+    pub attached_gui_pid: Option<u32>,
+    #[serde(default)]
+    pub live_upgrade_pending: bool,
+    #[serde(default)]
+    pub desired_instance_count: usize,
     /// Feature markers let a freshly updated GUI detect an older daemon from
     /// the same package version without breaking the v1 wire protocol.
     #[serde(default)]
@@ -103,6 +106,9 @@ pub enum RuntimeCommand {
     ClearLastError,
     StartProxy,
     StopProxy,
+    PrepareLiveUpgrade,
+    CancelLiveUpgrade,
+    RetireIfIdle,
     SetBackgroundEnabled {
         enabled: bool,
     },

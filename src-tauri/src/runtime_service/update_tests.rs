@@ -45,7 +45,7 @@ async fn service_ready() {
 async fn coordinate(data: &Path) {
     let original_token = runtime::load_or_create_control_token().unwrap();
     let unavailable = transport::acquire_runtime_lock().unwrap().unwrap();
-    assert!(prepare_app_update().await.is_err());
+    assert!(prepare_app_update(None, None).await.is_err());
     assert!(
         request_permit().await.is_ok(),
         "failed preparation must not pause requests"
@@ -75,7 +75,7 @@ async fn coordinate(data: &Path) {
 
     // Preparation must drain a request before shutting down the actual peer.
     let permit = request_permit().await.unwrap();
-    let preparing = tokio::spawn(prepare_app_update());
+    let preparing = tokio::spawn(prepare_app_update(None, None));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!preparing.is_finished());
     drop(permit);
@@ -89,7 +89,7 @@ async fn coordinate(data: &Path) {
     assert!(is_update_pause(
         &runtime::ensure_runtime_service().await.unwrap_err()
     ));
-    prepare_app_update().await.unwrap(); // idempotent, preserves the lease
+    prepare_app_update(None, None).await.unwrap(); // idempotent, preserves the lease
 
     // Failed/cancelled installation releases the lease and permits the bridge
     // to reconnect. Only this fixture's private runtime is ever started.
@@ -101,7 +101,7 @@ async fn coordinate(data: &Path) {
         runtime::ensure_runtime_service().await.unwrap().service_pid,
         restored.0.id()
     );
-    prepare_app_update().await.unwrap();
+    prepare_app_update(None, None).await.unwrap();
     restored.0.wait().unwrap();
     resume_app_after_update().await.unwrap();
 
