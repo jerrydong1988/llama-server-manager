@@ -22,7 +22,7 @@ Var InstallResult
 Function CleanStage
   ${If} $OwnedStage != ""
     SetOutPath "$SYSDIR"
-    Delete "$OwnedStage\package.msi"
+    Delete "$OwnedStage\${MSI_MEDIA_NAME}"
     ClearErrors
     RMDir "$OwnedStage"
     ${IfNot} ${Errors}
@@ -69,7 +69,8 @@ Section
   SetOutPath "$OwnedStage"
   IfErrors failed
   ClearErrors
-  File /oname=package.msi "${MSI_SOURCE}"
+  ; Windows Installer remembers this name in its source list for later repairs.
+  File "/oname=${MSI_MEDIA_NAME}" "${MSI_SOURCE}"
   IfErrors failed
   ; No caller arguments or install properties cross the elevation boundary.
   ClearErrors
@@ -79,7 +80,7 @@ Section
   ${Else}
     System::Call 'msi::MsiSetInternalUI(i 2, p 0) i' ; unattended
   ${EndIf}
-  System::Call 'msi::MsiInstallProductW(w "$OwnedStage\package.msi", w "REBOOT=ReallySuppress") i.r0'
+  System::Call 'msi::MsiInstallProductW(w "$OwnedStage\${MSI_MEDIA_NAME}", w "REBOOT=ReallySuppress") i.r0'
   StrCpy $InstallResult $0
   Call CleanStage
   ${If} $InstallResult != 0

@@ -206,9 +206,14 @@ jobs:
           $directory = if ($tagged) { Join-Path $env:RUNNER_TEMP 'updater-windows' } else { 'src-tauri/target/release/bundle/msi' }
           $msi = @(Get-ChildItem -LiteralPath $directory -Filter '*.msi' -File)
           if ($msi.Count -ne 1) { throw 'Expected the exact Windows MSI to embed' }
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $signing = if ($tagged -and '${{ steps.signpath.outputs.enabled }}' -eq 'true') { 'signed' } else { 'unsigned' }
+          $media = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'msi-release-media')
+          $publicMsi = Join-Path $media.FullName "LlamaServerManager_${version}_windows-x86_64-msi-${signing}.msi"
+          Copy-Item -LiteralPath $msi[0].FullName -Destination $publicMsi
           $out = Join-Path $env:RUNNER_TEMP 'msi-bridge/LlamaServerManager-msi-upgrade.exe'
-          ./scripts/build-msi-migration.ps1 -Msi $msi[0].FullName -Output $out
-          ./scripts/test-windows-machine-upgrade.ps1 -Msi $msi[0].FullName -Migration $out
+          ./scripts/build-msi-migration.ps1 -Msi $publicMsi -Output $out
+          ./scripts/test-windows-machine-upgrade.ps1 -Msi $publicMsi -Migration $out
           if ($tagged -and '${{ steps.signpath.outputs.enabled }}' -ne 'true') {
             $dest = New-Item -ItemType Directory -Force -Path (Join-Path $directory 'msi-migration')
             Copy-Item -LiteralPath $out -Destination (Join-Path $dest.FullName 'migration-unsigned.exe')

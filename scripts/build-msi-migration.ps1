@@ -5,6 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $package = Get-Item -LiteralPath $Msi
+if ($package.Name -notmatch '^[a-zA-Z0-9_.-]+\.msi$') { throw 'Expected a release MSI media name' }
 $w = New-Object -ComObject WindowsInstaller.Installer
 function Read-Field($db, [string]$sql) {
     $v = $db.OpenView($sql)
@@ -39,5 +40,5 @@ $plugins = Join-Path $nsis 'Plugins/x86-unicode/additional'
 if (-not (Test-Path -LiteralPath (Join-Path $plugins 'nsis_tauri_utils.dll'))) { throw 'Missing Tauri NSIS utility plugin' }
 $out = [IO.Path]::GetFullPath($Output)
 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out))
-& (Join-Path $nsis 'makensis.exe') /INPUTCHARSET UTF8 /V2 "/DMSI_SOURCE=$($package.FullName)" "/DOUTPUT_PATH=$out" "/DTAURI_PLUGIN_DIR=$plugins" "/DPRODUCT_CODE=$product" "/DDESKTOP_COMPONENT=$component" "/DPACKAGE_VERSION=$version" (Join-Path $PSScriptRoot '../src-tauri/windows/msi-migration.nsi')
+& (Join-Path $nsis 'makensis.exe') /INPUTCHARSET UTF8 /V2 "/DMSI_SOURCE=$($package.FullName)" "/DMSI_MEDIA_NAME=$($package.Name)" "/DOUTPUT_PATH=$out" "/DTAURI_PLUGIN_DIR=$plugins" "/DPRODUCT_CODE=$product" "/DDESKTOP_COMPONENT=$component" "/DPACKAGE_VERSION=$version" (Join-Path $PSScriptRoot '../src-tauri/windows/msi-migration.nsi')
 if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $out -PathType Leaf)) { throw 'Building MSI migration updater failed' }

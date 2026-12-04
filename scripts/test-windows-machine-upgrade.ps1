@@ -111,6 +111,9 @@ try {
     if ((Get-Item -LiteralPath $slot0).VersionInfo.ProductVersion -ne $old.ProductVersion) { throw 'Outgoing runtime was replaced' }
     $related = @(Get-RelatedProducts)
     if ($related.Count -ne 1 -or $related[0] -ne $newCode) { throw 'The old product was not fully upgraded' }
+    if ($installer.ProductInfo($newCode, 'PackageName') -ne [IO.Path]::GetFileName($candidate)) {
+        throw 'Windows Installer registered a different name from the published repair media'
+    }
     # Subsequent native servicing no longer executes the old uninstall hook.
     Invoke-Transaction '/i' $candidate 'native-repair' @('REINSTALL=ALL','REINSTALLMODE=vomus')
     if ((Get-Item -LiteralPath $desktop).VersionInfo.ProductVersion -ne $new.ProductVersion) { throw 'Native repair failed' }
