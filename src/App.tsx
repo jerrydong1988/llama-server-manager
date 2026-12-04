@@ -404,7 +404,8 @@ function AppInner() {
       pageDescription={pageContext[activeTab] || shellCopy.pageDescriptions.fallback}
       statusChips={statusChips}
       updateInfo={updateInfo}
-      updateButtonTitle={updateInfo?.busy ? shellCopy.updateInstalling : shellCopy.updateAvailable}
+      updateButtonTitle={updateInfo?.busy && updateInfo.source === 'github' && updateInfo.progress !== 100
+        ? shellCopy.updateDownloadingGithub : updateInfo?.busy ? shellCopy.updateInstalling : shellCopy.updateAvailable}
       onInstallUpdate={() => void installUpdate()}
       updateChecking={updateChecking}
       updateCheckError={updateCheckError}

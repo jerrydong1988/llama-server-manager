@@ -1,4 +1,5 @@
 pub mod adlx;
+pub mod app_update;
 mod atomic_counter;
 pub mod autostart;
 pub mod checkpoint;

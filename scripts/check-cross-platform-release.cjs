@@ -353,8 +353,12 @@ if (!/- name: Prepare exact macOS updater payload\r?\n\s+run: \|/.test(macJob)) 
   failures.push('macOS pull-request builds do not exercise updater payload preparation')
 }
 const updaterConfig = tauriConfig.plugins?.updater
-if (!updaterConfig?.pubkey || !Array.isArray(updaterConfig.endpoints) || updaterConfig.endpoints.length !== 1) {
-  failures.push('Tauri updater must use one signed production endpoint')
+const updateEndpoints = [
+  'https://updates.cnzone.net/latest.json',
+  'https://github.com/jerrydong1988/llama-server-manager/releases/latest/download/latest.json',
+]
+if (!updaterConfig?.pubkey || JSON.stringify(updaterConfig.endpoints) !== JSON.stringify(updateEndpoints)) {
+  failures.push('Tauri updater requires its public key and the production and GitHub manifests in that order')
 }
 if (updaterConfig?.windows?.installMode !== 'passive') {
   failures.push('Windows updater install mode must remain passive')

@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.63 · Windows / macOS / Linux
+> v2.9.64 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -59,6 +59,10 @@ Linux DEB installations can use autostart normally, while version updates must b
 应用启动后会通过项目的 Cloudflare R2 更新服务检查新版本。点击顶部版本按钮并确认后，应用会下载经过 Tauri 签名校验的更新包。Windows 从 v2.9.63 起支持升级交接。后续兼容版本之间使用应用内更新或手动覆盖安装 MSI 时，原后台继续托管模型和路由，新版界面连回同一进程，正在输出的请求可以继续。首次从 v2.9.62 或更早版本迁入时，请在任务空闲时升级。
 
 The app checks the project's Cloudflare R2 update service at startup. Confirm the version button to download and install a Tauri-signed update. Live handoff on Windows starts with v2.9.63. Subsequent compatible in-app updates and manual MSI upgrades keep models and routed streams on the same supervisor. The new desktop reconnects to that supervisor. Schedule the initial migration from v2.9.62 or earlier when requests are idle.
+
+从 v2.9.64 起，默认源下载失败，或连续两个 10 秒窗口的平均速度均低于 128 KiB/s 时，应用会从 GitHub 重新下载同一版本的安装包。顶部按钮显示 GitHub 和新进度。两个来源共用同一份更新签名，校验通过后才进入安装交接。
+
+Starting with v2.9.64, if the primary download fails or averages less than 128 KiB/s in each of two consecutive 10-second windows, the app restarts the same package download from GitHub. The top button shows GitHub and the new progress. Both sources use the same update signature. Installation handoff starts after verification.
 
 `v2.9.35` 及更早版本没有内置 Tauri Updater，因此必须先手动安装 `v2.9.36` 或更新版本；之后 Windows 与 macOS 才能使用应用内更新。Linux 当前仅发布 DEB，暂不提供应用内更新，请从下载中心或 GitHub Releases 手动安装。
 

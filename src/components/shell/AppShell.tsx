@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ComponentType, type ReactNode } from 'react'
 import { AlertTriangle, Download, Languages, LoaderCircle, Moon, RefreshCw, Search, Sun, Menu } from 'lucide-react'
 import appIconUrl from '../../../src-tauri/icons/128x128.png'
+import type { AppUpdateInfo } from '../../hooks/useAppUpdater'
 import { Button, IconButton, joinClassNames } from '../ui'
 import { WorkspaceActionsProvider, WorkspaceFloatingActionsHost } from './WorkspaceActions'
 
@@ -62,7 +63,7 @@ export function AppShell({
   onNavigate: (id: string) => void
   pageDescription: string
   statusChips: ShellStatusChip[]
-  updateInfo?: { latest_version: string; progress: number | null; busy: boolean } | null
+  updateInfo?: AppUpdateInfo | null
   updateButtonTitle: string
   onInstallUpdate: () => void
   updateChecking: boolean
@@ -152,6 +153,7 @@ export function AppShell({
             {updateInfo && <Button size="sm" variant="primary" onClick={onInstallUpdate} disabled={updateInfo.busy}
               title={updateButtonTitle} aria-label={updateButtonTitle}
               icon={updateInfo.busy ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />}>
+              {updateInfo.busy && updateInfo.source === 'github' && 'GitHub '}
               {updateInfo.busy && updateInfo.progress != null ? `${updateInfo.progress}%` : `v${updateInfo.latest_version}`}
             </Button>}
             <IconButton label={commandLabel} icon={<Search size={16} />} onClick={onOpenCommandCenter} className="shell-icon" />

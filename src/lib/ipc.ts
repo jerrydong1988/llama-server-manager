@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke, type InvokeArgs } from '@tauri-apps/api/core'
+export { Channel, Resource } from '@tauri-apps/api/core'
 
 export type AppErrorCode = 'VALIDATION' | 'CONFLICT' | 'NOT_FOUND' | 'TIMEOUT' | 'NETWORK' | 'IO' | 'INTERNAL'
 

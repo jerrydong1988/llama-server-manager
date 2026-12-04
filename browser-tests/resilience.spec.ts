@@ -196,11 +196,28 @@ test('updater downloads before quiescing the runtime and installs before relaunc
   ))).toBe(true)
   const commands = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.map(call => call.command))
   expect(commands.filter(command => [
-    'plugin:updater|download', 'prepare_app_update', 'plugin:updater|install', 'plugin:process|restart',
+    'download_app_update', 'prepare_app_update', 'install_downloaded_app_update', 'plugin:process|restart',
   ].includes(command))).toEqual([
-    'plugin:updater|download', 'prepare_app_update', 'plugin:updater|install', 'plugin:process|restart',
+    'download_app_update', 'prepare_app_update', 'install_downloaded_app_update', 'plugin:process|restart',
   ])
   expect(commands).not.toContain('resume_app_after_update')
+})
+
+test('GitHub fallback resets progress and keeps the runtime serving until the mirrored package verifies', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('lang', 'zh-CN'))
+  await page.goto('/?scenario=updater-mirror')
+  await page.getByRole('button', { name: '安装可用更新' }).click()
+  await expect(page.getByRole('button', { name: '正在下载并安装更新' })).toHaveText('75%')
+  await page.evaluate(() => window.dispatchEvent(new Event('test-updater-switch')))
+  const mirror = page.getByRole('button', { name: '正在从 GitHub 下载更新' })
+  await expect(mirror).toHaveText('GitHub 0%')
+  await page.evaluate(() => window.dispatchEvent(new Event('test-updater-progress')))
+  await expect(mirror).toHaveText('GitHub 12%')
+  const commands = () => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.map(call => call.command))
+  expect(await commands()).not.toContain('prepare_app_update')
+  await page.evaluate(() => window.dispatchEvent(new Event('test-updater-verified')))
+  await expect.poll(commands).toContain('plugin:process|restart')
+  expect((await commands()).filter(command => command === 'install_downloaded_app_update')).toHaveLength(1)
 })
 
 for (const choice of ['defer', 'confirm']) {
@@ -218,7 +235,7 @@ for (const choice of ['defer', 'confirm']) {
     expect(calls.filter(call => call.command === 'prepare_app_update').map(call => call.payload)).toEqual(
       (choice === 'defer' ? [false] : [false, true]).map(allowRestart => ({ targetContract: 'contract-0123456789abcdef', allowRestart }))
     )
-    expect(calls.some(call => call.command === 'plugin:updater|install')).toBe(choice === 'confirm')
+    expect(calls.some(call => call.command === 'install_downloaded_app_update')).toBe(choice === 'confirm')
   })
 }
 
@@ -237,7 +254,7 @@ test('updater installation failure remains recoverable and reports the error', a
   await expect(install).toBeEnabled()
   const commands = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.map(call => call.command))
   expect(commands).not.toContain('prepare_app_update')
-  expect(commands).not.toContain('plugin:updater|install')
+  expect(commands).not.toContain('install_downloaded_app_update')
   expect(commands).not.toContain('plugin:process|restart')
 })
 
@@ -254,9 +271,9 @@ for (const scenario of ['updater-prepare-failure', 'updater-installer-failure'])
     await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
       .filter(call => call.command === 'resume_app_after_update').length)).toBe(2)
     const commands = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.map(call => call.command))
-    expect(commands.filter(command => command === 'plugin:updater|download')).toHaveLength(1)
+    expect(commands.filter(command => command === 'download_app_update')).toHaveLength(1)
     expect(commands.filter(command => command === 'prepare_app_update')).toHaveLength(2)
-    expect(commands.filter(command => command === 'plugin:updater|install'))
+    expect(commands.filter(command => command === 'install_downloaded_app_update'))
       .toHaveLength(scenario === 'updater-prepare-failure' ? 0 : 2)
     expect(commands).not.toContain('plugin:process|restart')
   })
