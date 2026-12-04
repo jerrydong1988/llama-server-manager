@@ -9,6 +9,7 @@ fn build_installer_hooks() {
     use std::{env, fs, path::PathBuf, process::Command};
     for file in [
         "windows/installer.rs",
+        "windows/desktop_exit.rs",
         "windows/host_events.rs",
         "windows/host_files.rs",
         "src/runtime_service/compatibility.rs",

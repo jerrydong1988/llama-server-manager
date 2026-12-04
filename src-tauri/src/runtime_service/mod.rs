@@ -1,5 +1,8 @@
 pub mod autostart;
 mod compatibility;
+#[cfg(all(windows, test))]
+#[path = "../../windows/desktop_exit.rs"]
+mod desktop_exit;
 #[cfg(windows)]
 #[allow(dead_code)]
 #[path = "../../windows/host_events.rs"]

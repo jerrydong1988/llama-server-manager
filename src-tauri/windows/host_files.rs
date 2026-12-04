@@ -72,7 +72,7 @@ pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// Never stage into the currently launchable slot, even when it has no host
 /// yet. A concurrent old desktop may still be starting it during CostFinalize.
-pub fn select_slot(install: &Path, desktop: &Path) -> io::Result<u32> {
+pub fn select_slot(install: &Path, desktop: &Path) -> io::Result<(u32, bool)> {
     let mut launchable = false;
     let mut next = 0;
     let mut idle = None;
@@ -92,7 +92,7 @@ pub fn select_slot(install: &Path, desktop: &Path) -> io::Result<u32> {
             idle = Some(index);
         }
     }
-    Ok(idle.unwrap_or(next))
+    Ok((idle.unwrap_or(next), launchable))
 }
 
 pub fn belongs_to(install: &Path, image: &Path) -> bool {
@@ -137,7 +137,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let desktop = root.join("llama-server-manager.exe");
         fs::write(&desktop, b"current desktop").unwrap();
-        assert_eq!(select_slot(&root, &desktop).unwrap(), 0);
+        assert_eq!(select_slot(&root, &desktop).unwrap(), (0, false));
         let slot = |index| {
             root.join(DIRECTORY)
                 .join(format!("slot-{index}"))
@@ -149,14 +149,14 @@ mod tests {
         }
         assert!(belongs_to(&root, &slot(1)));
         assert!(!belongs_to(&root.join("other-install"), &slot(1)));
-        assert_eq!(select_slot(&root, &desktop).unwrap(), 1);
+        assert_eq!(select_slot(&root, &desktop).unwrap(), (1, true));
         let guard = OpenOptions::new()
             .read(true)
             .share_mode(1)
             .open(slot(1))
             .unwrap();
-        assert_eq!(select_slot(&root, &desktop).unwrap(), 2);
+        assert_eq!(select_slot(&root, &desktop).unwrap(), (2, true));
         drop(guard);
-        assert_eq!(select_slot(&root, &desktop).unwrap(), 1);
+        assert_eq!(select_slot(&root, &desktop).unwrap(), (1, true));
     }
 }

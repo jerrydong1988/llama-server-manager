@@ -17,6 +17,7 @@
     </ComponentGroup>
     <Binary Id="LsmMsiHandoff" SourceFile="$(sys.SOURCEFILEDIR)..\gen\live-upgrade\$(sys.BUILDARCH)\lsm-msi-handoff.dll"/>
     <CustomAction Id="LsmPrepareUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="PrepareLiveRuntime" Return="check"/>
+    <CustomAction Id="LsmVerifyDesktopExit" BinaryKey="LsmMsiHandoff" DllEntry="VerifyDesktopExit" Return="check"/>
     <CustomAction Id="LsmCommitUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CommitLiveRuntime" Return="check"/>
     <CustomAction Id="LsmCancelUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CancelLiveRuntime" Execute="rollback" Return="ignore"/>
     <CustomAction Id="LsmSetRollbackRoot" Property="LsmCancelUpgrade" Value="[INSTALLDIR]"/>
@@ -24,6 +25,7 @@
     <CustomAction Id="LsmCleanUninstall" BinaryKey="LsmMsiHandoff" DllEntry="UninstallRuntimeSlots" Return="check"/>
     <InstallExecuteSequence>
       <Custom Action="LsmPrepareUpgrade" After="CostFinalize">NOT (REMOVE~="ALL")</Custom>
+      <Custom Action="LsmVerifyDesktopExit" After="InstallValidate">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmKeepExistingSlots" After="CostFinalize">REMOVE~="ALL"</Custom>
       <Custom Action="LsmCleanUninstall" After="LsmKeepExistingSlots">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="LsmSetRollbackRoot" After="RemoveExistingProducts">NOT (REMOVE~="ALL")</Custom>
