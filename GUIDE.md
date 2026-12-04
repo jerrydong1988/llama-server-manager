@@ -60,6 +60,10 @@ Linux DEB installations can use autostart normally, while version updates must b
 
 The app checks the project's Cloudflare R2 update service at startup. Confirm the version button to download and install a Tauri-signed update. Live handoff on Windows starts with v2.9.63. Subsequent compatible in-app updates and manual MSI upgrades keep models and routed streams on the same supervisor. The new desktop reconnects to that supervisor. Schedule the initial migration from v2.9.62 or earlier when requests are idle.
 
+默认源下载失败，或连续两个 10 秒窗口的平均速度均低于 128 KiB/s 时，应用会从 GitHub 重新下载同一版本的安装包。顶部按钮显示 GitHub 和新进度。两个来源共用同一份更新签名，校验通过后才进入安装交接。
+
+If the primary download fails or averages less than 128 KiB/s in each of two consecutive 10-second windows, the app restarts the same package download from GitHub. The top button shows GitHub and the new progress. Both sources use the same update signature. Installation handoff starts after verification.
+
 `v2.9.35` 及更早版本没有内置 Tauri Updater，因此必须先手动安装 `v2.9.36` 或更新版本；之后 Windows 与 macOS 才能使用应用内更新。Linux 当前仅发布 DEB，暂不提供应用内更新，请从下载中心或 GitHub Releases 手动安装。
 
 `v2.9.35` and earlier do not contain Tauri Updater, so `v2.9.36` or later must first be installed manually before Windows and macOS can use in-app updates. Linux currently ships only DEB packages and does not provide in-app updates; install updates manually from the Download Center or GitHub Releases.

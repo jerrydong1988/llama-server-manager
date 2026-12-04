@@ -37,7 +37,8 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBNjI2Nzc2REVGNDJBRTgKUldUb0t2VGVkbWRpR3NpVC9PazJjUCsyVXVnL3htSFI2VHZBcHRDbm90YWRvTmgxcVlCYUJENEMK",
       "endpoints": [
-        "https://updates.cnzone.net/latest.json"
+        "https://updates.cnzone.net/latest.json",
+        "https://github.com/jerrydong1988/llama-server-manager/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

@@ -1105,7 +1105,7 @@ mockIPC((command, payload) => {
       if (BROWSER_SCENARIO === 'updater-retry' && control.updaterCheckCount === 1) {
         throw new Error('browser test updater endpoint temporarily unavailable')
       }
-      if (['updater-retry', 'updater-install', 'updater-install-failure', 'updater-prepare-failure', 'updater-installer-failure', 'updater-maintenance-defer', 'updater-maintenance-confirm'].includes(BROWSER_SCENARIO ?? '')) {
+      if (['updater-retry', 'updater-install', 'updater-mirror', 'updater-install-failure', 'updater-prepare-failure', 'updater-installer-failure', 'updater-maintenance-defer', 'updater-maintenance-confirm'].includes(BROWSER_SCENARIO ?? '')) {
         return {
           rid: 42,
           currentVersion: '2.9.36',
@@ -1116,9 +1116,20 @@ mockIPC((command, payload) => {
         }
       }
       return null
-    case 'plugin:updater|download':
+    case 'download_app_update':
       if (BROWSER_SCENARIO === 'updater-install-failure') {
         throw new Error('browser test updater download failed')
+      }
+      if (BROWSER_SCENARIO === 'updater-mirror') {
+        const progress = args.onProgress as { onmessage(event: { source: string; downloaded: number; total: number | null }): void }
+        progress.onmessage({ source: 'primary', downloaded: 75, total: 100 })
+        window.addEventListener('test-updater-switch', () => {
+          progress.onmessage({ source: 'github', downloaded: 0, total: null })
+        }, { once: true })
+        window.addEventListener('test-updater-progress', () => {
+          progress.onmessage({ source: 'github', downloaded: 12, total: 100 })
+        }, { once: true })
+        return new Promise(resolve => window.addEventListener('test-updater-verified', () => resolve(43), { once: true }))
       }
       return 43
     case 'prepare_app_update':
@@ -1128,7 +1139,7 @@ mockIPC((command, payload) => {
       if (BROWSER_SCENARIO?.startsWith('updater-maintenance') && args.allowRestart !== true) return 'requires_restart'
       return 'ready'
     case 'resume_app_after_update': return null
-    case 'plugin:updater|install':
+    case 'install_downloaded_app_update':
       if (BROWSER_SCENARIO === 'updater-installer-failure') {
         throw new Error('browser test installer failed')
       }
