@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.64 · Windows / macOS / Linux
+> v2.9.65 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -63,6 +63,10 @@ The app checks the project's Cloudflare R2 update service at startup. Confirm th
 从 v2.9.64 起，默认源下载失败，或连续两个 10 秒窗口的平均速度均低于 128 KiB/s 时，应用会从 GitHub 重新下载同一版本的安装包。顶部按钮显示 GitHub 和新进度。两个来源共用同一份更新签名，校验通过后才进入安装交接。
 
 Starting with v2.9.64, if the primary download fails or averages less than 128 KiB/s in each of two consecutive 10-second windows, the app restarts the same package download from GitHub. The top button shows GitHub and the new progress. Both sources use the same update signature. Installation handoff starts after verification.
+
+从 v2.9.62 或更早版本手动升级时，若 MSI 提示旧程序仍在运行，请等当前回答结束，从系统托盘选择“退出”，再点击“重试”。关闭窗口只会隐藏到托盘。兼容版本升级时，如果 Windows 无法关闭旧界面，也可以取消安装，回到旧界面使用应用内更新以保留正在运行的模型和回答。
+
+When installing over v2.9.62 or earlier, if the MSI reports that the manager is still running, let active answers finish, choose Quit from the system tray, then select Retry. Closing the window hides it in the tray. For compatible versions, if Windows cannot close the desktop, you can cancel and use the in-app update to keep active models and answers.
 
 `v2.9.35` 及更早版本没有内置 Tauri Updater，因此必须先手动安装 `v2.9.36` 或更新版本；之后 Windows 与 macOS 才能使用应用内更新。Linux 当前仅发布 DEB，暂不提供应用内更新，请从下载中心或 GitHub Releases 手动安装。
 

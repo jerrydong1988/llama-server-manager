@@ -140,6 +140,12 @@ jobs:
       - name: Build Tauri release and updater payload
         if: startsWith(github.ref, 'refs/tags/v')
         run: npm run tauri build -- --config src-tauri/tauri.updater.conf.json
+      - name: Verify Windows MSI desktop exit sequence
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi/*.msi' -File)
+          if ($msi.Count -ne 1) { throw 'Expected one Windows MSI' }
+          ./scripts/check-windows-installer-sequence.ps1 -Msi $msi[0].FullName
       - name: Upload unsigned Windows installers for signing
         id: upload-unsigned-windows
         if: startsWith(github.ref, 'refs/tags/v')
