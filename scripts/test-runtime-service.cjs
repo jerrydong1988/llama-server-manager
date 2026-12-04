@@ -55,12 +55,16 @@ async function readToken(dataDir) {
   const tokenPath = path.join(dataDir, 'runtime', 'control-token')
   for (let attempt = 0; attempt < 160; attempt += 1) {
     try {
-      return fs.readFileSync(tokenPath, 'utf8').trim()
+      // The host creates the file before writing it. An empty read would
+      // permanently select the wrong endpoint for the rest of this test.
+      const token = fs.readFileSync(tokenPath, 'utf8').trim()
+      if (token.length >= 32) return token
     } catch {
-      await sleep(50)
+      // The runtime may still be starting.
     }
+    await sleep(50)
   }
-  throw new Error(`runtime control token was not created at ${tokenPath}`)
+  throw new Error(`runtime control token was not ready at ${tokenPath}`)
 }
 
 async function request(endpoint, token, command, requestId) {
