@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.62 · Windows / macOS / Linux
+> v2.9.63 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -56,9 +56,9 @@ Linux DEB installations can use autostart normally, while version updates must b
 
 ### 应用更新 / Application Updates
 
-应用启动后会通过项目的 Cloudflare R2 更新服务检查新版本。发现更新时，顶部会显示版本按钮；点击后需要再次确认，应用才会下载经过 Tauri 签名校验的更新包、安装并重启。若实例或统一路由仍在运行，确认框会明确提示可能中断当前任务。
+应用启动后会通过项目的 Cloudflare R2 更新服务检查新版本。点击顶部版本按钮并确认后，应用会下载经过 Tauri 签名校验的更新包。Windows 从 v2.9.63 起支持升级交接。后续兼容版本之间使用应用内更新或手动覆盖安装 MSI 时，原后台继续托管模型和路由，新版界面连回同一进程，正在输出的请求可以继续。首次从 v2.9.62 或更早版本迁入时，请在任务空闲时升级。
 
-The app checks the project's Cloudflare R2 update service at startup. When an update is available, a version button appears in the header. The signed package is downloaded, installed, and followed by a restart only after confirmation. If instances or routing are active, the confirmation warns that current work may be interrupted.
+The app checks the project's Cloudflare R2 update service at startup. Confirm the version button to download and install a Tauri-signed update. Live handoff on Windows starts with v2.9.63. Subsequent compatible in-app updates and manual MSI upgrades keep models and routed streams on the same supervisor. The new desktop reconnects to that supervisor. Schedule the initial migration from v2.9.62 or earlier when requests are idle.
 
 `v2.9.35` 及更早版本没有内置 Tauri Updater，因此必须先手动安装 `v2.9.36` 或更新版本；之后 Windows 与 macOS 才能使用应用内更新。Linux 当前仅发布 DEB，暂不提供应用内更新，请从下载中心或 GitHub Releases 手动安装。
 
@@ -550,7 +550,7 @@ The proxy does not translate request bodies between OpenAI and Anthropic formats
 - 未开启独立后台运行时，实例与路由仍由隔离的运行时进程托管，但主程序退出后会自动停止；仅关闭窗口则仍可继续在托盘运行。
 - CLI/MCP 连接不会自动启动或重启桌面宿主。MCP 初始化和工具枚举可离线完成；实际管理操作需先打开应用或显式执行 `lsm service start`。该命令启动的管理服务不显示窗口和托盘，`lsm service show --wait` 才恢复桌面界面。主动退出后，MCP 重连或工具调用不会再次唤醒宿主。
 - 开启“独立后台运行时”后，退出管理界面不会中断已托管实例或统一端点，并会注册当前用户登录后的自动恢复。Windows 使用当前用户启动项，macOS 使用用户 LaunchAgent，Linux 优先使用 systemd 用户服务并在不可用时回退到 XDG Autostart；第一阶段不安装需要管理员权限的系统级服务。
-- 退出应用时会明确提供“退出界面并保持后台运行”与“停止实例、路由并退出”两种选择；运行时升级会保留运行意图，受控重启实例后恢复路由、日志和监控监督链。
+- 退出应用时可以选择保持后台运行，或停止实例和路由再退出。兼容升级期间原后台保持实例、路由、日志和监控。所有实例停止且路由请求处理完毕后，新界面会切换到新版后台。遇到不兼容版本时，请等待回答完成，再停止工作负载并安排升级。
 - 登录恢复使用当前图形用户会话的标准环境，不会保存临时 Shell 环境变量；依赖自定义环境变量的引擎应改用稳定的系统/用户环境设置。
 - 移动便携版程序或卸载前，请先关闭“独立后台运行时”，让程序清理当前用户的登录启动项。
 - 第一阶段保证正常退出管理界面后持续运行，并在当前用户再次登录时恢复；它不是机器级高可用服务。管理界面打开时会自动拉起异常退出的运行时；界面已退出后若本次运行时自身崩溃，需要重新打开管理器或重新登录。macOS/Linux 在登录启动器接管后可继续使用其失败重启策略，Windows 登录项只负责登录恢复。
@@ -564,7 +564,7 @@ The proxy does not translate request bodies between OpenAI and Anthropic formats
 - Without the independent runtime option, an isolated runtime still supervises instances and routing while the app is open, but stops them after the main process exits; closing only the window keeps the tray session alive.
 - CLI/MCP connections never automatically start or restart the desktop host. MCP initialization and tool discovery work offline; management operations require opening the app or explicitly running `lsm service start`. That service creates neither a window nor a tray icon; `lsm service show --wait` restores the desktop interface. After an explicit exit, MCP reconnects and tool calls do not wake the host.
 - Enabling the independent background runtime preserves managed instances and the unified endpoint after the management UI exits and registers per-user login recovery. Windows uses the current-user startup entry, macOS a user LaunchAgent, and Linux a systemd user service with XDG Autostart fallback. Phase one does not install an administrator-managed system service.
-- Exit confirmation distinguishes keeping the runtime from stopping instances and routing. Runtime upgrades retain desired state and restore each instance under a fresh logging and monitoring supervisor.
+- Exit confirmation lets you keep the runtime or stop instances and routing. Compatible upgrades retain the supervisor, model processes, routed streams, logs and monitoring. The new desktop switches the supervisor once instances have stopped and requests have drained. For an incompatible update, finish outstanding requests and stop the workloads before upgrading.
 - Login recovery uses the standard graphical user-session environment and does not capture temporary shell variables. Engines that depend on custom variables should use stable system or user environment settings.
 - Before moving a portable installation or uninstalling, disable the independent runtime so the app can remove its per-user login entry.
 - Phase one guarantees continuity after a normal UI exit and recovery at the next user login; it is not a machine-level high-availability service. The open UI relaunches a failed runtime. If a directly spawned runtime itself crashes after the UI has exited, reopen the manager or sign in again. A login-started macOS/Linux runtime can then use its launcher restart policy; the Windows login entry provides login recovery only.

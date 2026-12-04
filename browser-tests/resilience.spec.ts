@@ -203,6 +203,25 @@ test('updater downloads before quiescing the runtime and installs before relaunc
   expect(commands).not.toContain('resume_app_after_update')
 })
 
+for (const choice of ['defer', 'confirm']) {
+  test(`incompatible update requires an explicit maintenance decision: ${choice}`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('lang', 'zh-CN'))
+    await page.goto(`/?scenario=updater-maintenance-${choice}`)
+    const install = page.getByRole('button', { name: '安装可用更新' })
+    await install.click()
+    await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.some(call =>
+      call.command === 'plugin:dialog|message' && (call.payload as { title?: string })?.title === '现在重启运行中的任务？'
+    ))).toBe(true)
+    if (choice === 'defer') await expect(install).toBeEnabled()
+    else await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.some(call => call.command === 'plugin:process|restart'))).toBe(true)
+    const calls = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls)
+    expect(calls.filter(call => call.command === 'prepare_app_update').map(call => call.payload)).toEqual(
+      (choice === 'defer' ? [false] : [false, true]).map(allowRestart => ({ targetContract: 'contract-0123456789abcdef', allowRestart }))
+    )
+    expect(calls.some(call => call.command === 'plugin:updater|install')).toBe(choice === 'confirm')
+  })
+}
+
 test('updater installation failure remains recoverable and reports the error', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('lang', 'zh-CN'))
   await page.goto('/?scenario=updater-install-failure')

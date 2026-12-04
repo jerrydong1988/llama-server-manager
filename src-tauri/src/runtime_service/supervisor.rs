@@ -323,16 +323,18 @@ pub struct RuntimeSupervisor {
     checkpoint_coordinator: Arc<CheckpointCoordinator>,
     gui_owner: Mutex<Option<GuiOwner>>,
     last_gui_heartbeat: Mutex<std::time::Instant>,
+    live_upgrade: super::live_upgrade::LiveUpgrade,
+    retiring: std::sync::atomic::AtomicBool,
 }
 
-#[derive(Clone)]
-struct GuiOwner {
-    pid: u32,
-    start_time: u64,
-    executable_path: std::path::PathBuf,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct GuiOwner {
+    pub(super) pid: u32,
+    pub(super) start_time: u64,
+    pub(super) executable_path: std::path::PathBuf,
 }
 
-fn gui_owner_is_alive(owner: &GuiOwner) -> bool {
+pub(super) fn gui_owner_is_alive(owner: &GuiOwner) -> bool {
     read_process_identity(owner.pid).is_some_and(|(start_time, executable_path)| {
         start_time == owner.start_time && executable_path == owner.executable_path
     })
@@ -406,17 +408,20 @@ impl RuntimeSupervisor {
             ))),
             gui_owner: Mutex::new(None),
             last_gui_heartbeat: Mutex::new(std::time::Instant::now()),
+            live_upgrade: super::live_upgrade::LiveUpgrade::new()?,
+            retiring: std::sync::atomic::AtomicBool::new(false),
         });
         Ok(supervisor)
     }
 
     pub fn status(&self, registered_for_login: bool) -> RuntimeServiceStatus {
-        let (running, background_enabled, config_revision) = {
+        let (running, background_enabled, config_revision, desired_instance_count) = {
             let state = self.state.lock().unwrap();
             (
                 state.running.clone(),
                 state.background_enabled,
                 state.config_revision,
+                state.desired_instances.len(),
             )
         };
         let monitoring = running
@@ -444,6 +449,9 @@ impl RuntimeSupervisor {
             protocol_version: RUNTIME_PROTOCOL_VERSION,
             service_version: env!("CARGO_PKG_VERSION").to_string(),
             service_pid: std::process::id(),
+            attached_gui_pid: self.gui_owner.lock().unwrap().as_ref().map(|owner| owner.pid),
+            live_upgrade_pending: self.live_upgrade.pending(),
+            desired_instance_count,
             capabilities: vec![
                 BACKGROUND_DETACH_CAPABILITY.to_string(),
                 CONFIG_SYNC_ACK_CAPABILITY.to_string(),
@@ -454,7 +462,14 @@ impl RuntimeSupervisor {
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
                 super::protocol::GUFO_ENGINE_CAPABILITY.to_string(),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                self.live_upgrade
+                    .supported()
+                    .then(|| super::live_upgrade::CAPABILITY.to_string()),
+            )
+            .collect(),
             config_revision,
             background_enabled,
             registered_for_login,
@@ -471,11 +486,11 @@ impl RuntimeSupervisor {
     pub fn heartbeat(&self, gui_pid: u32) -> Result<(), String> {
         let (start_time, executable_path) = read_process_identity(gui_pid)
             .ok_or_else(|| format!("unable to verify GUI process identity for PID {gui_pid}"))?;
-        *self.gui_owner.lock().unwrap() = Some(GuiOwner {
-            pid: gui_pid,
-            start_time,
-            executable_path,
-        });
+        let mut current = self.gui_owner.lock().unwrap();
+        self.live_upgrade.poll_installer(current.as_ref());
+        let next = GuiOwner { pid: gui_pid, start_time, executable_path };
+        self.live_upgrade.attach(&next);
+        *current = Some(next);
         *self.last_gui_heartbeat.lock().unwrap() = std::time::Instant::now();
         Ok(())
     }
@@ -507,6 +522,7 @@ impl RuntimeSupervisor {
         let proxy_config = normalize_and_validate_proxy_config(proxy_config, &instances)?;
         let _proxy_transition = self.proxy_runtime.lock().await;
         let _instance_transition = self.instance_lifecycle.lock().unwrap();
+        self.check_not_retiring()?;
         {
             let state = self.state.lock().unwrap();
             if runtime_config_matches(&state, &proxy_config, &instances) {
@@ -992,6 +1008,7 @@ impl RuntimeSupervisor {
         mut spec: RuntimeLaunchSpec,
         cold_recovery: bool,
     ) -> Result<RunningInstance, String> {
+        self.check_not_retiring()?;
         crate::commands::server::validate_instance_id(&spec.instance_id)
             .map_err(|error| error.to_string())?;
         crate::commands::server::validate_public_bind_auth(&spec.config)
@@ -1641,6 +1658,7 @@ impl RuntimeSupervisor {
         context: Option<&str>,
     ) -> Result<ProxyStatus, String> {
         let mut runtime = self.proxy_runtime.lock().await;
+        self.check_not_retiring()?;
         if runtime
             .as_ref()
             .is_some_and(|current| !current.task.is_finished())
@@ -1930,13 +1948,78 @@ impl RuntimeSupervisor {
         Ok(())
     }
 
+    fn check_not_retiring(&self) -> Result<(), String> {
+        if self.retiring.load(std::sync::atomic::Ordering::Acquire) {
+            Err(super::live_upgrade::RETIRING.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn retire_if_idle(&self, registered: bool) -> Result<RuntimeReply, String> {
+        // Same lock order as config sync. A start admitted before this check
+        // finishes first; one arriving afterwards is rejected before mutation.
+        let mut listener = self.proxy_runtime.lock().await;
+        {
+            let _lifecycle = self.instance_lifecycle.lock().unwrap();
+            let instances_busy = {
+                let s = self.state.lock().unwrap();
+                !s.running.is_empty() || !s.desired_instances.is_empty()
+            };
+            let traffic_busy = self
+                .proxy_router_runtime
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| {
+                    let a = r.admission_snapshot();
+                    a.active > 0 || a.queued > 0
+                });
+            if instances_busy || traffic_busy {
+                return Ok(RuntimeReply::Status(Box::new(self.status(registered))));
+            }
+            self.retiring
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(runtime) = listener.take() {
+            let _ = runtime.shutdown.send(());
+            // A request can arrive between the admission snapshot and listener
+            // closure. Wait for its response body rather than aborting the task.
+            if let Err(error) = runtime.task.await {
+                eprintln!("Idle router exited during retirement: {error}");
+            }
+        }
+        let _ = crate::commands::telemetry::flush_telemetry_writer();
+        let _ = crate::commands::usage_store::shutdown();
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            std::process::exit(0);
+        });
+        Ok(RuntimeReply::Ack)
+    }
+
     pub async fn handle_command(
         self: &Arc<Self>,
         command: RuntimeCommand,
         registered_for_login: bool,
     ) -> Result<RuntimeReply, String> {
+        if !matches!(
+            &command,
+            RuntimeCommand::Ping | RuntimeCommand::GetStatus | RuntimeCommand::RetireIfIdle
+        ) {
+            self.check_not_retiring()?;
+        }
         match command {
             RuntimeCommand::Ping => Ok(RuntimeReply::Pong),
+            RuntimeCommand::PrepareLiveUpgrade => {
+                self.live_upgrade.prepare(self.gui_owner.lock().unwrap().as_ref())?;
+                Ok(RuntimeReply::Ack)
+            }
+            RuntimeCommand::CancelLiveUpgrade => {
+                self.live_upgrade.cancel();
+                Ok(RuntimeReply::Ack)
+            }
+            RuntimeCommand::RetireIfIdle => self.retire_if_idle(registered_for_login).await,
             RuntimeCommand::Heartbeat { gui_pid } => {
                 self.heartbeat(gui_pid)?;
                 Ok(RuntimeReply::Status(Box::new(
@@ -2162,10 +2245,24 @@ pub fn start_watchdog(supervisor: Arc<RuntimeSupervisor>) {
         .name("runtime-gui-watchdog".into())
         .spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
+            supervisor
+                .live_upgrade
+                .poll_installer(supervisor.gui_owner.lock().unwrap().as_ref());
             if !should_stop_for_missing_gui(
                 supervisor.background_enabled(),
                 supervisor.heartbeat_expired(),
             ) {
+                continue;
+            }
+            let busy = !supervisor.state.lock().unwrap().running.is_empty()
+                || supervisor.proxy_status.lock().unwrap().running;
+            let streaming = supervisor
+                .proxy_router_runtime
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| r.in_flight_requests() > 0);
+            if supervisor.live_upgrade.keeping_work(busy, streaming) {
                 continue;
             }
             let failures = supervisor.stop_all_instances();
@@ -2320,6 +2417,8 @@ mod tests {
             ))),
             gui_owner: Mutex::new(None),
             last_gui_heartbeat: Mutex::new(std::time::Instant::now()),
+            live_upgrade: super::super::live_upgrade::LiveUpgrade::default(),
+            retiring: std::sync::atomic::AtomicBool::new(false),
         };
         supervisor.record_process_exit(id, 100, Some(0));
         assert_eq!(supervisor.state.lock().unwrap().running[id].pid, 200);

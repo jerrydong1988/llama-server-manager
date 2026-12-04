@@ -50,10 +50,13 @@ pub fn runtime_lock_path() -> PathBuf {
 }
 
 pub(super) fn acquire_runtime_lock() -> Result<Option<File>, String> {
+    try_lock_path(runtime_lock_path())
+}
+
+fn try_lock_path(path: PathBuf) -> Result<Option<File>, String> {
     let runtime_dir = runtime_dir();
     std::fs::create_dir_all(&runtime_dir)
         .map_err(|error| format!("failed to create runtime directory: {error}"))?;
-    let path = runtime_lock_path();
     let file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -442,13 +445,21 @@ pub async fn wait_until_ready(control_token: &str, timeout: Duration) -> bool {
 }
 
 pub async fn wait_for_runtime_lock(timeout: Duration) -> Result<File, String> {
+    wait_for_lock(runtime_lock_path(), timeout, "runtime service did not release its lock after shutdown").await
+}
+
+pub(super) async fn wait_for_launcher_lock() -> Result<File, String> {
+    wait_for_lock(runtime_dir().join("runtime-launch.lock"), Duration::from_secs(50), "another desktop is replacing the runtime").await
+}
+
+async fn wait_for_lock(path: PathBuf, timeout: Duration, error: &str) -> Result<File, String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if let Some(lock) = acquire_runtime_lock()? {
+        if let Some(lock) = try_lock_path(path.clone())? {
             return Ok(lock);
         }
         if std::time::Instant::now() >= deadline {
-            return Err("runtime service did not release its lock after shutdown".into());
+            return Err(error.into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -1,4 +1,14 @@
 pub mod autostart;
+mod compatibility;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../windows/host_events.rs"]
+mod host_events;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../windows/host_files.rs"]
+mod host_files;
+mod live_upgrade;
 pub mod protocol;
 mod reconcile;
 mod supervisor;
@@ -8,8 +18,6 @@ pub mod update;
 use fs2::FileExt;
 use protocol::{
     RuntimeCommand, RuntimeReply, RuntimeRequest, RuntimeResponse, RuntimeServiceStatus,
-    BACKGROUND_DETACH_CAPABILITY, CONFIG_SYNC_ACK_CAPABILITY, GUFO_ENGINE_CAPABILITY, KV_CHECKPOINT_CAPABILITY,
-    ROUTER_LISTENER_CAPABILITY, ROUTER_USAGE_CAPABILITY, RUNTIME_ERROR_ACK_CAPABILITY,
     RUNTIME_PROTOCOL_VERSION,
 };
 use std::fs::OpenOptions;
@@ -26,6 +34,7 @@ static CONFIG_CHANGE_GENERATION: AtomicU64 = AtomicU64::new(1);
 static CONFIG_SYNCED_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SYNC_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static RUNTIME_READY: AtomicBool = AtomicBool::new(false);
+static DEFERRED_RUNTIME: AtomicBool = AtomicBool::new(false);
 static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static RUNTIME_START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static APP_CONFIG_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -41,17 +50,7 @@ pub(crate) fn maintain_runtime_service_log() -> Result<u64, String> {
 }
 
 fn has_required_runtime_capabilities(status: &RuntimeServiceStatus) -> bool {
-    [
-        BACKGROUND_DETACH_CAPABILITY,
-        CONFIG_SYNC_ACK_CAPABILITY,
-        RUNTIME_ERROR_ACK_CAPABILITY,
-        KV_CHECKPOINT_CAPABILITY,
-        ROUTER_USAGE_CAPABILITY,
-        ROUTER_LISTENER_CAPABILITY,
-        GUFO_ENGINE_CAPABILITY,
-    ]
-    .iter()
-    .all(|required| {
+    status.protocol_version == RUNTIME_PROTOCOL_VERSION && compatibility::REQUIRED.iter().all(|required| {
         status
             .capabilities
             .iter()
@@ -256,7 +255,12 @@ pub async fn heartbeat() -> Result<RuntimeServiceStatus, String> {
     })
     .await?
     {
-        RuntimeReply::Status(status) => Ok(*status),
+        RuntimeReply::Status(status) => {
+            if DEFERRED_RUNTIME.load(Ordering::Acquire) && !has_live_work(&status) {
+                return ensure_runtime_service().await;
+            }
+            Ok(*status)
+        }
         _ => Err("runtime service returned an unexpected heartbeat response".into()),
     }
 }
@@ -455,6 +459,11 @@ async fn call_recovering(command: RuntimeCommand) -> Result<RuntimeReply, String
     match call_unchecked(command.clone()).await {
         Ok(reply) => Ok(reply),
         Err(first_error) => {
+            if first_error == live_upgrade::RETIRING {
+                RUNTIME_READY.store(false, Ordering::Release);
+                ensure_runtime_service_inner().await?;
+                return call_unchecked(command).await;
+            }
             let service_is_reachable = match load_control_token() {
                 Ok(token) => ping_with_token(token).await,
                 Err(_) => false,
@@ -505,9 +514,20 @@ async fn ping_with_token(token: String) -> bool {
     )
 }
 
-fn spawn_runtime_process() -> Result<(), String> {
+fn runtime_image() -> Result<std::path::PathBuf, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("failed to locate runtime executable: {error}"))?;
+    #[cfg(windows)]
+    {
+        live_upgrade::launch_image(&executable)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(executable)
+    }
+}
+
+fn spawn_runtime_process(executable: &std::path::Path, autostart: bool) -> Result<(), String> {
     let log_path = transport::service_log_path();
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent)
@@ -523,6 +543,11 @@ fn spawn_runtime_process() -> Result<(), String> {
         .try_clone()
         .map_err(|error| format!("failed to clone runtime service log: {error}"))?;
     let mut command = Command::new(executable);
+    #[cfg(windows)]
+    command.current_dir(executable.parent().ok_or("runtime image has no installation directory")?);
+    if autostart {
+        command.arg("--autostart");
+    }
     command
         .arg("--runtime-service")
         .arg("--runtime-data-dir")
@@ -626,6 +651,36 @@ async fn wait_for_existing_runtime(
     }
 }
 
+fn has_live_work(status: &RuntimeServiceStatus) -> bool {
+    !status.running.is_empty()
+        || status.desired_instance_count > 0
+        || status.proxy.in_flight_requests > 0
+        || status
+            .proxy
+            .admission
+            .as_ref()
+            .is_some_and(|a| a.queued > 0)
+}
+
+fn can_keep_runtime(status: &RuntimeServiceStatus) -> bool {
+    has_required_runtime_capabilities(status)
+        && (status.service_version == env!("CARGO_PKG_VERSION")
+            || (status
+                .capabilities
+                .iter()
+                .any(|c| c == live_upgrade::CAPABILITY)
+                && has_live_work(status)))
+}
+
+fn accept_runtime(status: RuntimeServiceStatus) -> RuntimeServiceStatus {
+    let older = status.service_version != env!("CARGO_PKG_VERSION");
+    if DEFERRED_RUNTIME.swap(older, Ordering::AcqRel) && !older {
+        mark_config_sync_pending();
+    }
+    RUNTIME_READY.store(true, Ordering::Release);
+    status
+}
+
 async fn ensure_runtime_service_inner() -> Result<RuntimeServiceStatus, String> {
     let _transition = RUNTIME_START_LOCK.lock().await;
     if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
@@ -633,43 +688,52 @@ async fn ensure_runtime_service_inner() -> Result<RuntimeServiceStatus, String> 
     }
     if RUNTIME_READY.load(Ordering::Acquire) {
         match runtime_status_unchecked().await {
-            Ok(status)
-                if status.service_version == env!("CARGO_PKG_VERSION")
-                    && has_required_runtime_capabilities(&status) =>
-            {
-                return Ok(status);
-            }
+            Ok(status) if can_keep_runtime(&status) => return Ok(accept_runtime(status)),
             _ => RUNTIME_READY.store(false, Ordering::Release),
         }
     }
+    // Different desktop/management processes may encounter the same idle
+    // predecessor. Only one may rotate the credential and launch a replacement.
+    let _launcher = transport::wait_for_launcher_lock().await?;
     let mut token = load_or_create_control_token()?;
     let runtime_lock_probe = match transport::acquire_runtime_lock()? {
         Some(lock) => Some(lock),
         None => wait_for_existing_runtime(&mut token, Duration::from_secs(30)).await?,
     };
-    if runtime_lock_probe.is_none() {
+    let stopped = if let Some(stopped) = runtime_lock_probe {
+        stopped
+    } else {
         let status = runtime_status_unchecked().await?;
-        if status.service_version == env!("CARGO_PKG_VERSION")
-            && has_required_runtime_capabilities(&status)
-        {
-            RUNTIME_READY.store(true, Ordering::Release);
-            return Ok(status);
+        if can_keep_runtime(&status) {
+            return Ok(accept_runtime(status));
+        }
+        if has_live_work(&status) {
+            return Err(format!("Runtime {} still has active workloads. Finish or stop them in the previous version before switching to {}.", status.service_version, env!("CARGO_PKG_VERSION")));
         }
         RUNTIME_READY.store(false, Ordering::Release);
-        match call_unchecked(RuntimeCommand::Shutdown {
-            stop_instances: false,
-        })
-        .await?
+        let retirement = if status
+            .capabilities
+            .iter()
+            .any(|c| c == live_upgrade::CAPABILITY)
         {
+            RuntimeCommand::RetireIfIdle
+        } else {
+            RuntimeCommand::Shutdown {
+                stop_instances: false,
+            }
+        };
+        match call_unchecked(retirement).await? {
             RuntimeReply::Ack => {}
+            RuntimeReply::Status(busy) if can_keep_runtime(&busy) => {
+                return Ok(accept_runtime(*busy))
+            }
             _ => return Err("runtime service returned an unexpected shutdown response".into()),
         }
-        drop(transport::wait_for_runtime_lock(Duration::from_secs(10)).await?);
-    } else {
-        drop(runtime_lock_probe);
-    }
+        transport::wait_for_runtime_lock(Duration::from_secs(10)).await?
+    };
     token = rotate_control_token()?;
-    spawn_runtime_process()?;
+    drop(stopped);
+    spawn_runtime_process(&runtime_image()?, false)?;
     if !transport::wait_until_ready(&token, Duration::from_secs(8)).await {
         return Err(format!(
             "runtime service did not become ready; inspect {}",
@@ -683,11 +747,20 @@ async fn ensure_runtime_service_inner() -> Result<RuntimeServiceStatus, String> 
     if !has_required_runtime_capabilities(&status) {
         return Err("runtime service started without required capabilities".into());
     }
-    RUNTIME_READY.store(true, Ordering::Release);
-    Ok(status)
+    Ok(accept_runtime(status))
 }
 
 pub fn run_runtime_service() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // Login registration always points at the installed desktop so that it
+        // also follows slot rotation while no GUI is present.
+        let current = std::env::current_exe().map_err(|e| e.to_string())?;
+        let image = live_upgrade::launch_image(&current)?;
+        if image != current {
+            return spawn_runtime_process(&image, is_runtime_autostart_invocation());
+        }
+    }
     if let Err(error) = maintain_runtime_service_log() {
         eprintln!("Runtime service log maintenance failed: {error}");
     }
@@ -698,10 +771,13 @@ pub fn run_runtime_service() -> Result<(), String> {
         .map_err(|error| format!("failed to create runtime service executor: {error}"))
         .and_then(|runtime| {
             runtime.block_on(async {
-                let mut token = load_or_create_control_token()?;
+                let launcher = if is_runtime_autostart_invocation() {
+                    Some(transport::wait_for_launcher_lock().await?)
+                } else {None};
                 let Some(runtime_lock) = transport::acquire_runtime_lock()? else {
                     return Ok(());
                 };
+                let mut token = load_or_create_control_token()?;
                 let supervisor = RuntimeSupervisor::load()?;
                 if is_runtime_autostart_invocation() && !supervisor.background_enabled() {
                     return Ok(());
@@ -709,6 +785,7 @@ pub fn run_runtime_service() -> Result<(), String> {
                 if is_runtime_autostart_invocation() {
                     token = rotate_control_token()?;
                 }
+                drop(launcher);
                 let registered_for_login =
                     std::sync::Arc::new(AtomicBool::new(runtime_registration_enabled()));
                 let supervisor_for_initialization = supervisor.clone();
@@ -795,6 +872,8 @@ fn runtime_status_payload(
         "protocolVersion": status.protocol_version,
         "serviceVersion": status.service_version,
         "servicePid": status.service_pid,
+        "attachedGuiPid": status.attached_gui_pid,
+        "liveUpgradePending": status.live_upgrade_pending,
         "capabilities": status.capabilities,
         "configRevision": status.config_revision,
         "backgroundEnabled": status.background_enabled,
@@ -880,12 +959,25 @@ pub(crate) fn reconcile_app_runtime(app: &tauri::AppHandle, status: &RuntimeServ
     );
 }
 
-async fn synchronize_from_app(app: &tauri::AppHandle) -> Result<RuntimeServiceStatus, String> {
+async fn synchronize_from_app(app: &tauri::AppHandle, attaching: bool) -> Result<RuntimeServiceStatus, String> {
     use tauri::Manager;
 
     let state = app.state::<crate::models::AppState>();
     let _proxy_transition = state.proxy_lifecycle_lock.lock().await;
     let sync_generation = CONFIG_CHANGE_GENERATION.load(Ordering::Acquire);
+    if attaching {
+        let live = ensure_runtime_service().await?;
+        // On first attach the live listener is authoritative. In particular,
+        // an older disk snapshot must not stop it while a response is streaming.
+        if live.capabilities.iter().any(|c| c == live_upgrade::CAPABILITY)
+            && (live.live_upgrade_pending || live.service_version != env!("CARGO_PKG_VERSION"))
+            && (has_live_work(&live) || live.proxy.running)
+        {
+            let claimed = heartbeat().await?;
+            mark_config_sync_complete(sync_generation);
+            return Ok(claimed);
+        }
+    }
     let proxy_config = state.proxy_config.lock().unwrap().clone();
     sync_app_config(&state).await?;
     let status = if proxy_config.runtime_service_enabled {
@@ -924,14 +1016,14 @@ pub fn start_app_bridge(app: tauri::AppHandle) {
             let observation = begin_status_observation();
             let result = if first {
                 first = false;
-                synchronize_from_app(&app).await
+                synchronize_from_app(&app, true).await
             } else if config_sync_pending() {
-                synchronize_from_app(&app).await
+                synchronize_from_app(&app, false).await
             } else {
                 match heartbeat().await {
                     Ok(status) => Ok(status),
                     Err(_) => match ensure_runtime_service().await {
-                        Ok(_) => synchronize_from_app(&app).await,
+                        Ok(_) => synchronize_from_app(&app, true).await,
                         Err(error) => Err(error),
                     },
                 }
@@ -958,6 +1050,7 @@ pub fn start_app_bridge(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::compatibility::*;
 
     #[test]
     fn runtime_mode_detection_ignores_normal_test_arguments() {
@@ -977,6 +1070,9 @@ mod tests {
             protocol_version: RUNTIME_PROTOCOL_VERSION,
             service_version: "test".into(),
             service_pid: 1,
+            attached_gui_pid: None,
+            live_upgrade_pending: false,
+            desired_instance_count: 0,
             capabilities: vec![
                 BACKGROUND_DETACH_CAPABILITY.into(),
                 CONFIG_SYNC_ACK_CAPABILITY.into(),
@@ -1008,6 +1104,18 @@ mod tests {
             checkpoints: Default::default(),
         };
         let previously_managed = ["stale-instance".to_string()].into_iter().collect();
+        let mut older = status.clone();
+        older.service_version = "previous".into();
+        older.proxy.in_flight_requests = 1;
+        assert!(!can_keep_runtime(&older));
+        older.capabilities.push(live_upgrade::CAPABILITY.into());
+        assert!(can_keep_runtime(&older));
+        older.proxy.in_flight_requests = 0;
+        assert!(!can_keep_runtime(&older));
+        older.desired_instance_count = 1;
+        assert!(can_keep_runtime(&older));
+        older.capabilities.retain(|cap| cap != GUFO_ENGINE_CAPABILITY);
+        assert!(!can_keep_runtime(&older));
         let payload = runtime_status_payload(&status, Some(&previously_managed));
         assert_eq!(payload["previouslyManaged"][0], "stale-instance");
         assert!(payload["checkpoints"]

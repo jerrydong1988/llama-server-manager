@@ -390,17 +390,24 @@ http.createServer((request, response) => {
 }
 
 async function main() {
-  const executable = debugExecutable()
+  const builtExecutable = debugExecutable()
   // Optionally exercise an actual upgrade. Only the old daemon uses this
   // binary; the replacement always runs the newly built Manager.
   const previous = process.env.LSM_TEST_PREVIOUS_RUNTIME_EXE
   if (previous && (!path.isAbsolute(previous) || !fs.statSync(previous).isFile())) {
     throw new Error('LSM_TEST_PREVIOUS_RUNTIME_EXE must name an existing absolute executable')
   }
-  if (!fs.existsSync(executable)) {
-    throw new Error(`debug runtime executable is missing: ${executable}; run cargo build first`)
+  if (!fs.existsSync(builtExecutable)) {
+    throw new Error(`debug runtime executable is missing: ${builtExecutable}; run cargo build first`)
   }
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsm-runtime-smoke-'))
+  let executable = builtExecutable
+  if (process.platform === 'win32') {
+    executable = path.join(dataDir, 'runtime-hosts', 'slot-0', 'lsm-runtime-host.exe')
+    fs.mkdirSync(path.dirname(executable), { recursive: true })
+    fs.copyFileSync(builtExecutable, executable)
+  }
+  let finishStream
   let forwardedRequests = 0
   let inferenceStage = 'idle'
   let inferenceStageStarted = Date.now()
@@ -426,6 +433,12 @@ async function main() {
         }]))
       } else if (request.url === '/v1/chat/completions') {
         forwardedRequests += 1
+        if (JSON.parse(Buffer.concat(chunks).toString()).stream) {
+          response.setHeader('content-type', 'text/event-stream')
+          response.write('data: {"id":"live-handoff","choices":[{"delta":{"content":"before"}}]}\n\n')
+          finishStream = () => response.end('data: {"id":"live-handoff","choices":[{"delta":{"content":"after"}}]}\n\ndata: [DONE]\n\n')
+          return
+        }
         response.end('{"id":"runtime-smoke-response","model":"runtime-smoke-model","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}')
       } else {
         response.statusCode = 404
@@ -677,6 +690,39 @@ async function main() {
     assert.equal(decode.prefill.value, 0, 'prefill must end before the delayed n_gen log arrives')
     assert.equal(decode.tasks[0].phase, 'decode')
 
+    const liveHandoff = (status.reply.payload.capabilities || []).includes('live_desktop_upgrade_v1')
+    if (!previous) assert.ok(liveHandoff, 'current runtime must advertise live upgrades')
+    if (liveHandoff) {
+      const response = await fetch(`http://127.0.0.1:${proxyPort}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer runtime-smoke-proxy-key', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'runtime-smoke-model', messages: [{ role: 'user', content: 'handoff' }], stream: true }),
+        signal: AbortSignal.timeout(15000),
+      })
+      assert.equal(response.status, 200)
+      const reader = response.body.getReader()
+      let text = ''
+      while (!text.includes('before')) {
+        const part = await reader.read()
+        assert.equal(part.done, false, 'upstream stream ended before handoff')
+        text += Buffer.from(part.value).toString()
+      }
+      assert.equal((await request(endpoint, token, { command: 'prepare_live_upgrade' }, 'live-prepare')).reply.result, 'ack')
+      const retained = (await request(endpoint, token, { command: 'retire_if_idle' }, 'live-retire')).reply.payload
+      assert.equal(retained.running[launchSpec.instance_id].pid, firstInstancePid)
+      assert.equal(retained.live_upgrade_pending, true)
+      assert.equal(retained.service_pid, service.pid)
+      finishStream()
+      finishStream = undefined
+      for (;;) {
+        const part = await reader.read()
+        if (part.done) break
+        text += Buffer.from(part.value).toString()
+      }
+      assert.match(text, /after[\s\S]*\[DONE\]/)
+      assert.equal((await request(endpoint, token, { command: 'cancel_live_upgrade' }, 'live-cancel')).reply.result, 'ack')
+      assert.equal((await request(endpoint, token, { command: 'get_status' }, 'live-cancelled')).reply.payload.live_upgrade_pending, false)
+    }
     const upgradeShutdown = await request(
       endpoint,
       token,
@@ -748,7 +794,7 @@ async function main() {
     if (routedAfterUpgrade.status !== 200 || !routedAfterUpgrade.body.includes('runtime-smoke-response')) {
       throw new Error(`runtime did not forward the post-upgrade request: ${JSON.stringify(routedAfterUpgrade)}`)
     }
-    if (forwardedRequests !== 3) {
+    if (forwardedRequests !== (liveHandoff ? 4 : 3)) {
       throw new Error(`runtime routed an unexpected number of requests: ${forwardedRequests}`)
     }
     const stopped = await request(
@@ -895,6 +941,7 @@ async function main() {
     for (const child of serviceProcesses) console.error(`runtime ${child.pid} exit=${child.exitCode}: ${child.runtimeStderr().slice(-8192)}`)
     throw error
   } finally {
+    finishStream?.()
     for (const process of serviceProcesses) {
       if (process.exitCode === null) {
         process.kill()

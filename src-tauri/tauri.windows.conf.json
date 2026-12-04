@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["windows/live-upgrade.wxs"],
+        "componentGroupRefs": ["LiveRuntimeImage"]
+      },
+      "nsis": { "installerHooks": "windows/live-upgrade.nsh" }
+    }
+  }
+}

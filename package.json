@@ -1,7 +1,7 @@
 {
   "name": "llama-server-manager",
   "private": true,
-  "version": "2.9.62",
+  "version": "2.9.63",
   "type": "module",
   "scripts": {
     "dev": "vite",

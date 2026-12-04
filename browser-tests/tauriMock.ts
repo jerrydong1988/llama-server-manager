@@ -1105,14 +1105,14 @@ mockIPC((command, payload) => {
       if (BROWSER_SCENARIO === 'updater-retry' && control.updaterCheckCount === 1) {
         throw new Error('browser test updater endpoint temporarily unavailable')
       }
-      if (['updater-retry', 'updater-install', 'updater-install-failure', 'updater-prepare-failure', 'updater-installer-failure'].includes(BROWSER_SCENARIO ?? '')) {
+      if (['updater-retry', 'updater-install', 'updater-install-failure', 'updater-prepare-failure', 'updater-installer-failure', 'updater-maintenance-defer', 'updater-maintenance-confirm'].includes(BROWSER_SCENARIO ?? '')) {
         return {
           rid: 42,
           currentVersion: '2.9.36',
           version: '2.9.37',
           date: '2026-07-31T00:00:00Z',
           body: 'Browser updater test',
-          rawJson: {},
+          rawJson: { runtimeCompatibility: 'contract-0123456789abcdef' },
         }
       }
       return null
@@ -1125,7 +1125,8 @@ mockIPC((command, payload) => {
       if (BROWSER_SCENARIO === 'updater-prepare-failure') {
         throw new Error('browser test runtime lock was not released')
       }
-      return null
+      if (BROWSER_SCENARIO?.startsWith('updater-maintenance') && args.allowRestart !== true) return 'requires_restart'
+      return 'ready'
     case 'resume_app_after_update': return null
     case 'plugin:updater|install':
       if (BROWSER_SCENARIO === 'updater-installer-failure') {
@@ -1139,6 +1140,7 @@ mockIPC((command, payload) => {
         OkCancelCustom?: [string, string]
         OkCustom?: string
       } | undefined
+      if (BROWSER_SCENARIO === 'updater-maintenance-defer' && args.title === '现在重启运行中的任务？') return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
       if (['删除记录', '清理全部已结束任务', 'Delete record', 'Clear all finished tasks'].includes(String(args.title))
         && !window.__MANAGEMENT_TASK_TEST__.confirmation()) return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
       return buttons?.OkCancelCustom?.[0] ?? buttons?.OkCustom ?? 'Ok'
