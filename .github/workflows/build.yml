@@ -199,6 +199,53 @@ jobs:
             }
             Copy-Item -LiteralPath $candidate.FullName -Destination (Join-Path $destination $name)
           }
+      - name: Build and test the legacy MSI migration updater
+        shell: pwsh
+        run: |
+          $tagged = $env:GITHUB_REF.StartsWith('refs/tags/v')
+          $directory = if ($tagged) { Join-Path $env:RUNNER_TEMP 'updater-windows' } else { 'src-tauri/target/release/bundle/msi' }
+          $msi = @(Get-ChildItem -LiteralPath $directory -Filter '*.msi' -File)
+          if ($msi.Count -ne 1) { throw 'Expected the exact Windows MSI to embed' }
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $signing = if ($tagged -and '${{ steps.signpath.outputs.enabled }}' -eq 'true') { 'signed' } else { 'unsigned' }
+          $media = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'msi-release-media')
+          $publicMsi = Join-Path $media.FullName "LlamaServerManager_${version}_windows-x86_64-msi-${signing}.msi"
+          Copy-Item -LiteralPath $msi[0].FullName -Destination $publicMsi
+          $out = Join-Path $env:RUNNER_TEMP 'msi-bridge/LlamaServerManager-msi-upgrade.exe'
+          ./scripts/build-msi-migration.ps1 -Msi $publicMsi -Output $out
+          ./scripts/test-windows-machine-upgrade.ps1 -Msi $publicMsi -Migration $out
+          if ($tagged -and '${{ steps.signpath.outputs.enabled }}' -ne 'true') {
+            $dest = New-Item -ItemType Directory -Force -Path (Join-Path $directory 'msi-migration')
+            Copy-Item -LiteralPath $out -Destination (Join-Path $dest.FullName 'migration-unsigned.exe')
+          }
+      - name: Upload MSI migration updater for Windows signing
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.enabled == 'true'
+        id: upload-msi-migration
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: windows-msi-migration-unsigned
+          path: ${{ runner.temp }}/msi-bridge/LlamaServerManager-msi-upgrade.exe
+          if-no-files-found: error
+      - name: Sign the MSI migration updater
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-msi-migration.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-msi-bridge
+      - name: Stage signed MSI migration updater
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'signed-msi-bridge') -Recurse -Filter '*.exe' -File)
+          if ($files.Count -ne 1 -or (Get-AuthenticodeSignature -LiteralPath $files[0].FullName).Status -ne 'Valid') { throw 'Missing signed MSI migration updater' }
+          $dest = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'updater-windows/msi-migration')
+          Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $dest.FullName 'migration-signed.exe')
       - name: Upload Windows updater input
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -665,7 +712,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -d '' assets < <(find updater-input/windows release-input -type f \
+          mapfile -d '' assets < <(find updater-input/windows release-input -type f ! -path '*/msi-migration/*' \
             \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' \) -print0)
           if [ "${#assets[@]}" -ne 5 ]; then
             echo "Expected exactly five GitHub release packages, found ${#assets[@]}" >&2

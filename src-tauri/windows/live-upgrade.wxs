@@ -3,31 +3,31 @@
   <Fragment>
     <DirectoryRef Id="INSTALLDIR">
       <Directory Id="LsmRuntimeHosts" Name="runtime-hosts">
-        <Directory Id="LsmRuntimeSlot" Name="slot-0"/>
+        <!-- On removal the default is deliberately unused. Installations choose a real slot before costing. -->
+        <Directory Id="LsmRuntimeSlot" Name="uninstall"/>
       </Directory>
     </DirectoryRef>
     <ComponentGroup Id="LiveRuntimeImage">
       <Component Id="LsmRuntimeCopy" Directory="LsmRuntimeSlot" Guid="*">
         <RegistryValue Root="HKMU" Key="Software\[Manufacturer]\[ProductName]" Name="LiveRuntimeSlot" Type="string" Value="[LsmRuntimeSlot]" KeyPath="yes"/>
         <CreateFolder/>
-        <RemoveFolder Id="LsmRemoveSelectedSlot" Directory="LsmRuntimeSlot" On="uninstall"/>
         <RemoveFolder Id="LsmRemoveRuntimeHosts" Directory="LsmRuntimeHosts" On="uninstall"/>
         <CopyFile Id="LsmCopyHost" FileId="Path" DestinationDirectory="LsmRuntimeSlot" DestinationName="lsm-runtime-host.exe"/>
       </Component>
     </ComponentGroup>
     <Binary Id="LsmMsiHandoff" SourceFile="$(sys.SOURCEFILEDIR)..\gen\live-upgrade\$(sys.BUILDARCH)\lsm-msi-handoff.dll"/>
+    <CustomAction Id="LsmSelectRuntimeSlot" BinaryKey="LsmMsiHandoff" DllEntry="SelectRuntimeSlot" Return="check"/>
     <CustomAction Id="LsmPrepareUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="PrepareLiveRuntime" Return="check"/>
     <CustomAction Id="LsmVerifyDesktopExit" BinaryKey="LsmMsiHandoff" DllEntry="VerifyDesktopExit" Return="check"/>
     <CustomAction Id="LsmCommitUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CommitLiveRuntime" Return="check"/>
     <CustomAction Id="LsmCancelUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CancelLiveRuntime" Execute="rollback" Return="ignore"/>
     <CustomAction Id="LsmSetRollbackRoot" Property="LsmCancelUpgrade" Value="[INSTALLDIR]"/>
-    <CustomAction Id="LsmKeepExistingSlots" BinaryKey="LsmMsiHandoff" DllEntry="RetainLiveRuntime" Return="check"/>
     <CustomAction Id="LsmCleanUninstall" BinaryKey="LsmMsiHandoff" DllEntry="UninstallRuntimeSlots" Return="check"/>
     <InstallExecuteSequence>
+      <Custom Action="LsmSelectRuntimeSlot" Before="CostFinalize">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmPrepareUpgrade" After="CostFinalize">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmVerifyDesktopExit" After="InstallValidate">NOT (REMOVE~="ALL")</Custom>
-      <Custom Action="LsmKeepExistingSlots" After="CostFinalize">REMOVE~="ALL"</Custom>
-      <Custom Action="LsmCleanUninstall" After="LsmKeepExistingSlots">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="LsmCleanUninstall" After="CostFinalize">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="LsmSetRollbackRoot" After="RemoveExistingProducts">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmCancelUpgrade" After="LsmSetRollbackRoot">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmCommitUpgrade" After="InstallFinalize">NOT (REMOVE~="ALL")</Custom>

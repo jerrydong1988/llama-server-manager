@@ -203,6 +203,12 @@ test('updater downloads before quiescing the runtime and installs before relaunc
   expect(commands).not.toContain('resume_app_after_update')
 })
 
+test('current MSI desktops check the direct MSI feed', async ({ page }) => {
+  await page.goto('/?scenario=updater-direct-msi')
+  await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
+    .find(call => call.command === 'plugin:updater|check')?.payload)).toMatchObject({ target: 'windows-x86_64-msi-direct' })
+})
+
 test('GitHub fallback resets progress and keeps the runtime serving until the mirrored package verifies', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('lang', 'zh-CN'))
   await page.goto('/?scenario=updater-mirror')

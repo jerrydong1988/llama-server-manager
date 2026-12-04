@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.65 · Windows / macOS / Linux
+> v2.9.66 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -67,6 +67,10 @@ Starting with v2.9.64, if the primary download fails or averages less than 128 K
 从 v2.9.62 或更早版本手动升级时，若 MSI 提示旧程序仍在运行，请等当前回答结束，从系统托盘选择“退出”，再点击“重试”。关闭窗口只会隐藏到托盘。兼容版本升级时，如果 Windows 无法关闭旧界面，也可以取消安装，回到旧界面使用应用内更新以保留正在运行的模型和回答。
 
 When installing over v2.9.62 or earlier, if the MSI reports that the manager is still running, let active answers finish, choose Quit from the system tray, then select Retry. Closing the window hides it in the tray. For compatible versions, if Windows cannot close the desktop, you can cancel and use the in-app update to keep active models and answers.
+
+安装在 Program Files 的 v2.9.63 至 v2.9.65 MSI 需要一次管理员授权来移除旧安装记录。从旧界面点更新会自动下载经过更新签名校验的 MSI 升级助手。允许 Windows 授权后，助手安装同版本的原生 MSI，并以桌面用户身份重新打开管理器。手动迁移可使用同一助手，或从管理员终端运行原生 MSI。从 v2.9.66 发起的后续更新使用原生 MSI。
+
+Per-machine MSI installations of v2.9.63 through v2.9.65 need one administrator approval to remove the old package. The in-app updater downloads the signed MSI upgrade helper. After Windows approval, it installs the native MSI and reopens the manager as the desktop user. For manual migration, use the same helper or run the MSI from an elevated terminal. Updates initiated by v2.9.66 and later use the native MSI.
 
 `v2.9.35` 及更早版本没有内置 Tauri Updater，因此必须先手动安装 `v2.9.36` 或更新版本；之后 Windows 与 macOS 才能使用应用内更新。Linux 当前仅发布 DEB，暂不提供应用内更新，请从下载中心或 GitHub Releases 手动安装。
 

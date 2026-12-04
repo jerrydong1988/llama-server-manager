@@ -15,6 +15,7 @@ const SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3Jld
 fn mirror_is_the_same_tag_and_asset_for_each_official_bundle() {
     for suffix in [
         "windows-x86_64-msi-unsigned.msi",
+        "windows-x86_64-msi-upgrade-unsigned-setup.exe",
         "windows-x86_64-nsis-setup.exe",
         "darwin-aarch64.app.tar.gz",
     ] {

@@ -1099,7 +1099,9 @@ mockIPC((command, payload) => {
     case 'delete_management_task':
     case 'clear_management_tasks':
     case 'cancel_management_task': return managementTasksMock(command, args)
-    case 'plugin:app|bundle_type': return BROWSER_SCENARIO === 'updater-unbundled' ? null : 'nsis'
+    case 'plugin:app|bundle_type':
+      if (BROWSER_SCENARIO === 'updater-unbundled') return null
+      return BROWSER_SCENARIO === 'updater-direct-msi' ? 'msi' : 'nsis'
     case 'plugin:updater|check':
       control.updaterCheckCount += 1
       if (BROWSER_SCENARIO === 'updater-retry' && control.updaterCheckCount === 1) {

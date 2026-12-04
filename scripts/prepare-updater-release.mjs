@@ -41,14 +41,15 @@ function readMacPlatform(directory) {
 }
 
 function canonicalFileName(platform, sourceName) {
-  const unsignedSuffix = platform.startsWith('windows-') && sourceName.includes('-unsigned')
-    ? '-unsigned'
-    : ''
+  const signingSuffix = sourceName.includes('-unsigned') ? '-unsigned' : '-signed'
   if (platform === 'windows-x86_64-nsis') {
-    return `LlamaServerManager_${version}_${platform}${unsignedSuffix}-setup.exe`
+    return `LlamaServerManager_${version}_${platform}${signingSuffix}-setup.exe`
   }
   if (platform === 'windows-x86_64-msi') {
-    return `LlamaServerManager_${version}_${platform}${unsignedSuffix}.msi`
+    return `LlamaServerManager_${version}_${platform}-upgrade${signingSuffix}-setup.exe`
+  }
+  if (platform === 'windows-x86_64-msi-direct') {
+    return `LlamaServerManager_${version}_windows-x86_64-msi${signingSuffix}.msi`
   }
   if (platform.startsWith('darwin-')) {
     return `LlamaServerManager_${version}_${platform}.app.tar.gz`
@@ -70,6 +71,14 @@ function stageRelease() {
     },
     {
       platform: 'windows-x86_64-msi',
+      file: requireSingleFile(
+        path.join(inputRoot, 'windows', 'msi-migration'),
+        name => name.toLowerCase().endsWith('.exe'),
+        'Windows legacy MSI migration input',
+      ),
+    },
+    {
+      platform: 'windows-x86_64-msi-direct',
       file: requireSingleFile(
         path.join(inputRoot, 'windows'),
         name => name.toLowerCase().endsWith('.msi'),
