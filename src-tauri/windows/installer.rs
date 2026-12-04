@@ -13,12 +13,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn prepare(root: &Path) -> io::Result<u32> {
+fn slot_path(root: &Path, n: u32) -> PathBuf {
+    root.join(host_files::DIRECTORY).join(format!("slot-{n}"))
+}
+
+fn prepare(root: &Path, costed_slot: Option<&Path>) -> io::Result<u32> {
     if !root.is_absolute() || root.parent().is_none() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let desktop = root.join("llama-server-manager.exe");
     let (slot, _desktop_has_host_slot) = host_files::select_slot(root, &desktop)?;
+    if costed_slot.is_some_and(|target| target != slot_path(root, slot)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData,
+            "The selected runtime location changed during setup. Cancel and restart the installer."));
+    }
     #[cfg(msi_dll)]
     if !_desktop_has_host_slot {
         // A legacy runtime uses the desktop image itself. Let its user finish
@@ -44,7 +52,7 @@ fn main() {
     };
     let root = PathBuf::from(root);
     let result = match action.to_str() {
-        Some("prepare") => prepare(&root).map(|slot| print!("slot-{slot}")),
+        Some("prepare") => prepare(&root, None).map(|slot| print!("slot-{slot}")),
         Some("commit") => host_events::notify(&root, host_events::COMMIT),
         Some("cancel") => host_events::notify(&root, host_events::CANCEL),
         Some("slots") => host_files::slots(&root).map(|slots| {
@@ -69,14 +77,16 @@ fn main() {
 mod msi {
     use super::*;
     use host_events::wide;
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use std::{ffi::OsString, os::windows::{ffi::OsStringExt, fs::OpenOptionsExt}};
     type Handle = u32;
     const FAILURE: u32 = 1603;
     #[link(name = "msi")]
     extern "system" {
         fn MsiGetPropertyW(h: Handle, id: *const u16, value: *mut u16, len: *mut u32) -> u32;
+        fn MsiGetProductInfoW(
+            product: *const u16, field: *const u16, value: *mut u16, len: *mut u32,
+        ) -> u32;
         fn MsiGetTargetPathW(h: Handle, id: *const u16, value: *mut u16, len: *mut u32) -> u32;
-        fn MsiSetTargetPathW(h: Handle, id: *const u16, value: *const u16) -> u32;
         fn MsiSetPropertyW(h: Handle, id: *const u16, value: *const u16) -> u32;
         fn MsiGetActiveDatabase(h: Handle) -> Handle;
         fn MsiDatabaseOpenViewW(h: Handle, sql: *const u16, view: *mut Handle) -> u32;
@@ -120,27 +130,100 @@ mod msi {
             Err(io::Error::from_raw_os_error(code as i32))
         }
     }
-    fn location(h: Handle, rollback: bool) -> io::Result<PathBuf> {
+    fn session_path(h: Handle, id: &str, costed: bool) -> io::Result<OsString> {
         let mut buf = vec![0; 32768];
         let mut n = buf.len() as u32;
         let code = unsafe {
-            if rollback {
+            if !costed {
                 MsiGetPropertyW(
                     h,
-                    wide("CustomActionData").as_ptr(),
+                    wide(id).as_ptr(),
                     buf.as_mut_ptr(),
                     &mut n,
                 )
             } else {
-                MsiGetTargetPathW(h, wide("INSTALLDIR").as_ptr(), buf.as_mut_ptr(), &mut n)
+                MsiGetTargetPathW(h, wide(id).as_ptr(), buf.as_mut_ptr(), &mut n)
             }
         };
         check(code)?;
-        let root = PathBuf::from(OsString::from_wide(&buf[..n as usize]));
+        Ok(OsString::from_wide(&buf[..n as usize]))
+    }
+    fn checked_root(root: PathBuf) -> io::Result<PathBuf> {
         if !root.is_absolute() || root.parent().is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(root)
+    }
+    fn product_info(product: &str, field: &str) -> io::Result<OsString> {
+        let mut buf = vec![0u16; 32768];
+        let mut n = buf.len() as u32;
+        let code = unsafe {
+            MsiGetProductInfoW(wide(product).as_ptr(), wide(field).as_ptr(), buf.as_mut_ptr(), &mut n)
+        };
+        if code == 1605 || code == 1608 {
+            return Ok(OsString::new());
+        }
+        check(code)?;
+        Ok(OsString::from_wide(&buf[..n as usize]))
+    }
+    fn check_legacy_cleanup(h: Handle, root: &Path) -> io::Result<()> {
+        let related = session_path(h, "WIX_UPGRADE_DETECTED", false)?;
+        for product in related.to_string_lossy().split(';').filter(|s| !s.is_empty()) {
+            let version = product_info(product, "VersionString")?;
+            if !matches!(version.to_str(), Some("2.9.63" | "2.9.64" | "2.9.65")) {
+                continue;
+            }
+            let previous = product_info(product, "InstallLocation")?;
+            let install = if previous.is_empty() { root } else { Path::new(&previous) };
+            let hosts = install.join(host_files::DIRECTORY);
+            let parent = if hosts.try_exists()? { hosts.as_path() } else { install };
+            // Old cached MSIs call MsiSetTargetPath as the initiating user.
+            // Query the relevant directory right without creating a probe file.
+            match std::fs::OpenOptions::new().access_mode(4) // FILE_ADD_SUBDIRECTORY
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(parent) {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    let message = if unsafe { GetUserDefaultUILanguage() } & 0x3ff == 4 {
+                        "从此旧版迁移需要一次 Windows 管理员授权。请使用应用内更新或本版的 Windows MSI 升级助手，或在管理员终端中运行本 MSI。"
+                    } else {
+                        "This older MSI requires administrator approval for migration. Use the in-app update, the Windows MSI upgrade helper for this release, or run this MSI from an elevated terminal."
+                    };
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+                }
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    fn location(h: Handle, rollback: bool) -> io::Result<PathBuf> {
+        let path = if rollback { session_path(h, "CustomActionData", false)? }
+            else { session_path(h, "INSTALLDIR", true)? };
+        checked_root(path.into())
+    }
+    fn set_directory_property(h: Handle, name: &str, path: &Path) -> io::Result<()> {
+        let mut value = path.as_os_str().to_owned();
+        value.push("\\");
+        check(unsafe { MsiSetPropertyW(h, wide(name).as_ptr(), wide(value).as_ptr()) })
+    }
+    fn root_before_cost(h: Handle) -> io::Result<PathBuf> {
+        let configured = session_path(h, "INSTALLDIR", false)?;
+        if !configured.is_empty() {
+            return checked_root(configured.into());
+        }
+        // An elevated migration may use a different HKCU from the original
+        // desktop. Preserve the registered machine location in that case.
+        let related = session_path(h, "WIX_UPGRADE_DETECTED", false)?;
+        for product in related.to_string_lossy().split(';').filter(|s| !s.is_empty()) {
+            let previous = product_info(product, "InstallLocation")?;
+            if !previous.is_empty() {
+                let root = checked_root(previous.into())?;
+                set_directory_property(h, "INSTALLDIR", &root)?;
+                return Ok(root);
+            }
+        }
+        let folder = if cfg!(target_pointer_width = "64") { "ProgramFiles64Folder" } else { "ProgramFilesFolder" };
+        checked_root(PathBuf::from(session_path(h, folder, false)?).join(session_path(h, "ProductName", false)?))
     }
     fn action(h: Handle, op: impl FnOnce() -> io::Result<()>) -> u32 {
         match op() {
@@ -160,9 +243,15 @@ mod msi {
             }
         }
     }
-    fn target(h: Handle, p: &Path) -> io::Result<()> {
-        let value = wide(p.as_os_str());
-        check(unsafe { MsiSetTargetPathW(h, wide("LsmRuntimeSlot").as_ptr(), value.as_ptr()) })
+    #[no_mangle]
+    pub extern "system" fn SelectRuntimeSlot(h: Handle) -> u32 {
+        action(h, || {
+            let root = root_before_cost(h)?;
+            let (n, _) = host_files::select_slot(&root, &root.join("llama-server-manager.exe"))?;
+            // CostFinalize resolves this private Directory property. CreateFolders
+            // and DuplicateFiles subsequently run in the installer transaction.
+            set_directory_property(h, "LsmRuntimeSlot", &slot_path(&root, n))
+        })
     }
     fn retry_if_blocked<T>(h: Handle, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         loop {
@@ -195,11 +284,9 @@ mod msi {
     pub extern "system" fn PrepareLiveRuntime(h: Handle) -> u32 {
         action(h, || {
             let root = location(h, false)?;
-            let n = retry_if_blocked(h, || prepare(&root))?;
-            target(
-                h,
-                &root.join(host_files::DIRECTORY).join(format!("slot-{n}")),
-            )
+            check_legacy_cleanup(h, &root)?;
+            let costed = PathBuf::from(session_path(h, "LsmRuntimeSlot", true)?);
+            retry_if_blocked(h, || prepare(&root, Some(&costed)).map(|_| ()))
         })
     }
     #[no_mangle]
@@ -225,19 +312,6 @@ mod msi {
     pub extern "system" fn CancelLiveRuntime(h: Handle) -> u32 {
         action(h, || {
             host_events::notify(&location(h, true)?, host_events::CANCEL)
-        })
-    }
-    #[no_mangle]
-    pub extern "system" fn RetainLiveRuntime(h: Handle) -> u32 {
-        action(h, || {
-            // RemoveDuplicateFiles in the outgoing product must never claim an old
-            // slot. Only the full uninstaller schedules removal of known slot files.
-            target(
-                h,
-                &location(h, false)?
-                    .join(host_files::DIRECTORY)
-                    .join("uninstall"),
-            )
         })
     }
     #[no_mangle]

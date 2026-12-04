@@ -67,7 +67,7 @@ export function useAppUpdater(hasRunningInstances: boolean, copy: AppUpdaterCopy
         const target = bundleType === BundleType.Nsis
           ? 'windows-x86_64-nsis'
           : bundleType === BundleType.Msi
-            ? 'windows-x86_64-msi'
+            ? 'windows-x86_64-msi-direct'
             : undefined
         return check({ timeout: 15_000, target })
       })()

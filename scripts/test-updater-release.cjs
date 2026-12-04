@@ -14,12 +14,13 @@ try {
   const fixtures = [
     ['windows', 'fixture-unsigned.exe'],
     ['windows', 'fixture-unsigned.msi'],
+    ['windows/msi-migration', 'migration-unsigned.exe'],
     ['macos', 'fixture.app.tar.gz'],
   ]
   for (const [directory, fileName] of fixtures) {
     const target = path.join(inputRoot, directory)
     fs.mkdirSync(target, { recursive: true })
-    fs.writeFileSync(path.join(target, fileName), `${directory}\n`)
+    fs.writeFileSync(path.join(target, fileName), `${directory}/${fileName}\n`)
   }
   fs.writeFileSync(path.join(inputRoot, 'macos', 'platform.txt'), 'darwin-aarch64\n')
   fs.writeFileSync(path.join(inputRoot, 'windows', 'runtime-compatibility.txt'), 'contract-0123456789abcdef\n')
@@ -40,7 +41,7 @@ try {
 
   const releaseRoot = path.join(outputRoot, 'releases', `v${version}`)
   const payloads = fs.readdirSync(releaseRoot)
-  assert.equal(payloads.length, 3)
+  assert.equal(payloads.length, 4)
   for (const payload of payloads) {
     fs.writeFileSync(path.join(releaseRoot, `${payload}.sig`), `signature-${payload}\n`)
   }
@@ -57,10 +58,19 @@ try {
   assert.equal(manifest.runtimeCompatibility, 'contract-0123456789abcdef')
   assert.deepEqual(
     Object.keys(manifest.platforms).sort(),
-    ['darwin-aarch64', 'windows-x86_64-msi', 'windows-x86_64-nsis'],
+    ['darwin-aarch64', 'windows-x86_64-msi', 'windows-x86_64-msi-direct', 'windows-x86_64-nsis'],
   )
   assert.match(manifest.platforms['windows-x86_64-nsis'].url, /-unsigned-setup\.exe$/)
-  assert.match(manifest.platforms['windows-x86_64-msi'].url, /-unsigned\.msi$/)
+  assert.match(manifest.platforms['windows-x86_64-msi'].url, /-msi-upgrade-unsigned-setup\.exe$/)
+  assert.match(manifest.platforms['windows-x86_64-msi-direct'].url, /-msi-unsigned\.msi$/)
+  for (const [platform, original] of [
+    ['windows-x86_64-msi', 'windows/msi-migration/migration-unsigned.exe'],
+    ['windows-x86_64-msi-direct', 'windows/fixture-unsigned.msi'],
+    ['windows-x86_64-nsis', 'windows/fixture-unsigned.exe'],
+  ]) {
+    const name = path.basename(new URL(manifest.platforms[platform].url).pathname)
+    assert.deepEqual(fs.readFileSync(path.join(releaseRoot, name)), fs.readFileSync(path.join(inputRoot, original)))
+  }
   for (const entry of Object.values(manifest.platforms)) {
     assert.ok(entry.url.startsWith(`https://updates.example.test/releases/v${version}/`))
     assert.ok(entry.signature.startsWith('signature-'))
