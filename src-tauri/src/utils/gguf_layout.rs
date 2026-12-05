@@ -118,6 +118,10 @@ impl GgufLayout {
         file: &mut GgufReader<R>,
         budget: &mut GgufParseBudget,
     ) -> Result<(), String> {
+        // Metadata-only first shards may end immediately after the last KV value.
+        if self.tensor_count == 0 {
+            return Ok(());
+        }
         if self.tensor_count > 65536 {
             return Err("GGUF tensor directory is too large".into());
         }

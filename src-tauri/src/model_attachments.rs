@@ -39,7 +39,11 @@ fn resolve_with(
 ) -> Result<Vec<PathBuf>, String> {
     let main = authorized(model)?;
     let layout = GgufLayout::read(&main)?;
-    if layout.is_engram() || layout.tensor_count == 0 || layout.split_no.unwrap_or(0) != 0 {
+    let total = layout.split_count.unwrap_or(1);
+    if layout.is_engram()
+        || (layout.tensor_count == 0 && total <= 1)
+        || layout.split_no.unwrap_or(0) != 0
+    {
         return Err(format!(
             "Select the first backbone GGUF: {}",
             model.display()
@@ -50,7 +54,6 @@ fn resolve_with(
         .and_then(|v| v.to_str())
         .ok_or("Invalid model filename")?;
     let mut backbones = vec![model.to_owned()];
-    let total = layout.split_count.unwrap_or(1);
     if total > 1 {
         let shard = parse_model_shard_name(filename)
             .filter(|s| s.index == 1 && s.total == u32::from(total))
@@ -366,6 +369,38 @@ mod tests {
         assert!(resolved(&main, extras).is_err());
         assert!(attachment_only(&q8));
     }
+    #[test]
+    fn metadata_only_first_shard_accepts_a_replacement_for_the_fourth_file() {
+        let dir = directory();
+        let first = dir.0.join("Flash-00001-of-00004.gguf");
+        fixture(&first, (0, 4), 3, "backbone.weight", 32);
+        let mut bytes = fs::read(&first).unwrap();
+        let tensor = b"backbone.weight";
+        let start = bytes
+            .windows(tensor.len())
+            .position(|s| s == tensor)
+            .unwrap()
+            - 8;
+        bytes.truncate(start);
+        bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+        fs::write(&first, bytes).unwrap();
+        for (i, name) in [(1, "block_a"), (2, "block_b")] {
+            fixture(
+                &dir.0.join(format!("Flash-{:05}-of-00004.gguf", i + 1)),
+                (i, 4),
+                3,
+                name,
+                32,
+            );
+        }
+        let q8 = dir.0.join("external.gguf_file");
+        fixture(&q8, (0, 1), 1, PLE, 32);
+        let paths = resolved(&first, std::slice::from_ref(&q8)).unwrap();
+        assert_eq!(paths.len(), 4);
+        assert_eq!(paths.first(), Some(&fs::canonicalize(&first).unwrap()));
+        assert_eq!(paths.last(), Some(&fs::canonicalize(&q8).unwrap()));
+    }
+
     #[test]
     fn paths_are_single_csv_fields_for_each_engine_argument() {
         assert_eq!(
