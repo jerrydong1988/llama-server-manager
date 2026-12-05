@@ -358,6 +358,7 @@ const LlamaConfigPage = () => {
     setLocal(current => current ? restoreReviewField(current, savedBaseline, key) : current)
   }
   const sectionProps = {
+    hipEngine: /^(hip|rocm)$/i.test(currentEngine?.backend ?? ''),
     local,
     set,
     inherit,

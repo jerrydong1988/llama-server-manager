@@ -331,7 +331,7 @@ pub(crate) fn prepare(
     }
     let store = crate::checkpoint::CheckpointStore::new(crate::utils::get_data_dir());
     let model = store
-        .model_artifact_sha256(Path::new(&config.model_path))
+        .effective_model_sha256(Path::new(&config.model_path), &config.model_extra_files)
         .map_err(|e| e.to_string())?;
     let engine = store
         .engine_artifact_sha256(Path::new(&args[0]))

@@ -9,7 +9,7 @@ const INTENT_METADATA_FIELDS = new Set<keyof InstanceConfig>([
   'id',
   'name',
   'engine_id',
-  'model_path',
+  'model_path', 'model_extra_files', 'hip_no_pinned',
   'host',
   'port',
   'auto_start',

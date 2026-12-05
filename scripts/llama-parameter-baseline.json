@@ -4794,10 +4794,6 @@
       "--connect",
       "--connect-code"
     ],
-    "extraModelShards": [
-      "--ple",
-      "--shard"
-    ],
     "networkAccessOverrides": [
       "--allow-unauthenticated-tools",
       "--media-allow-private-urls",

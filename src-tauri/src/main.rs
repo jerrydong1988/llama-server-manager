@@ -14,6 +14,7 @@ mod gufo;
 mod lookup_cache_store;
 mod external_artifacts;
 mod model_artifacts;
+mod model_attachments;
 mod models;
 mod management;
 mod operation_timing;

@@ -286,9 +286,12 @@ struct EngineProcess {
     job: windows_sys::Win32::Foundation::HANDLE,
 }
 impl EngineProcess {
-    fn spawn(argv: &[String], directory: &Path, label: &str) -> Result<Self, String> {
+    fn spawn(argv: &[String], directory: &Path, label: &str, config: &InstanceConfig) -> Result<Self, String> {
         let program = crate::engine_process::launch_path(&argv[0]);
         let mut command = crate::process_environment::external_command(&program);
+        crate::model_attachments::validate_command(config, argv)?;
+        command.env_remove("LLAMA_ARG_SHARD");
+        if config.hip_no_pinned { command.env("GGML_CUDA_NO_PINNED", "1"); }
         command.args(&argv[1..]).current_dir(
             Path::new(&argv[0])
                 .parent()
@@ -937,7 +940,7 @@ fn run_pair(
         baseline.spec_type = "none".into();
         baseline.draft_model_path.clear();
         let baseline_argv = crate::commands::server::generate_normalized_command(&baseline, engine);
-        let mut child = EngineProcess::spawn(&baseline_argv, root, "no-draft-reference")?;
+        let mut child = EngineProcess::spawn(&baseline_argv, root, "no-draft-reference", &baseline)?;
         probe.ready(&mut child, config.parallel, config.ctx_size)?;
         let rollback = probe.generate(0, rollback_prompt, 128, false, Some(&rollback_grammar))?;
         let following = probe.completion(
@@ -957,7 +960,7 @@ fn run_pair(
     } else {
         None
     };
-    let mut first = EngineProcess::spawn(&argv, root, "before")?;
+    let mut first = EngineProcess::spawn(&argv, root, "before", &config)?;
     let effective_slots = probe.ready(&mut first, config.parallel, config.ctx_size)?;
     let log = fs::read_to_string(root.join("before.log")).map_err(|e| e.to_string())?;
     let offload = regex_lite::Regex::new(r"offloaded (\d+)/(\d+) layers to GPU")
@@ -1085,7 +1088,7 @@ fn run_pair(
     let old_pid = first.child.id();
     first.stop()?;
     processes.push(json!({"pid":old_pid,"role":"saved","exited":true}));
-    let mut second = EngineProcess::spawn(&argv, root, "after")?;
+    let mut second = EngineProcess::spawn(&argv, root, "after", &config)?;
     probe.ready(&mut second, config.parallel, config.ctx_size)?;
     if second.child.id() == old_pid {
         return Err("cannot establish a distinct fresh process identity".into());
@@ -1158,7 +1161,7 @@ fn run_pair(
         .open(&corrupt)
         .and_then(|file| file.set_len(last.2.saturating_sub(32)))
         .map_err(|e| e.to_string())?;
-    let mut failed = EngineProcess::spawn(&argv, root, "failed-restore")?;
+    let mut failed = EngineProcess::spawn(&argv, root, "failed-restore", &config)?;
     probe.ready(&mut failed, config.parallel, config.ctx_size)?;
     let failed_restore = probe.request(
         &format!("/slots/{}?action=restore", last.0),
@@ -1188,7 +1191,7 @@ fn run_pair(
             "truncated state claimed the original manifest's complete byte/token counts".into(),
         );
     }
-    let mut clean = EngineProcess::spawn(&argv, root, "clean-recovery")?;
+    let mut clean = EngineProcess::spawn(&argv, root, "clean-recovery", &config)?;
     probe.ready(&mut clean, config.parallel, config.ctx_size)?;
     for (id, filename, bytes, digest, save, _, _) in &cases {
         if store

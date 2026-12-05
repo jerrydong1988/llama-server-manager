@@ -117,6 +117,8 @@ export const formatConfigValue = (key: keyof InstanceConfig, value: unknown, lab
 export const fieldLabel = (key: keyof InstanceConfig, t: Translations) => {
   const labelMap: Partial<Record<keyof InstanceConfig, string>> = {
     model_path: t.configPage.modelPath,
+    model_extra_files: t.configPage.attachments,
+    hip_no_pinned: t.configPage.hipNoPinned,
     alias: t.configPage.alias,
     chat_template: t.configPage.chatTemplate,
     host: t.configPage.host,

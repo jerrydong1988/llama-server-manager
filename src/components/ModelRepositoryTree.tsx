@@ -95,6 +95,8 @@ export function ModelRepositoryTree({
           const muted = !selectable || model?.is_shard || (node.isDir && filter && !matchesModelNode(node, filter))
           const label = model?.name ?? formatPathForDisplay(node.name)
           const kind = model?.file_type === 'mmproj' ? t.modelRepo.typeMmprojShort
+            : model?.file_type === 'engram' ? t.modelRepo.typeEngram
+            : model?.file_type === 'attachment' ? t.modelRepo.typeAttachment
             : model?.file_type === 'imatrix' ? t.modelRepo.typeImatrix : t.modelRepo.typeModelShort
           const directoryCounts = node.isDir ? [
             stats.models > 0 && `${stats.models} ${t.modelRepo.typeModelShort}`,

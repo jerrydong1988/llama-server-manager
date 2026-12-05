@@ -6,6 +6,7 @@ import { Section, Input, Num, IntentNum, Switch, Select, SpecTypeMultiSelect, Se
 import { KNOWN_FLAGS } from '../../validators'
 import { hasExplicitOverride } from '../../parameterIntent'
 import WorkerSelector from './WorkerSelector'
+import { ModelAttachments } from './ModelAttachments'
 import { Button, TextInput } from '../ui'
 import { getResettableFields, type ModelWorkload } from '../../modelPolicy'
 import { formatPathForDisplay } from '../../utils/path'
@@ -15,7 +16,7 @@ const formGridClassName = 'config-form-grid'
 const wideGridClassName = 'config-form-grid'
 
 export const BASIC_CONFIG_KEYS: Array<keyof InstanceConfig> = [
-  'model_path',
+  'model_path', 'model_extra_files',
   'alias',
   'chat_template',
   'host',
@@ -51,7 +52,7 @@ export const PERFORMANCE_CONFIG_KEYS: Array<keyof InstanceConfig> = [
   'cont_batching',
   'flash_attn',
   'load_mode',
-  'lazy_mode',
+  'lazy_mode', 'hip_no_pinned',
   'no_repack',
   'numa_mode',
 ]
@@ -110,6 +111,7 @@ interface Props {
   isEmbedding: boolean
   workload: ModelWorkload
   modelWorkloadLocked: boolean
+  hipEngine?: boolean
   onShowPicker?: () => void
   onCommitModelPath?: (modelPath: string) => void
   onShowDraftPicker?: () => void
@@ -133,6 +135,7 @@ export function BasicSection({ local, set, inherit, t, isEmbedding, workload, mo
             <Button onClick={onShowPicker} variant="primary" size="icon" title={t.configPage.modelPathBtn}><FolderOpen className="h-4 w-4" /></Button>
           </div>
         </SearchTarget>
+        <ModelAttachments files={local.model_extra_files} onChange={files => set('model_extra_files', files)} />
         <Input label={`${t.configPage.alias} (--alias, -a)`} value={local.alias} onChange={v => set('alias', v)} title={t.configPage.aliasTip}  fieldKey={a('alias')} />
         {!isEmbedding && <Select label={`${t.configPage.chatTemplate} (--chat-template)`} value={local.chat_template} onChange={v => set('chat_template', v)} options={chatTemplates} title={t.configPage.chatTemplateTip} defaultLabel={t.common.default}  fieldKey={a('chat_template')} />}
         <Input label={`${t.configPage.host} (--host)`} value={local.host} onChange={v => set('host', v)} title={t.configPage.hostTip}  fieldKey={a('host')} />
@@ -200,11 +203,12 @@ export function ReasoningSection({ local, set, t, isEmbedding, emittedParams, ch
   )
 }
 
-export function PerformanceSection({ local, set, inherit, t, emittedParams, changedParams, statusLabels, searchQuery }: Props) {
+export function PerformanceSection({ local, set, inherit, t, hipEngine, emittedParams, changedParams, statusLabels, searchQuery }: Props) {
   const a = (k: keyof InstanceConfig) => k
   return (
     <Section id="config-performance" title={t.configPage.performance} defaultOpen={true} searchQuery={searchQuery} changedParams={changedParams} emittedParams={emittedParams} changedLabel={statusLabels.changedMarker} emittedLabel={statusLabels.emittedMarker} summary={countSummary(countActive(emittedParams, PERFORMANCE_CONFIG_KEYS), countActive(changedParams, PERFORMANCE_CONFIG_KEYS), statusLabels)}>
       <div className={formGridClassName}>
+        <Switch disabled={!hipEngine && !local.hip_no_pinned} label={t.configPage.hipNoPinned} value={local.hip_no_pinned} onChange={value => set('hip_no_pinned', value)} title={t.configPage.hipNoPinnedTip} fieldKey="hip_no_pinned" />
         <IntentNum
           label={`${t.configPage.threads} (--threads, -t)`}
           value={local.threads}
