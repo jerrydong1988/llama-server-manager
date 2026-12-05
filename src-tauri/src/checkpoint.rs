@@ -1912,6 +1912,19 @@ impl CheckpointStore {
         Ok(sha256_bytes(&canonical))
     }
 
+    pub(crate) fn effective_model_sha256(&self, model_path: &Path, extras: &[String]) -> StoreResult<String> {
+        if extras.is_empty() { return self.model_artifact_sha256(model_path); }
+        let files = crate::model_attachments::resolve(model_path, extras)
+            .map_err(|_| CheckpointStoreError::new(CheckpointReasonCode::ModelArtifactsIncomplete, "invalid model attachment set"))?;
+        self.hash_model_attachment_files(&files)
+    }
+
+    pub(crate) fn hash_model_attachment_files(&self, files: &[PathBuf]) -> StoreResult<String> {
+        let mut material = b"llama-model-with-attachments-v1\0".to_vec();
+        for hash in self.content_sha256_many(files)? { material.extend_from_slice(hash.as_bytes()); }
+        Ok(sha256_bytes(&material))
+    }
+
     pub fn engine_artifact_sha256(&self, engine_path: &Path) -> StoreResult<String> {
         let artifacts = resolve_engine_runtime_artifacts(engine_path).ok_or_else(|| {
             CheckpointStoreError::new(
@@ -1985,7 +1998,7 @@ impl CheckpointStore {
             Some(self.model_artifact_sha256(Path::new(&config.draft_model_path))?)
         };
         let materials = FingerprintMaterials {
-            model_sha256: self.model_artifact_sha256(model_path)?,
+            model_sha256: self.effective_model_sha256(model_path, &config.model_extra_files)?,
             draft_model_sha256,
             engine_sha256: self.engine_artifact_sha256(engine_path)?,
             engine_version: engine_version.into(),

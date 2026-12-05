@@ -183,6 +183,9 @@ fn prepare_runtime_checkpoint_launch(
     if !checkpoint.eligibility.eligible {
         return (checkpoint.eligibility, checkpoint.fingerprint);
     }
+    if !spec.config.model_extra_files.is_empty() && checkpoint.eligibility.qualification.as_deref() != Some("local_validated") {
+        return downgrade_runtime_checkpoint(spec, CheckpointReasonCode::LocalValidationRequired);
+    }
     if checkpoint.eligibility_revision != crate::checkpoint::CHECKPOINT_ELIGIBILITY_REVISION {
         return downgrade_runtime_checkpoint(spec, CheckpointReasonCode::EngineCapabilityMissing);
     }
@@ -1022,6 +1025,7 @@ impl RuntimeSupervisor {
         }
         // Persisted launch specs may predate newly supported secret flags.
         crate::security::validate_runtime_executable(&spec.command[0], &spec.executable_sha256)?;
+        crate::engine_process::validate_hip_backend(spec.config.hip_no_pinned, &spec.engine_backend)?;
         // A recovered daemon launch must not reuse an old model/draft/template
         // qualification simply because its executable and DLLs still match.
         if !runtime_checkpoint_fingerprint_is_current(self.checkpoint_coordinator.store(), &spec) {
@@ -1059,8 +1063,7 @@ impl RuntimeSupervisor {
             .working_directory
             .as_deref()
             .filter(|directory| !directory.trim().is_empty());
-        let environment = crate::gufo::environment(&spec.config).map_err(|e| e.to_string())?;
-        let mut child = match crate::engine_process::spawn_with_environment(&launch_command, working_directory, &environment) {
+        let mut child = match crate::engine_process::spawn(&launch_command, working_directory, &spec.config) {
             Ok(child) => child,
             Err(error) => {
                 if checkpoint_eligibility.eligible {

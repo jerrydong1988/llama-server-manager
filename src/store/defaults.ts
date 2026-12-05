@@ -6,7 +6,7 @@ export function defaultInstanceConfig(): InstanceConfig {
       draft_tokens: 7, sessions: 1, think: 'on', reasoning_effort: 'auto', reasoning_budget: -1, preserve_thinking: true,
       cache_ram_mode: 'auto', cache_ram_gib: 4, cache_disk: false, cache_disk_gib: 10, startup_timeout_seconds: 600 },
     launch_mode: 'managed', manual_command: '', explicit_overrides: [],
-    id: '', name: '', engine_id: '', model_path: '', alias: '',
+    id: '', name: '', engine_id: '', model_path: '', model_extra_files: [], hip_no_pinned: false, alias: '',
     lora_path: '', mmproj_path: '', lora_init_without_apply: false, lora_scaled: '',
     chat_template: '', chat_template_file: '', skip_chat_parsing: false,
     reasoning_format: '', reasoning_effort: '', reasoning: '', reasoning_preserve: '',

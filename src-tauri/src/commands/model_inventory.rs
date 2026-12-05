@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 6;
+const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 7;
 // Cache versions 4 and 5 have the same persisted row shape as version 6. Version 6 only
 // adds metadata that can safely remain unknown until the background refresh
 // reparses the file and rebuilds logical shard metadata. Keep compatible rows visible during that refresh so an

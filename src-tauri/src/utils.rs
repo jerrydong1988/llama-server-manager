@@ -4,6 +4,9 @@ use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub(crate) mod gguf_layout;
+use gguf_layout::GgufLayout;
+
 const MAX_GGUF_STRING_BYTES: u64 = 10_000_000;
 const MAX_GGUF_ARRAY_ITEMS: u64 = 10_000_000;
 const MAX_GGUF_METADATA_ITEMS: u64 = 65_536;
@@ -114,6 +117,15 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
     path: &Path,
     file: &mut GgufReader<R>,
 ) -> Result<GgufMetadataSummary, String> {
+    parse_gguf_with_layout(path, file, &mut GgufLayout::default(), false)
+}
+
+fn parse_gguf_with_layout<R: Read + Seek>(
+    path: &Path,
+    file: &mut GgufReader<R>,
+    layout: &mut GgufLayout,
+    full_layout: bool,
+) -> Result<GgufMetadataSummary, String> {
     let file_size = file.length;
     if file_size < 24 {
         return Err("file is too small".into());
@@ -125,6 +137,7 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
         return Err("not a valid GGUF file".into());
     }
 
+    layout.tensor_count = u64::from_le_bytes(header[8..16].try_into().unwrap());
     let metadata_kv_count = u64::from_le_bytes(header[16..24].try_into().unwrap());
     if metadata_kv_count > MAX_GGUF_METADATA_ITEMS {
         return Err("GGUF metadata entry count is too large".into());
@@ -182,6 +195,9 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
             family_hint = detect_model_family(&key_lower);
         }
 
+        if (full_layout || layout.tensor_count == 1) && layout.read_key(file, &key_lower, value_type)? {
+            continue;
+        }
         match value_type {
             7 => {
                 let value = read_bool(file)?;
@@ -271,6 +287,9 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
         }
     }
 
+    if full_layout || layout.tensor_count == 1 {
+        layout.read_tensors(file, &mut budget)?;
+    }
     let file_kind = classify_gguf_file(path);
     let arch_family = architecture.as_deref().and_then(detect_model_family);
     let family = arch_family.or(family_hint);
@@ -321,9 +340,10 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
     let workload = classify_model_workload(architecture.as_deref(), path);
 
     Ok(GgufMetadataSummary {
+        is_engram: layout.is_engram(),
         architecture,
         context_length,
-        quant_type: quant_type_from_file_type(file_type, path),
+        quant_type: layout.engram_quant().map(str::to_owned).or_else(|| quant_type_from_file_type(file_type, path)),
         capabilities: ModelCapabilities {
             metadata_complete: true,
             is_embedding_model: Some(workload == ModelWorkload::Embedding),
@@ -755,7 +775,9 @@ pub fn classify_gguf_file(path: &Path) -> &'static str {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if name.contains("mmproj") || name.contains("clip") {
+    if name.ends_with(".gguf_file") {
+        "attachment"
+    } else if name.contains("mmproj") || name.contains("clip") {
         "mmproj"
     } else if name.contains("imatrix") {
         "imatrix"

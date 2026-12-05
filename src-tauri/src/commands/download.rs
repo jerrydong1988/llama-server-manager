@@ -2019,7 +2019,7 @@ fn has_supported_download_extension(name: &str) -> bool {
         .extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("txt")
+            extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("gguf_file") || extension.eq_ignore_ascii_case("txt")
         })
 }
 

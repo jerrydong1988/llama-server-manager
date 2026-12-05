@@ -58,6 +58,8 @@ const b10423 = (zh: string, en: string) => ({ 10423: text(zh, en) })
  * authority, while this catalogue explains intent, dependencies and defaults.
  */
 export const PARAMETER_CATALOG: Partial<Record<keyof InstanceConfig, ParameterDefinition>> = {
+  hip_no_pinned: { managed: true },
+  model_extra_files: { flags: ['--ple', '--shard'], managed: true },
   model_path: { flags: ['--model', '-m'], managed: true },
   host: { flags: ['--host'], managed: true },
   port: { flags: ['--port'], managed: true },

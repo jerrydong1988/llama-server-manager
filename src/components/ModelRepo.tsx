@@ -47,7 +47,7 @@ const ModelRepo = () => {
     [models, selectedPath],
   )
   const stats = useMemo(() => {
-    const primaryModels = models.filter(model => model.file_type !== 'mmproj' && model.file_type !== 'imatrix' && !model.is_shard)
+    const primaryModels = models.filter(model => model.file_type === 'model' && !model.is_shard)
     const projectorModels = models.filter(model => model.file_type === 'mmproj')
     const matrices = models.filter(model => model.file_type === 'imatrix')
     const totalSize = models.reduce((sum, model) => sum + model.size, 0)

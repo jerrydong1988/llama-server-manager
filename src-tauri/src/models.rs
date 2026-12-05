@@ -238,6 +238,8 @@ mod model_capability_tests {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct GgufMetadataSummary {
+    #[serde(default)]
+    pub is_engram: bool,
     pub architecture: Option<String>,
     pub context_length: Option<u32>,
     pub quant_type: Option<String>,
@@ -445,6 +447,10 @@ pub struct InstanceConfig {
     #[serde(default)]
     pub engine_id: String,
     pub model_path: String,
+    #[serde(default)]
+    pub model_extra_files: Vec<String>,
+    #[serde(default)]
+    pub hip_no_pinned: bool,
     pub alias: String,
     pub lora_path: String,
     pub mmproj_path: String,
@@ -975,6 +981,8 @@ impl Default for InstanceConfig {
             engine_kind: Default::default(),
             gufo: Default::default(),
             model_path: String::new(),
+            model_extra_files: Vec::new(),
+            hip_no_pinned: false,
             alias: String::new(),
             lora_path: String::new(),
             mmproj_path: String::new(),

@@ -165,7 +165,7 @@ export interface InstanceConfig {
   launch_mode: 'managed' | 'manual'; manual_command: string;
   explicit_overrides: string[] | null;
   // Basic
-  id: string; name: string; engine_id: string; model_path: string; alias: string;
+  id: string; name: string; engine_id: string; model_path: string; model_extra_files: string[]; hip_no_pinned: boolean; alias: string;
   lora_path: string; mmproj_path: string; lora_init_without_apply: boolean; lora_scaled: string;
   chat_template: string; chat_template_file: string; skip_chat_parsing: boolean;
   reasoning_format: string; reasoning_effort: string; reasoning: string;

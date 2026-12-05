@@ -56,6 +56,14 @@ impl LaunchPlan {
     ) -> AppResult<Self> {
         let plan = Self::base(config, executable)?;
         timing.mark("prepare");
+        if plan.config.hip_no_pinned {
+            let engines = state.engines.lock().unwrap();
+            let backend = engines.iter().find(|e| crate::path_utils::paths_equal(
+                std::path::Path::new(&e.exe), std::path::Path::new(executable)))
+                .map_or("", |e| e.backend.as_str());
+            crate::engine_process::validate_hip_backend(true, backend)
+                .map_err(|e| AppError::new("HIP_BACKEND_REQUIRED", e, false))?;
+        }
         if uses_manual_command(&plan.config) {
             return Ok(plan);
         }
@@ -113,6 +121,11 @@ impl LaunchPlan {
                 "A complete engine capability probe is required to preview all configured arguments.", true));
         }
         validate_custom_argument_capabilities(&self.config, caps)?;
+        if !self.config.model_extra_files.is_empty() && !caps.is_some_and(|cap| cap.status == "detected"
+            && cap.supported_flags.iter().any(|flag| matches!(flag.as_str(), "--ple" | "--shard"))) {
+            return Err(AppError::new("MODEL_ATTACHMENT_FLAG_UNSUPPORTED",
+                "所选引擎尚未确认支持附加 GGUF（--ple / --shard）。请探测或更换引擎。", false));
+        }
         let adapted = adapt_managed_arguments_for_capabilities(&self.command, caps);
         self.unsupported_flags =
             unsupported_command_flags(&adapted, caps.unwrap_or(&EngineCapabilities::default()));
@@ -174,6 +187,18 @@ mod tests {
             "llama-server",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn attachment_flags_require_positive_evidence_and_support_shard_only_builds() {
+        let mut plan = managed();
+        plan.config.model_extra_files = vec!["extra.gguf_file".into()];
+        let error = plan.with_capabilities(EngineCapabilityResolution::Missing, LaunchPurpose::Start).err().unwrap();
+        assert_eq!(error.code, "MODEL_ATTACHMENT_FLAG_UNSUPPORTED");
+        let caps = EngineCapabilities { status: "detected".into(), supported_flags: vec!["--shard".into()], ..Default::default() };
+        let args = vec!["engine".to_owned(), "--ple".to_owned(), "extra.gguf_file".to_owned()];
+        let adapted = adapt_managed_arguments_for_capabilities(&args, Some(&caps));
+        assert_eq!(adapted, ["engine", "--shard", "extra.gguf_file"]);
     }
 
     #[test]

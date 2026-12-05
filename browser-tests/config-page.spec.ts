@@ -20,6 +20,27 @@ test.afterEach(async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-unhandled', '[]')
 })
 
+test('a managed instance can select an external table and set process-local HIP compatibility', async ({ page }) => {
+  await openConfiguration(page)
+  const tablePath = await page.evaluate(async () => {
+    const module = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ module)
+    const { models, engines } = useAppStore.getState()
+    const path = 'C:\\browser-test\\models\\Qwen4\\engram\\Q8_0.gguf_file'
+    useAppStore.setState({ engines: engines.map((engine: { backend: string }) => ({ ...engine, backend: 'ROCm' })), models: [...models, { ...models[0], path, id: path, name: 'Q8_0.gguf_file', quant_type: 'Q8_0', file_type: 'engram', is_shard: false }] })
+    return path
+  })
+  const table = page.getByRole('combobox', { name: 'Engram 表' })
+  await expect(table).toHaveValue('')
+  await table.selectOption(tablePath)
+  await expect(table).toHaveValue(tablePath)
+  await page.getByRole('switch', { name: 'HIP 兼容模式' }).click()
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
+  const saved = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance'])
+  expect(saved).toMatchObject({ model_extra_files: [tablePath], hip_no_pinned: true })
+})
+
 test('v0.7.0 controls support search, zero overrides, save, inheritance, and draft dependencies', async ({ page }) => {
   await openConfiguration(page, 'v070-parameters')
   const search = page.getByRole('textbox', { name: '参数搜索' })

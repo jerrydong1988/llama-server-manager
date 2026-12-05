@@ -58,7 +58,7 @@ export function ModelAssetPicker({
       </header>
       <ModelRepositoryTree roots={roots} query={query} collapsed={collapsed} onCollapsedChange={onCollapsedChange}
         selectedPath={selectedPath} revealSelectedOnOpen emptyLabel={emptyLabel ?? t.modelRepo.noModels}
-        canSelect={model => target === 'mmproj' || model.file_type !== 'mmproj'} onSelect={onPick} />
+        canSelect={model => target === 'mmproj' || (model.file_type === 'model' && !model.is_shard)} onSelect={onPick} />
     </dialog>
   )
 }

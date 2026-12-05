@@ -61,6 +61,8 @@ fn model_argument_kind(flag: &str) -> Option<ModelArgumentKind> {
         | "--spec-draft-model"
         | "-mm"
         | "--mmproj"
+        | "--ple"
+        | "--shard"
         | "--lora"
         | "--lora-scaled"
         | "--control-vector"
@@ -81,6 +83,7 @@ fn insert_possible_gguf_path(references: &mut BTreeSet<String>, value: &str) {
     let mut search_from = 0;
     while let Some(relative_end) = lower[search_from..].find(".gguf") {
         let end = search_from + relative_end + ".gguf".len();
+        let end = if lower[end..].starts_with("_file") { end + 5 } else { end };
         let mut start = 0;
         let mut quote = None;
         for (index, character) in value[..end].char_indices() {
@@ -145,6 +148,9 @@ fn preset_argument_kind(key: &str) -> Option<ModelArgumentKind> {
         | "mm"
         | "mmproj"
         | "LLAMA_ARG_MMPROJ"
+        | "ple"
+        | "shard"
+        | "LLAMA_ARG_SHARD"
         | "lora"
         | "lora-scaled"
         | "control-vector"
@@ -399,6 +405,7 @@ fn model_artifact_references(instance: &InstanceConfig) -> Result<ModelArtifactR
     ] {
         insert_possible_gguf_path(&mut references.exact_paths, value);
     }
+    references.exact_paths.extend(instance.model_extra_files.iter().cloned());
     insert_possible_gguf_path(&mut references.exact_paths, &instance.lora_scaled);
     if !instance.models_dir.trim().is_empty() {
         references
@@ -579,12 +586,7 @@ fn resolve_model_deletion_artifacts(selected: &Path) -> Result<Vec<PathBuf>, Str
                 artifact.display()
             ));
         }
-        if artifact
-            .extension()
-            .and_then(OsStr::to_str)
-            .map(|extension| extension.eq_ignore_ascii_case("gguf"))
-            != Some(true)
-        {
+        if !crate::model_attachments::supported_file(&artifact) {
             return Err(format!("模型分片不是 GGUF 文件: {}", artifact.display()));
         }
         if !identities.insert(path_identity_key(&artifact)) {
@@ -605,13 +607,8 @@ fn prepare_model_deletion(
     if crate::artifact_maintenance::metadata_is_link_like(&selected_metadata) {
         return Err("Cannot delete symlinked or reparse-point model files".to_string());
     }
-    if selected
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(|extension| extension.eq_ignore_ascii_case("gguf"))
-        != Some(true)
-    {
-        return Err("只能删除 .gguf 文件".to_string());
+    if !crate::model_attachments::supported_file(selected) {
+        return Err("只能删除 .gguf 或 .gguf_file 文件".to_string());
     }
     let canonical = crate::security::require_authorized_model_path(selected)?;
     let artifacts = resolve_model_deletion_artifacts(&canonical)?;
@@ -1182,13 +1179,7 @@ fn scan_model_directory_incremental(
             continue;
         }
 
-        let ext = entry
-            .path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if ext != "gguf" || entry.name.starts_with('.') {
+        if !crate::model_attachments::supported_file(&entry.path) || entry.name.starts_with('.') {
             continue;
         }
 
@@ -1630,6 +1621,7 @@ pub async fn scan_models(
                         }
                     };
                     let model = &mut models[model_idx];
+                    if summary.is_engram { model.file_type = "engram".into(); }
                     model.architecture = summary.architecture;
                     model.context_length = summary.context_length;
                     model.quant_type = summary.quant_type;
@@ -2202,6 +2194,16 @@ mod incremental_scan_tests {
             .unwrap(),
             vec!["Draft"]
         );
+    }
+
+    #[test]
+    fn shared_table_deletion_lists_managed_and_manual_instances() {
+        let path = "/models/shared table.gguf_file";
+        let configs = HashMap::from([
+            ("a".into(), InstanceConfig { name: "A".into(), model_extra_files: vec![path.into()], ..Default::default() }),
+            ("b".into(), InstanceConfig { name: "B".into(), manual_command: format!("--shard \"{path}\""), ..Default::default() }),
+        ]);
+        assert_eq!(instances_referencing_model(&configs, &HashMap::new(), Path::new(path)).unwrap(), ["A", "B"]);
     }
 
     #[test]

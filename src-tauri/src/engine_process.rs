@@ -12,14 +12,23 @@ pub(crate) fn launch_path(path: &str) -> String {
     { path.to_owned() }
 }
 
-pub(crate) fn spawn(args: &[String], cwd: Option<&str>) -> std::io::Result<Child> {
-    spawn_with_environment(args, cwd, &[])
+pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &'static str> {
+    if enabled && !(backend.eq_ignore_ascii_case("HIP") || backend.eq_ignore_ascii_case("ROCm")) {
+        return Err("HIP 兼容模式需要选用 HIP/ROCm 引擎。");
+    }
+    Ok(())
 }
 
-pub(crate) fn spawn_with_environment(args: &[String], cwd: Option<&str>, environment: &[(String, String)]) -> std::io::Result<Child> {
+pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig) -> std::io::Result<Child> {
+    let mut environment = crate::gufo::environment(config)?;
+    let llama = !crate::gufo::is_gufo(config);
+    if llama && config.hip_no_pinned {
+        environment.push(("GGML_CUDA_NO_PINNED".into(), "1".into()));
+    }
+    let managed = llama && !config.launch_mode.eq_ignore_ascii_case("manual");
     #[cfg(windows)]
     {
-        windows::spawn(args, cwd, environment)
+        windows::spawn(args, cwd, &environment, managed)
     }
     #[cfg(not(windows))]
     {
@@ -31,7 +40,8 @@ pub(crate) fn spawn_with_environment(args: &[String], cwd: Option<&str>, environ
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        command.envs(environment.iter().cloned()).spawn()
+        if managed { command.env_remove("LLAMA_ARG_SHARD"); }
+        command.envs(environment).spawn()
     }
 }
 
@@ -264,7 +274,7 @@ mod windows {
         path.to_owned()
     }
 
-    pub(super) fn spawn(args: &[String], cwd: Option<&str>, environment: &[(String, String)]) -> io::Result<Child> {
+    pub(super) fn spawn(args: &[String], cwd: Option<&str>, environment: &[(String, String)], managed: bool) -> io::Result<Child> {
         let program = args
             .first()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty engine command"))?;
@@ -284,10 +294,11 @@ mod windows {
                 .join(" "),
         ))?;
         let mut environment_block = Vec::<u16>::new();
-        if !environment.is_empty() {
+        if !environment.is_empty() || (managed && std::env::var_os("LLAMA_ARG_SHARD").is_some()) {
             use std::os::windows::ffi::OsStrExt;
             let mut values: std::collections::BTreeMap<String, std::ffi::OsString> = std::env::vars_os()
                 .map(|(key, value)| (key.to_string_lossy().to_uppercase(), value)).collect();
+            if managed { values.remove("LLAMA_ARG_SHARD"); }
             for (key, value) in environment { values.insert(key.to_uppercase(), value.into()); }
             for (key, value) in values {
                 environment_block.extend(OsStr::new(&format!("{key}=")).encode_wide());
@@ -465,7 +476,7 @@ mod windows {
             let start = || {
                 let command = vec![python.clone(), "-u".into(), "-c".into(),
                     "import signal,time,sys; signal.signal(signal.SIGINT, lambda *_: sys.exit(0)); print('ready'); time.sleep(60)".into()];
-                let mut child = Owned(spawn(&command, None, &[]).unwrap());
+                let mut child = Owned(spawn(&command, None, &[], false).unwrap());
                 let mut ready = String::new();
                 BufReader::new(child.0.stdout.take().unwrap())
                     .read_line(&mut ready)

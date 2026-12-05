@@ -225,6 +225,8 @@ export default function DownloadManager() {
         return t.modelRepo.typeMmproj
       case 'imatrix':
         return t.modelRepo.typeImatrix
+      case 'attachment':
+        return t.modelRepo.typeAttachment
       default:
         return t.modelRepo.typeModel
     }
@@ -233,6 +235,7 @@ export default function DownloadManager() {
     switch (fileType) {
       case 'mmproj':
         return 'bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300'
+      case 'attachment':
       case 'imatrix':
         return 'bg-ui-inset text-ui-body'
       default:

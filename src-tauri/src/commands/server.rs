@@ -1466,6 +1466,9 @@ pub(crate) fn generate_normalized_command(config: &InstanceConfig, engine_path: 
         engine_path.to_string()
     };
     let mut cmd = vec![exe, "-m".into(), config.model_path.clone()];
+    for path in &config.model_extra_files {
+        cmd.extend(["--ple".into(), crate::model_attachments::csv_field(path)]);
+    }
     let is_emb = config.embedding;
 
     append_basic_flags(config, is_emb, &mut cmd);
@@ -1685,7 +1688,13 @@ fn adapt_managed_arguments_for_capabilities(
     capabilities: Option<&EngineCapabilities>,
 ) -> Vec<String> {
     let adapted = adapt_load_mode_for_capabilities(command, capabilities);
-    let adapted = adapt_lazy_mode_for_capabilities(&adapted, capabilities);
+    let mut adapted = adapt_lazy_mode_for_capabilities(&adapted, capabilities);
+    if capabilities.is_some_and(|caps| !caps.supported_flags.iter().any(|f| f == "--ple")
+        && caps.supported_flags.iter().any(|f| f == "--shard")) {
+        for arg in &mut adapted {
+            if arg == "--ple" { *arg = "--shard".into(); }
+        }
+    }
     adapt_reasoning_effort_for_capabilities(&adapted, capabilities)
 }
 
@@ -1886,6 +1895,9 @@ fn prepare_launch_checked(
     engine_path: &str,
 ) -> AppResult<(InstanceConfig, ModelWorkload, Vec<String>)> {
     if crate::gufo::is_gufo(&config) {
+        if !config.model_extra_files.is_empty() || config.hip_no_pinned {
+            return Err(AppError::new("LLAMA_ENGINE_REQUIRED", "附加 GGUF 和 HIP 兼容开关需要 llama.cpp 引擎。", false));
+        }
         return crate::gufo::prepare(config, engine_path).map(|(config, command)| (config, ModelWorkload::Inference, command));
     }
     if uses_manual_command(&config) {
@@ -1930,7 +1942,7 @@ fn validate_cache_and_draft_parameters(
 }
 
 const SECURITY_SENSITIVE_CUSTOM_FLAGS: &[&str] = &[
-    // Extra shards are outside managed artifact identity/authorization tracking.
+    // Attachments are authorized and fingerprinted only through model_extra_files.
     "--ple",
     "--shard",
     "--allow-unauthenticated-tools",
@@ -1984,6 +1996,8 @@ pub(crate) fn validate_effective_launch_security(
     config: &InstanceConfig,
     command: &[String],
 ) -> AppResult<()> {
+    crate::model_attachments::validate_command(config, command)
+        .map_err(|message| AppError::new("MODEL_ATTACHMENT_INVALID", message, false))?;
     let mut effective = config.clone();
     if let Some(host) = manual_option_value(command, &["--host"])? {
         effective.host = host;
@@ -2306,10 +2320,11 @@ async fn assess_checkpoint_eligibility(
             .map(|model| {
                 (
                     model.architecture.clone(),
-                    crate::model_artifacts::resolve_model_artifacts(std::path::Path::new(
-                        &model.path,
-                    ))
-                    .is_ok(),
+                    if config.model_extra_files.is_empty() {
+                        crate::model_artifacts::resolve_model_artifacts(std::path::Path::new(&model.path)).is_ok()
+                    } else {
+                        crate::model_attachments::resolve(std::path::Path::new(&model.path), &config.model_extra_files).is_ok()
+                    },
                     model.capabilities.has_swa,
                 )
             })
@@ -2327,12 +2342,13 @@ async fn assess_checkpoint_eligibility(
         crate::commands::engine_capabilities::needs_checkpoint_model_identity(config, caps)
     }) {
         let store = state.checkpoint_coordinator.store().clone();
+        let extras = config.model_extra_files.clone();
         let model = std::path::PathBuf::from(&config.model_path);
         let draft = (!config.draft_model_path.trim().is_empty())
             .then(|| std::path::PathBuf::from(&config.draft_model_path));
         tokio::task::spawn_blocking(move || {
             Some((
-                store.model_artifact_sha256(&model).ok()?,
+                store.effective_model_sha256(&model, &extras).ok()?,
                 match draft { None => String::new(), Some(path) => store.model_artifact_sha256(&path).ok()? },
             ))
         })
@@ -2378,6 +2394,9 @@ async fn assess_checkpoint_eligibility(
         model_artifacts_complete,
         model_has_swa,
     });
+    if reviewed.eligible && !config.model_extra_files.is_empty() {
+        reviewed = CheckpointEligibility::ineligible(CheckpointReasonCode::LocalValidationRequired);
+    }
     reviewed.qualification = Some(
         if reviewed.eligible {
             "reviewed"
@@ -2649,7 +2668,7 @@ async fn prepare_checkpoint_launch_plan(
     let template_path = (!config.chat_template_file.trim().is_empty())
         .then(|| std::path::PathBuf::from(&config.chat_template_file));
     let fingerprint = tokio::task::spawn_blocking(move || {
-        let model_sha256 = store.model_artifact_sha256(&model_path)?;
+        let model_sha256 = store.effective_model_sha256(&model_path, &fingerprint_config.model_extra_files)?;
         let draft_model_sha256 = draft_model_path
             .as_deref()
             .map(|path| store.model_artifact_sha256(path))
@@ -3113,11 +3132,10 @@ async fn start_server_impl(
     let graceful_exit_safe = crate::engine_process::safe_to_flush(&cmd, lookup_run.is_some());
     let spawned = if crate::gufo::is_gufo(&config) {
         crate::gufo::ensure_port_available(&config)?;
-        let environment = crate::gufo::environment(&config).map_err(|e| e.to_string())?;
         let cwd = crate::gufo::instance_directory(&instance_id);
-        crate::engine_process::spawn_with_environment(&cmd, Some(&cwd.to_string_lossy()), &environment)
+        crate::engine_process::spawn(&cmd, Some(&cwd.to_string_lossy()), &config)
     } else {
-        crate::engine_process::spawn(&cmd, None)
+        crate::engine_process::spawn(&cmd, None, &config)
     };
     let mut child = spawned
         .map_err(|e| format!("启动服务器失败: {}\n命令: {}", e, cmd_display))?;
