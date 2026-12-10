@@ -21,6 +21,9 @@ A zero context selects the model default. Existing sampling values and preserve-
 settings survive upgrades. A blank RAM reserve retains the native automatic strategy.
 Use `cache_capture` or `cache_persist` in a supported inference request for per-request
 cache policy. Client keys and per-client admission continue to use the unified router.
+The advanced section also exposes HTTP connection and byte limits, per-stream and aggregate buffering,
+log verbosity and progress. Explicit request tracing writes prompts and replies to the instance-local
+`requests.jsonl` until disabled.
 
 
 ## Configuration and isolation

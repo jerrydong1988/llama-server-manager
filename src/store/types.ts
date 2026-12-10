@@ -64,6 +64,14 @@ export interface GufoConfig {
   inherit_sampling?: boolean
   stream_experts?: boolean | null
   min_keep?: number | null
+  max_connections?: number | null
+  max_request_bytes?: number | null
+  max_output_bytes?: number | null
+  max_buffered_output_bytes?: number | null
+  max_buffered_output_total?: number | null
+  log_level?: string | null
+  log_progress?: boolean
+  trace_requests?: boolean
   max_pending?: number | null
   max_pending_per_client?: number | null
   request_timeout_ms?: number | null

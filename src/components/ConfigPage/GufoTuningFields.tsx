@@ -20,11 +20,23 @@ export function GufoTuningFields({ config, capabilities, lang, onChange }: {
         if (key === 'cache_disk_staging_mib' && !config.cache_disk) return null
         if (key === 'cache_ram_reserve_mib' && config.cache_ram_mode === 'off') return null
         return <label key={key} className="grid gap-1 text-sm">{label}
-          <TextInput type="number" min={0} max={4294967295} step={1}
+          <TextInput type="number" min={0} max={['max_connections', 'max_request_bytes', 'max_output_bytes', 'max_buffered_output_bytes', 'max_buffered_output_total'].some(field => field === key) ? Number.MAX_SAFE_INTEGER : 4294967295} step={1}
             placeholder={copy.inherit} value={config[key] ?? ''}
             onChange={e => onChange(key, e.target.value === '' ? null : Number(e.target.value))} />
         </label>
       })}
+      {supports('--log-level') && <label className="grid gap-1 text-sm">{copy.level}
+        <SelectInput value={config.log_level ?? ''} onChange={e => onChange('log_level', e.target.value || null)}>
+          <option value="">{copy.inherit}</option>
+          {['error', 'warn', 'info', 'debug'].map(level => <option key={level} value={level}>{level}</option>)}
+        </SelectInput>
+      </label>}
+      {supports('--log-progress') && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={!!config.log_progress} onChange={e => onChange('log_progress',e.target.checked)} />{copy.progress}
+      </label>}
+      {supports('--trace') && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={!!config.trace_requests} onChange={e => onChange('trace_requests',e.target.checked)} />{copy.trace}
+      </label>}
       {config.model_family === 'deepseek41' && supports('--stream-experts') && <label className="grid gap-1 text-sm">
         {copy.stream}
         <SelectInput value={String(config.stream_experts ?? 'auto')} onChange={e =>

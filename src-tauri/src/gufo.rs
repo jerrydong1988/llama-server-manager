@@ -65,6 +65,14 @@ pub struct GufoConfig {
     pub inherit_sampling: bool,
     pub stream_experts: Option<bool>,
     pub min_keep: Option<u32>,
+    pub max_connections: Option<u64>,
+    pub max_request_bytes: Option<u64>,
+    pub max_output_bytes: Option<u64>,
+    pub max_buffered_output_bytes: Option<u64>,
+    pub max_buffered_output_total: Option<u64>,
+    pub log_level: Option<String>,
+    pub log_progress: bool,
+    pub trace_requests: bool,
     pub max_pending: Option<u32>,
     pub max_pending_per_client: Option<u32>,
     pub request_timeout_ms: Option<u32>,
@@ -98,6 +106,14 @@ impl Default for GufoConfig {
             inherit_sampling: false,
             stream_experts: None,
             min_keep: None,
+            max_connections: None,
+            max_request_bytes: None,
+            max_output_bytes: None,
+            max_buffered_output_bytes: None,
+            max_buffered_output_total: None,
+            log_level: None,
+            log_progress: false,
+            trace_requests: false,
             max_pending: None,
             max_pending_per_client: None,
             request_timeout_ms: None,
@@ -170,7 +186,7 @@ pub fn draft_tokens_ignored(help: &str) -> bool {
 
 // Skip option values even when a key or model alias looks like another switch.
 fn takes_value(arg: &str) -> bool {
-    arg.starts_with("--") && arg != "--enable-yarn" && !arg.contains('=')
+    arg.starts_with("--") && !matches!(arg, "--enable-yarn" | "--log-progress") && !arg.contains('=')
 }
 
 pub(crate) fn apply_launch_capabilities(
@@ -335,6 +351,11 @@ pub fn prepare(
             "Gufo reasoning budget must be an integer from -1 to 9007199254740991",
         ));
     }
+    if g.log_level.as_deref().is_some_and(|level| !matches!(level, "error" | "warn" | "info" | "debug"))
+        || (g.log_progress && matches!(g.log_level.as_deref(), Some("error" | "warn")))
+    {
+        return Err(invalid("Progress logging requires info or debug verbosity"));
+    }
     let valid_mode = match g.model_family.as_str() {
         "qwen38_flash_next" | "qwen4_35b_a3b" => matches!(g.speculative.as_str(), "off" | "mtp" | "dflash2"),
         "qwen38_27b" | "inkling2" => matches!(g.speculative.as_str(), "off" | "dflash2"),
@@ -452,6 +473,11 @@ pub fn prepare(
     }
     command.extend(["--speculative".into(), g.speculative.clone()]);
     for (flag, value) in [
+        ("--max-connections", g.max_connections),
+        ("--max-request-bytes", g.max_request_bytes),
+        ("--max-output-bytes", g.max_output_bytes),
+        ("--max-buffered-output-bytes", g.max_buffered_output_bytes),
+        ("--max-buffered-output-total", g.max_buffered_output_total),
         ("--min-keep", g.min_keep.map(u64::from)),
         ("--max-pending", g.max_pending.map(u64::from)),
         ("--max-pending-per-client", g.max_pending_per_client.map(u64::from)),
@@ -461,7 +487,10 @@ pub fn prepare(
         ("--cache-disk-staging-bytes", g.cache_disk_staging_mib.filter(|_| g.cache_disk).map(|x| u64::from(x) << 20)),
         ("--expert-cache-bytes", g.expert_cache_mib.map(|x| u64::from(x) << 20)),
     ] {
-        if let Some(value) = value { command.extend([flag.into(), value.to_string()]); }
+        if let Some(value) = value {
+            if value > 9_007_199_254_740_991 { return Err(invalid(format!("{flag}: value exceeds the maximum safe integer"))); }
+            command.extend([flag.into(), value.to_string()]);
+        }
     }
     if g.think != "off" && g.reasoning_effort != "auto" {
         command.extend(["--reasoning-effort".into(), g.reasoning_effort.clone()]);
@@ -471,6 +500,12 @@ pub fn prepare(
     }
     if !config.mmproj_path.is_empty() {
         command.extend(["--mmproj".into(), config.mmproj_path.clone()]);
+    }
+    if let Some(level) = &g.log_level { command.extend(["--log-level".into(), level.clone()]); }
+    if g.log_progress { command.push("--log-progress".into()); }
+    if g.trace_requests {
+        let trace = instance_directory(&config.id).join("requests.jsonl");
+        command.extend(["--trace".into(), trace.to_string_lossy().into_owned()]);
     }
     if let Some(stream) = g.stream_experts { command.push(format!("--stream-experts={stream}")); }
     match g.speculative.as_str() {
@@ -827,10 +862,14 @@ mod tests {
         qwen4.gufo.sessions = 2;
         qwen4.gufo.mtp_model.clear();
         qwen4.gufo.inherit_sampling = true;
+        qwen4.gufo.max_connections = Some(12);
+        qwen4.gufo.log_progress = true;
         qwen4.gufo.cache_ram_reserve_mib = Some(8192);
         qwen4.ctx_size = 0;
         let (normalized, args) = prepare(qwen4, "gufo.exe").unwrap();
         assert_eq!(normalized.parallel, 2);
+        assert!(args.windows(2).any(|p| p == ["--max-connections", "12"]));
+        assert!(args.iter().any(|arg| arg == "--log-progress"));
         assert!(args.windows(2).any(|p| p == ["--sessions", "2"]));
         assert!(args.windows(2).any(|p| p == ["--context", "0"]));
         assert!(args.windows(2).any(|p| p == ["--cache-ram-reserve-bytes", "8589934592"]));
