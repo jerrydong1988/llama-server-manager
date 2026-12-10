@@ -2242,6 +2242,7 @@ fn validate_custom_argument_capabilities(
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedServerCommand {
+    #[serde(skip_serializing_if = "Option::is_none")]
     unavailable_model: Option<String>,
     command: Vec<String>,
     unsupported_flags: Vec<String>,
