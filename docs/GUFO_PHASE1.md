@@ -5,6 +5,24 @@ The initial qualified profiles are Qwen3.8-Flash-Next with MTP and Qwen3.8-27B
 with DFlash2, each using one execution session. This does not qualify other
 Gufo modalities, model families, platforms, or concurrent residency.
 
+## Current Windows contract
+
+For 2.9.68 the reviewed Gufo reference is `87b8240d` with extension API 0.3.81.
+Run `npm run check:gufo-engine -- "C:/engines/gufo.exe"` after replacing an engine.
+This compares its LLM declarations (including aliases and default descriptions), serving
+commands, extension API, and available providers with the checked-in fixtures.
+
+Qwen4-35B-A3B and Flash-Next support two sessions and matching DFlash2 drafters.
+Qwen4 can run embedded MTP with the draft path empty. The context setting is per session.
+Qwen3.8-27B retains external DFlash2. Inkling 2 uses DFlash2. DeepSeek V4.1 Flash has
+provider-gated DSpark and streamed expert controls. The latter workload still requires
+a Windows model run before making a performance or model qualification claim.
+A zero context selects the model default. Existing sampling values and preserve-thinking
+settings survive upgrades. A blank RAM reserve retains the native automatic strategy.
+Use `cache_capture` or `cache_persist` in a supported inference request for per-request
+cache policy. Client keys and per-client admission continue to use the unified router.
+
+
 ## Configuration and isolation
 
 Add the Gufo **runtime directory**, including its adjacent DLLs, in Engine

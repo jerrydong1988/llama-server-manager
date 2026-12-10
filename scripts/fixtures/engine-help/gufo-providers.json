@@ -1,0 +1,29 @@
+{
+  "commit": "87b8240de50532bf33a0a5b7a69ab1055b111bce",
+  "extensionApiVersion": "0.3.81",
+  "textFixture": "gufo-87b8240d.txt",
+  "providers": [
+    "deepseek41",
+    "embeddinggemma-2",
+    "flash-next-q4",
+    "inkling2",
+    "loom-text",
+    "minimax-h3",
+    "qwen-image-21",
+    "qwen27-q4",
+    "qwen3-asr",
+    "qwen3-reranker",
+    "qwen3-tts",
+    "qwen4-35b-a3b-q4"
+  ],
+  "commands": [
+    "asr",
+    "decision",
+    "embedding",
+    "image",
+    "llm",
+    "rerank",
+    "tts",
+    "video"
+  ]
+}
