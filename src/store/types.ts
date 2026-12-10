@@ -507,6 +507,7 @@ export interface PerfUpdateEvent {
 }
 
 export interface MonitoringFrame {
+  engineInterval?: { proposed: number | null; accepted: number | null; rounds: number | null; queueMs: number | null; deviceLost: number | null } | null
   inference?: InferenceThroughput | null
   instanceId: string
   sessionId: string | null

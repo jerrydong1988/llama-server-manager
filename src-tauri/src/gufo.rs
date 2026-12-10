@@ -437,16 +437,18 @@ pub fn prepare(
     ] { command.extend([flag.into(), value]); }
     if !g.inherit_sampling {
         for (flag, value) in [
-        ("--temperature", config.temp.to_string()),
-        ("--top-k", config.top_k.to_string()),
-        ("--top-p", config.top_p.to_string()),
-        ("--min-p", config.min_p.to_string()),
-        ("--seed", config.seed.to_string()),
-        ("--repeat-penalty", config.repeat_penalty.to_string()),
-        ("--repeat-last-n", config.repeat_last_n.to_string()),
-        ("--frequency-penalty", config.frequency_penalty.to_string()),
-        ("--presence-penalty", config.presence_penalty.to_string()),
-        ] { command.extend([flag.into(), value]); }
+            ("--temperature", config.temp.to_string()),
+            ("--top-k", config.top_k.to_string()),
+            ("--top-p", config.top_p.to_string()),
+            ("--min-p", config.min_p.to_string()),
+            ("--seed", config.seed.to_string()),
+            ("--repeat-penalty", config.repeat_penalty.to_string()),
+            ("--repeat-last-n", config.repeat_last_n.to_string()),
+            ("--frequency-penalty", config.frequency_penalty.to_string()),
+            ("--presence-penalty", config.presence_penalty.to_string()),
+        ] {
+            command.extend([flag.into(), value]);
+        }
     }
     command.extend(["--speculative".into(), g.speculative.clone()]);
     for (flag, value) in [
@@ -820,6 +822,24 @@ mod tests {
             .unwrap()
             .1
             .contains(&"--mtp-model".into()));
+        let mut qwen4 = config.clone();
+        qwen4.gufo.model_family = "qwen4_35b_a3b".into();
+        qwen4.gufo.sessions = 2;
+        qwen4.gufo.mtp_model.clear();
+        qwen4.gufo.inherit_sampling = true;
+        qwen4.gufo.cache_ram_reserve_mib = Some(8192);
+        qwen4.ctx_size = 0;
+        let (normalized, args) = prepare(qwen4, "gufo.exe").unwrap();
+        assert_eq!(normalized.parallel, 2);
+        assert!(args.windows(2).any(|p| p == ["--sessions", "2"]));
+        assert!(args.windows(2).any(|p| p == ["--context", "0"]));
+        assert!(args.windows(2).any(|p| p == ["--cache-ram-reserve-bytes", "8589934592"]));
+        assert!(!args.iter().any(|s| s == "--mtp-model" || s == "--temperature"));
+
+        let mut flash = config.clone();
+        flash.gufo.speculative = "dflash2".into();
+        flash.gufo.dflash_model = model.to_string_lossy().into_owned();
+        assert!(prepare(flash, "gufo.exe").unwrap().1.contains(&"--dflash-model".into()));
         config.gufo.model_family = "qwen38_27b".into();
         assert!(
             prepare(config.clone(), "gufo.exe").is_err(),

@@ -283,8 +283,19 @@ pub struct VectorActivityRecord {
     pub error_text: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct EngineCounters {
+    pub draft_proposed_total: Option<u64>,
+    pub draft_accepted_total: Option<u64>,
+    pub draft_rounds_total: Option<u64>,
+    pub device_lost_total: Option<u64>,
+    pub engine_queue_seconds_total: Option<f64>,
+    pub engine_queue_count: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LlamaMetricSample {
+    pub engine_counters: EngineCounters,
     pub tokens_per_sec: f64,
     pub prompt_tokens: u64,
     pub gen_tokens: u64,
@@ -303,7 +314,7 @@ enum TelemetryWrite {
         instance_id: String,
         timestamp: i64,
         system: SystemMetrics,
-        llama: Option<LlamaMetricSample>,
+        llama: Option<Box<LlamaMetricSample>>,
         inference: Option<String>,
     },
     Inference {
@@ -1106,7 +1117,7 @@ fn apply_telemetry_write(conn: &Connection, write: &TelemetryWrite) -> Result<()
                 instance_id,
                 *timestamp,
                 system,
-                llama.as_ref(),
+                llama.as_deref(),
             )?;
             conn.execute("UPDATE metric_samples SET inference_throughput = ?1 WHERE rowid = last_insert_rowid()",
                 params![inference]).map_err(|e| format!("failed to save inference throughput: {e}"))?;
@@ -1152,7 +1163,7 @@ pub fn record_metric_sample(
         instance_id: instance_id.to_string(),
         timestamp: now_ms(),
         system: system.clone(),
-        llama: llama.cloned(),
+        llama: llama.cloned().map(Box::new),
         inference: super::monitoring::capture_frame(instance_id)
             .filter(|frame| frame.session_id.as_deref() == Some(session_id))
             .and_then(|frame| frame.inference)
@@ -3589,6 +3600,7 @@ mod tests {
             gpu_name: Some("AMD Radeon(TM) 8060S Graphics".into()),
         };
         let llama = LlamaMetricSample {
+            engine_counters: Default::default(),
             tokens_per_sec: 4.0,
             prompt_tokens: 5,
             gen_tokens: 6,
@@ -3636,7 +3648,7 @@ mod tests {
                 instance_id: "instance-metrics".into(),
                 timestamp: 200,
                 system: system.clone(),
-                llama: Some(llama),
+                llama: Some(Box::new(llama)),
                 inference: Some(serde_json::to_string(&inference).unwrap()),
             },
         )
@@ -3689,6 +3701,7 @@ mod tests {
             gpu_name: None,
         };
         let llama = LlamaMetricSample {
+            engine_counters: Default::default(),
             tokens_per_sec: 72.6,
             prompt_tokens: 5,
             gen_tokens: 6,

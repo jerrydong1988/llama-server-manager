@@ -578,6 +578,12 @@ export default function PerformancePage() {
                   </Badge>
                 }
               >
+                {currentFrame?.engineInterval && <div className="mb-3 grid gap-2 sm:grid-cols-3">
+                  {currentFrame.engineInterval.proposed != null && <InlineStat label={speculativeLabels.sampleDrafts}
+                    value={[currentFrame.engineInterval.accepted, currentFrame.engineInterval.proposed, currentFrame.engineInterval.rounds].map(v => v ?? '—').join(' / ')} />}
+                  {currentFrame.engineInterval.queueMs != null && <InlineStat label={speculativeLabels.engineQueue} value={formatMs(currentFrame.engineInterval.queueMs)} />}
+                  {currentFrame.engineInterval.deviceLost != null && <InlineStat label={speculativeLabels.deviceLosses} value={String(currentFrame.engineInterval.deviceLost)} />}
+                </div>}
                 {speculativeSummary.hasData ? (
                   <div data-speculative-analysis className="grid gap-4 md:grid-cols-[minmax(210px,0.9fr)_minmax(0,1.5fr)] md:items-center">
                     <div className="min-w-0 md:border-r md:border-ui-line md:pr-5">

@@ -284,7 +284,7 @@ for (const language of ['zh-CN', 'en-US']) {
     await form.locator('input[id$="-mtp_model"]').fill(longPath)
     await form.locator('select[id$="-cache_ram_mode"]').selectOption('limit')
     await form.getByRole('checkbox', { name: language === 'zh-CN' ? '启用磁盘缓存' : 'Enable disk cache' }).check()
-    await form.locator('summary').click()
+    await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
     for (const width of [560, 1024, 1920]) {
       await page.setViewportSize({ width, height: width === 1920 ? 1800 : 1000 })
       for (const dark of [true, false]) {
@@ -303,9 +303,9 @@ for (const language of ['zh-CN', 'en-US']) {
         }))
         expect(issues).toEqual([])
         if (width === 1920) {
-          await form.locator('summary').click()
+          await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
           await form.screenshot({ path: testInfo.outputPath(`gufo-layout-${dark ? 'dark' : 'light'}.png`), animations: 'disabled' })
-          await form.locator('summary').click()
+          await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
         }
       }
     }

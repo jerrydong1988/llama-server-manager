@@ -5022,12 +5022,8 @@ pub struct MetricsInfo {
     pub requests_processing: u64,
     pub requests_deferred: u64,
     pub busy_slots_per_decode: Option<f64>,
-    pub draft_proposed_total: Option<u64>,
-    pub draft_accepted_total: Option<u64>,
-    pub draft_rounds_total: Option<u64>,
-    pub device_lost_total: Option<u64>,
-    pub engine_queue_seconds_total: Option<f64>,
-    pub engine_queue_count: Option<u64>,
+    #[serde(flatten)]
+    pub engine_counters: crate::commands::telemetry::EngineCounters,
 }
 
 pub async fn get_metrics(
@@ -5059,12 +5055,7 @@ pub async fn get_metrics(
     let body = resp.text().await.map_err(|e| format!("读取失败: {}", e))?;
     let sample = parse_llama_metric_sample(&body)?;
     Ok(Some(MetricsInfo {
-        draft_proposed_total: metric_value(&body, "llamacpp:spec_decode_num_draft_tokens_total").map(|n| n as u64),
-        draft_accepted_total: metric_value(&body, "llamacpp:spec_decode_num_accepted_tokens_total").map(|n| n as u64),
-        draft_rounds_total: metric_value(&body, "llamacpp:spec_decode_num_drafts_total").map(|n| n as u64),
-        device_lost_total: metric_value(&body, "gufo_device_lost_total").map(|n| n as u64),
-        engine_queue_seconds_total: metric_value(&body, "gufo_request_queue_seconds_sum"),
-        engine_queue_count: metric_value(&body, "gufo_request_queue_seconds_count").map(|n| n as u64),
+        engine_counters: sample.engine_counters,
         tokens_per_sec: sample.tokens_per_sec,
         prompt_tokens: sample.prompt_tokens,
         gen_tokens: sample.gen_tokens,
@@ -5083,6 +5074,14 @@ fn parse_llama_metric_sample(
     let extract = |key: &str| metric_value(body, key)
         .ok_or_else(|| format!("Missing or invalid llama metric: {key}"));
     Ok(crate::commands::telemetry::LlamaMetricSample {
+        engine_counters: crate::commands::telemetry::EngineCounters {
+            draft_proposed_total: metric_value(body, "llamacpp:spec_decode_num_draft_tokens_total").map(|n| n as u64),
+            draft_accepted_total: metric_value(body, "llamacpp:spec_decode_num_accepted_tokens_total").map(|n| n as u64),
+            draft_rounds_total: metric_value(body, "llamacpp:spec_decode_num_drafts_total").map(|n| n as u64),
+            device_lost_total: metric_value(body, "gufo_device_lost_total").map(|n| n as u64),
+            engine_queue_seconds_total: metric_value(body, "gufo_request_queue_seconds_sum"),
+            engine_queue_count: metric_value(body, "gufo_request_queue_seconds_count").map(|n| n as u64),
+        },
         tokens_per_sec: extract("llamacpp:predicted_tokens_seconds")?,
         prompt_tokens: extract("llamacpp:prompt_tokens_total")? as u64,
         gen_tokens: extract("llamacpp:tokens_predicted_total")? as u64,

@@ -218,7 +218,7 @@ const engine: EngineInfo = {
       '--threads': 'automatic',
       '--mmap': 'enabled',
     },
-    reportedDefaultsVersion: 3,
+    reportedDefaultsVersion: 4,
     speculativeTypes: [
       'none', 'draft-simple', 'draft-eagle3', 'draft-mtp', 'draft-dflash', 'draft-dspark',
       'ngram-simple', 'ngram-map-k', 'ngram-map-k4v', 'ngram-mod', 'ngram-cache',
@@ -1477,6 +1477,7 @@ mockIPC((command, payload) => {
           }
     case 'list_telemetry_sessions':
       return HAS_MONITORING_DATA ? clone(monitoringSessions) : []
+    case 'get_telemetry_session_analysis': return clone(emptyMonitoringAnalysis)
     case 'get_telemetry_session_detail':
       return {
         samples: HAS_MONITORING_DATA ? clone(monitoringSamples.filter(s => s.session_id === args.sessionId)) : [],
