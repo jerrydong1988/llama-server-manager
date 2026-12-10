@@ -321,6 +321,7 @@ export function getGuideLabels(lang: string) {
 export function getEngineLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
+    missingDefault: zh ? '默认引擎路径已失效，请选择引擎并设为默认。' : 'The default engine is missing. Select an engine and set it as default.',
     engineCount: zh ? '{count} 个引擎' : '{count} engine(s)',
     subtitle: zh ? '整理运行时二进制，设置稳定的默认引擎，并在启动实例前确认后端覆盖情况。' : 'Keep runtime binaries organized, mark a stable default, and verify backend coverage before starting instances.',
     registered: zh ? '已登记' : 'Registered', default: zh ? '默认' : 'Default', backends: zh ? '后端数' : 'Backends',

@@ -280,6 +280,10 @@ pub struct EngineCapabilities {
     #[serde(default)]
     pub gufo_draft_tokens_ignored: Option<bool>,
     #[serde(default)]
+    pub ui_agent_ignored: bool,
+    #[serde(default)]
+    pub gufo_providers: Vec<String>,
+    #[serde(default)]
     pub reported_defaults: HashMap<String, String>,
     #[serde(default)]
     pub reported_defaults_version: u8,
@@ -322,6 +326,8 @@ impl Default for EngineCapabilities {
             version_probe_detail: None,
             supported_flags: Vec::new(),
             gufo_draft_tokens_ignored: None,
+            ui_agent_ignored: false,
+            gufo_providers: Vec::new(),
             reported_defaults: HashMap::new(),
             reported_defaults_version: 0,
             speculative_types: Vec::new(),

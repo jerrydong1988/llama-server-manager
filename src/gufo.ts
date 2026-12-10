@@ -14,7 +14,14 @@ export function configForEngine(config: InstanceConfig, engine: EngineInfo): Ins
     next.temp = 1
     next.top_k = 20
     next.min_p = 0
-    if (/27b/i.test(config.model_path)) next.gufo.model_family = 'qwen38_27b'
+    next.gufo.inherit_sampling = true
+    next.gufo.preserve_thinking_auto = true
+    next.gufo.think = 'auto'
+    const families = [
+      [/qwen4[-_]35b/i, 'qwen4_35b_a3b'], [/inkling[-_]2/i, 'inkling2'],
+      [/deepseek[-_]v4\.1/i, 'deepseek41'], [/qwen3\.8[-_]27b/i, 'qwen38_27b'],
+    ] as const
+    next.gufo.model_family = families.find(([pattern]) => pattern.test(config.model_path))?.[1] ?? next.gufo.model_family
   }
   return next
 }

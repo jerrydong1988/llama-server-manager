@@ -135,6 +135,7 @@ export function getConfigPageLabels(lang: string) {
     templateGroupsGeneration: zh ? '\u751f\u6210\u884c\u4e3a' : 'Generation Behavior',
     templateGroupsOther: zh ? '\u5176\u4ed6' : 'Other',
     checkPassed: zh ? '\u672a\u53d1\u73b0\u660e\u663e\u914d\u7f6e\u51b2\u7a81\u3002' : 'No obvious configuration conflicts found.',
+    unavailableModel: zh ? '无法读取本地主模型，请重新选择文件' : 'Local model is unavailable. Select its current file',
     missingModel: zh ? '\u8bf7\u5148\u9009\u62e9\u4e3b\u6a21\u578b\uff0c\u5426\u5219\u5b9e\u4f8b\u65e0\u6cd5\u6b63\u5e38\u542f\u52a8\u3002' : 'Select a primary model before starting this instance.',
     missingEngine: zh ? '\u672a\u5339\u914d\u5230\u53ef\u7528\u5f15\u64ce\uff0c\u8bf7\u786e\u8ba4\u5f15\u64ce\u626b\u63cf\u7ed3\u679c\u3002' : 'No usable engine is matched. Check engine scan results.',
     liveWarnings: zh ? '\u6761\u53c2\u6570\u98ce\u9669\u9700\u590d\u6838' : 'parameter risks need review',

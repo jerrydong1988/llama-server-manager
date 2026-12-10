@@ -111,6 +111,7 @@ interface Props {
   isEmbedding: boolean
   workload: ModelWorkload
   modelWorkloadLocked: boolean
+  uiAgentIgnored?: boolean
   hipEngine?: boolean
   onShowPicker?: () => void
   onCommitModelPath?: (modelPath: string) => void
@@ -263,7 +264,7 @@ export function PerformanceSection({ local, set, inherit, t, hipEngine, emittedP
 
 // ━━━━━━━━━━━━━━━━━━━━━━ ADVANCED CONTAINER ━━━━━━━━━━━━━━━━━━━━━━
 
-export function AdvancedSection({ local, set, inherit, t, isEmbedding, modelWorkloadLocked, onShowDraftPicker, onShowMmprojPicker, emittedParams, changedParams, statusLabels, searchQuery }: Props) {
+export function AdvancedSection({ local, uiAgentIgnored, set, inherit, t, isEmbedding, modelWorkloadLocked, onShowDraftPicker, onShowMmprojPicker, emittedParams, changedParams, statusLabels, searchQuery }: Props) {
   const a = (k: keyof InstanceConfig) => k
   const summary = (keys: Array<keyof InstanceConfig>) => countSummary(countActive(emittedParams, keys), countActive(changedParams, keys), statusLabels)
   const resetAll = () => {
@@ -611,7 +612,7 @@ export function AdvancedSection({ local, set, inherit, t, isEmbedding, modelWork
             <Switch label={`${t.configPage.prefillAssistant} (--prefill-assistant)`} value={local.prefill_assistant} onChange={v => set('prefill_assistant', v)} title={t.configPage.prefillAssistantTip}  fieldKey={a('prefill_assistant')} />
             <Input label={`${t.configPage.uiConfigFile} (--ui-config-file)`} value={formatPathForDisplay(local.ui_config_file)} onChange={v => set('ui_config_file', v)} title={t.configPage.uiConfigFileTip}  fieldKey={a('ui_config_file')} />
             <Input label={`${t.configPage.uiConfig} (--ui-config)`} value={local.ui_config} onChange={v => set('ui_config', v)} title={t.configPage.uiConfigTip}  fieldKey={a('ui_config')} />
-            <Switch label={`${t.configPage.uiAgent} (--ui-agent)`} value={local.ui_agent} onChange={v => set('ui_agent', v)} title={t.configPage.uiAgentTip} fieldKey={a('ui_agent')} />
+            {!uiAgentIgnored && <Switch label={`${t.configPage.uiAgent} (--ui-agent)`} value={local.ui_agent} onChange={v => set('ui_agent', v)} title={t.configPage.uiAgentTip} fieldKey={a('ui_agent')} />}
             <Switch label={`${t.configPage.uiMcpProxy} (--ui-mcp-proxy)`} value={local.ui_mcp_proxy} onChange={v => set('ui_mcp_proxy', v)} title={t.configPage.uiMcpProxyTip}  fieldKey={a('ui_mcp_proxy')} />
             <Switch label={`${t.configPage.agent} (--agent)`} value={local.agent} onChange={v => set('agent', v)} title={t.configPage.agentTip}  fieldKey={a('agent')} />
             <Input label={`${t.configPage.toolsRuntime} (--tools-runtime)`} value={local.tools_runtime} onChange={v => set('tools_runtime', v)} title={t.configPage.toolsRuntimeTip} fieldKey={a('tools_runtime')} />

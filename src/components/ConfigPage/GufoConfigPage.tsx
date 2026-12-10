@@ -10,10 +10,11 @@ import { useI18n } from '../../i18n'
 import { gufoCopy } from '../../i18n/gufoCopy'
 import { resolveEffectiveEngine } from '../../store/engineResolution'
 import { Button, SelectInput, Surface, TextInput } from '../ui'
+import { GufoTuningFields } from './GufoTuningFields'
 import { ModelAssetPicker } from '../ModelAssetPicker'
 import { BackToInstancesButton } from './BackToInstancesButton'
 
-type GufoPathField = 'model_path' | 'mmproj_path' | 'mtp_model' | 'dflash_model'
+type GufoPathField = 'model_path' | 'mmproj_path' | 'mtp_model' | 'dflash_model' | 'dspark_model'
 
 function GufoSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="grid min-w-0 gap-4 p-5 sm:p-6 lg:grid-cols-[10rem_minmax(0,1fr)] lg:gap-8">
@@ -45,6 +46,20 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const engine = resolveEffectiveEngine(local, engines, defaultEngineId)
   const draftTokensIgnored = engine?.capabilities?.status === 'detected'
     ? engine.capabilities.gufoDraftTokensIgnored ?? undefined : undefined
+  const providers = engine?.capabilities?.gufoProviders ?? []
+  const family = local.gufo.model_family
+  const families: Array<[string, string]> = [['qwen38_flash_next', 'Qwen3.8-Flash-Next'], ['qwen38_27b', 'Qwen3.8-27B']]
+  for (const [key, provider, title] of [
+    ['qwen4_35b_a3b', 'qwen4-35b-a3b-q4', 'Qwen4-35B-A3B'],
+    ['inkling2', 'inkling2', 'Inkling 2 Mini'],
+    ['deepseek41', 'deepseek41', 'DeepSeek V4.1 Flash'],
+  ]) if (family === key || providers.includes(provider)) families.push([key, title])
+  const modes: Array<[string, string]> = [['off', copy.off]]
+  if (family === 'deepseek41') modes.push(['dspark', 'DSpark'])
+  else {
+    if (family === 'qwen38_flash_next' || family === 'qwen4_35b_a3b') modes.push(['mtp', 'MTP'])
+    modes.push(['dflash2', 'DFlash2'])
+  }
   const running = instance.status === 'running'
   const reasoningBudget = local.gufo.reasoning_budget ?? -1
   const flashNext = local.gufo.model_family === 'qwen38_flash_next'
@@ -60,13 +75,13 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const set = <K extends keyof InstanceConfig>(key: K, value: InstanceConfig[K]) => edit({ [key]: value })
   const gufo = <K extends keyof GufoConfig>(key: K, value: GufoConfig[K]) => set('gufo', { ...local.gufo, [key]: value })
   const pathLabels: Record<GufoPathField, string> = {
-    model_path: copy.model, mmproj_path: copy.projector, mtp_model: copy.mtp, dflash_model: copy.dflash,
+    model_path: copy.model, mmproj_path: copy.projector, mtp_model: local.gufo.model_family === 'qwen4_35b_a3b' ? copy.embeddedMtp : copy.mtp, dflash_model: copy.dflash, dspark_model: 'DSpark GGUF',
   }
   const setPath = (key: GufoPathField, value: string) => {
     if (key === 'model_path' || key === 'mmproj_path') set(key, value)
     else gufo(key, value)
   }
-  const getPath = (key: GufoPathField) => key === 'model_path' || key === 'mmproj_path' ? local[key] : local.gufo[key]
+  const getPath = (key: GufoPathField) => key === 'model_path' || key === 'mmproj_path' ? local[key] : local.gufo[key] ?? ''
   const pathField = (key: GufoPathField) => {
     const value = getPath(key)
     const label = pathLabels[key]
@@ -101,7 +116,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <span className="font-medium leading-5">{label}</span>
       <SelectInput id={`${id}-${key}`} value={String(local.gufo[key])} onChange={event => {
         const value = event.target.value
-        set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off', enable_yarn: false } : {}) })
+        set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off', enable_yarn: false, sessions: 1, stream_experts: null, expert_cache_mib: null } : {}) })
       }} className="w-full">
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </SelectInput>
@@ -133,7 +148,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     const store = useAppStore.getState()
     const previous = store.instances.find(item => item.id === instance.id)?.config
     try {
-      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 4) await store.probeEngineCapabilities(engine.id)
+      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 5) await store.probeEngineCapabilities(engine.id)
       const preview = await store.generateCommand(local, engine.exe)
       setCommand(preview.command.map((arg, index, all) => all[index - 1] === '--api-key' ? '"***"' : JSON.stringify(arg)).join(' '))
       if (!persist) return
@@ -189,6 +204,11 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
           <div className="grid items-end gap-4 sm:grid-cols-3">
             <div className="min-w-0 sm:col-span-2">{field('alias', copy.alias)}</div>
             {field('port', copy.port, true)}
+            <label className="grid gap-2 text-sm">{copy.sessions}
+              <SelectInput value={String(local.gufo.sessions)} onChange={e => gufo('sessions', Number(e.target.value))}>
+                <option value="1">1</option>{(flashNext || family === 'qwen4_35b_a3b') && <option value="2">2</option>}
+              </SelectInput>
+            </label>
             {field('ctx_size', copy.context, true)}{field('n_predict', copy.maxTokens, true)}
             {gufoField('startup_timeout_seconds', copy.timeout, true)}
           </div>
@@ -213,8 +233,8 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
         </GufoSection>
         <GufoSection id={`${id}-speculation`} title={copy.speculationSection}>
           <div className={`grid items-end gap-4 ${local.gufo.speculative === 'off' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
-            {select('model_family', copy.family, [['qwen38_flash_next', 'Qwen3.8-Flash-Next'], ['qwen38_27b', 'Qwen3.8-27B']])}
-            {select('speculative', copy.speculative, [['off', copy.off], local.gufo.model_family === 'qwen38_27b' ? ['dflash2', 'DFlash2'] : ['mtp', 'MTP']])}
+            {select('model_family', copy.family, families)}
+            {select('speculative', copy.speculative, modes)}
             {local.gufo.speculative !== 'off' && (draftTokensIgnored === false
               ? gufoField('draft_tokens', copy.drafts, true)
               : <div className="flex min-w-0 flex-col gap-2 text-sm">
@@ -230,6 +250,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             {draftTokensIgnored === undefined && <Button variant="secondary" disabled={busy || running || !engine}
               onClick={() => void probeDraftPolicy()}>{busy ? copy.busy : copy.probeEngine}</Button>}
           </div>}
+          {local.gufo.speculative === 'dspark' && pathField('dspark_model')}
           {local.gufo.speculative === 'mtp' && pathField('mtp_model')}
           {local.gufo.speculative === 'dflash2' && pathField('dflash_model')}
         </GufoSection>
@@ -246,7 +267,12 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             </div>
           </div>
           <p id={`${id}-reasoning-budget-hint`} className="max-w-3xl text-sm leading-6 text-ui-muted">{copy.reasoningBudgetHint}</p>
-          {checkbox('preserve_thinking', copy.preserve)}
+          <label className="grid gap-2 text-sm">{copy.preserve}
+            <SelectInput value={local.gufo.preserve_thinking_auto ? 'auto' : local.gufo.preserve_thinking ? 'on' : 'off'}
+              onChange={e => set('gufo', { ...local.gufo, preserve_thinking_auto: e.target.value === 'auto', preserve_thinking: e.target.value === 'on' })}>
+              <option value="auto">{copy.auto}</option><option value="on">{copy.on}</option><option value="off">{copy.off}</option>
+            </SelectInput>
+          </label>
         </GufoSection>
         <GufoSection id={`${id}-cache`} title={copy.cache}>
           <div className="grid items-start gap-6 sm:grid-cols-2">
@@ -261,11 +287,14 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
           </div>
           <p className="max-w-3xl text-sm leading-6 text-ui-muted">{copy.cacheHint}</p>
         </GufoSection>
+        <GufoTuningFields config={local.gufo} capabilities={engine?.capabilities} lang={lang} onChange={gufo} />
         <details className="group p-5 sm:p-6">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 pr-1 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ui-focus">
             {copy.sampling}<ChevronDown size={18} aria-hidden="true" className="shrink-0 text-ui-muted transition-transform group-open:rotate-180" />
           </summary>
-          <div className="grid items-end gap-4 pt-5 sm:grid-cols-2 lg:grid-cols-3">{sampling.map(([key, label]) => field(key, label, true))}</div>
+          <div className="grid items-end gap-4 pt-5 sm:grid-cols-2 lg:grid-cols-3"><label className="flex gap-2"><input type="checkbox" checked={!!local.gufo.inherit_sampling}
+            onChange={e => gufo('inherit_sampling', e.target.checked)} />{copy.inheritSampling}</label>
+            {!local.gufo.inherit_sampling && sampling.map(([key, label]) => field(key, label, true))}</div>
         </details>
       </fieldset>
       <p className="border-t border-ui-line px-5 py-3 text-xs leading-5 text-ui-muted">{copy.scope}</p>

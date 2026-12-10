@@ -1,15 +1,16 @@
 const en = {
+  sessions: 'Concurrent sessions', embeddedMtp: 'MTP GGUF (leave empty for embedded weights)', inheritSampling: 'Use model sampling defaults',
   enableYarn: 'Enable YaRN', contextPresets: 'Extended context presets',
   yarnHint: (native: number) => `Input and output share the context limit. The native context is ${native.toLocaleString('en-US')} tokens. Select 384K or 512K to set the total and enable YaRN.`,
   yarnUnsupported: 'The selected engine does not advertise --enable-yarn.',
   yarnContextInvalid: (native: number) => `This model has a native context of ${native.toLocaleString('en-US')} tokens. Enable YaRN for a larger total, or turn it off at or below the native size.`,
   engineKey: 'Engine API key', engineKeyHint: 'Official Gufo accepts local connections without a key. Clear this field for official builds. Set client keys in the unified router.',
   title: 'Gufo configuration', description: 'Configure a local Gufo LLM instance. Stop the instance before editing.',
-  scope: 'Single session · Supports the unified API router. Gufo manages its own cache; llama.cpp checkpoint actions do not apply.',
+  scope: 'Supports the unified API router. Gufo manages its own cache; llama.cpp checkpoint actions do not apply.',
   filesSection: 'Model files', serviceSection: 'Service & limits', speculationSection: 'Speculative decoding', thinkingSection: 'Thinking controls',
   model: 'Model GGUF (first shard)', projector: 'Vision projector GGUF', alias: 'API model name',
   chooseFile: 'Select file', noFiles: 'No matching GGUF files. Add the folder in Model Repository and scan again, or enter the path manually.',
-  port: 'Local port', context: 'Context tokens', maxTokens: 'Maximum output tokens (−1: unlimited)',
+  port: 'Local port', context: 'Context per session (0 = model default)', maxTokens: 'Maximum output tokens (−1: unlimited)',
   family: 'Model family', speculative: 'Speculative decoding', mtp: 'Matching MTP sidecar', dflash: 'Matching DFlash2 draft',
   drafts: 'Draft tokens', think: 'Thinking', effort: 'Reasoning effort', preserve: 'Preserve thinking',
   modelOwnedDrafts: 'Model controlled', modelOwnedDraftsHint: 'This engine lets each model choose its draft length. Your saved value is kept for older engines.',
@@ -26,13 +27,14 @@ const en = {
   running: 'Stop this instance before changing its configuration.', loading: 'Loading model',
 }
 const zh: typeof en = {
+  sessions: '并发会话数', embeddedMtp: 'MTP GGUF（留空使用内置权重）', inheritSampling: '使用模型采样预设',
   enableYarn: '启用 YaRN', contextPresets: '长上下文预设',
   yarnHint: (native: number) => `输入和输出共用上下文额度。原生上下文为 ${native.toLocaleString('zh-CN')} Token，选择 384K 或 512K 会设置总额度并开启 YaRN。`,
   yarnUnsupported: '所选引擎未提供 --enable-yarn 参数。',
   yarnContextInvalid: (native: number) => `该模型的原生上下文为 ${native.toLocaleString('zh-CN')} Token。超过此额度时请开启 YaRN，使用原生或更短上下文时请关闭 YaRN。`,
   engineKey: '引擎 API 密钥', engineKeyHint: '官方 Gufo 允许本机免密连接。使用官方构建时请清空此项，客户端密钥可在统一路由中设置。',
   title: 'Gufo 参数配置', description: '配置本地 Gufo 模型实例；修改前请先停止实例。',
-  scope: '单会话 · 支持统一 API 路由。Gufo 管理自己的缓存，不使用 llama.cpp 检查点操作。',
+  scope: '支持统一 API 路由。Gufo 管理自己的缓存，不使用 llama.cpp 检查点操作。',
   filesSection: '模型文件', serviceSection: '服务与容量', speculationSection: '推测解码', thinkingSection: '思考控制',
   model: '主模型 GGUF（第一分片）', projector: '视觉投影 GGUF', alias: 'API 模型名称',
   chooseFile: '选择文件', noFiles: '没有匹配的 GGUF 文件。请在模型仓库添加目录并重新扫描，或手动填写路径。',
@@ -53,3 +55,25 @@ const zh: typeof en = {
   running: '请先停止实例，再修改配置。', loading: '模型加载中',
 }
 export const gufoCopy = (lang: string) => lang.startsWith('zh') ? zh : en
+
+const options = [
+  ['cache_ram_reserve_mib', '--cache-ram-reserve-bytes', '系统预留 RAM（MiB）', 'RAM reserve (MiB)'],
+  ['cache_disk_staging_mib', '--cache-disk-staging-bytes', '磁盘缓存暂存（MiB）', 'Disk staging (MiB)'],
+  ['max_pending_per_client', '--max-pending-per-client', '单客户端最大排队数', 'Queued requests per client'],
+  ['max_pending', '--max-pending', '最大排队请求数', 'Maximum queued requests'],
+  ['request_timeout_ms', '--request-timeout-ms', '请求超时（毫秒）', 'Request timeout (ms)'],
+  ['stall_timeout_ms', '--stall-timeout-ms', '停滞超时（0 或至少 60000 毫秒）', 'Stall timeout (0 or ≥60000 ms)'],
+  ['min_keep', '--min-keep', '最少保留采样候选', 'Minimum sampling candidates'],
+  ['expert_cache_mib', '--expert-cache-bytes', '专家缓存（MiB）', 'Expert cache (MiB)'],
+] as const
+
+export function gufoTuningCopy(lang: string) {
+  const zh = lang.startsWith('zh')
+  return {
+    title: zh ? '缓存与高级调度' : 'Cache and scheduling',
+    inherit: zh ? '引擎默认' : 'Engine default',
+    stream: zh ? '专家流式加载' : 'Stream experts',
+    on: zh ? '开启' : 'On', off: zh ? '关闭' : 'Off',
+    options: options.map(([key, flag, chinese, english]) => [key, flag, zh ? chinese : english] as const),
+  }
+}

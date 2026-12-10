@@ -72,15 +72,16 @@ const EngineManager = () => {
     loadInitialData()
   }, [loadInitialData])
 
+  const validDefault = engines.find(engine => defaultEngineId && pathsEqual(engine.id, defaultEngineId))?.id
   useEffect(() => {
     if (!selectedEngineId && engines.length > 0) {
-      setSelectedEngineId(defaultEngineId ?? engines[0].id)
+      setSelectedEngineId(validDefault ?? engines[0].id)
       return
     }
     if (selectedEngineId && !engines.some(engine => pathsEqual(engine.id, selectedEngineId))) {
-      setSelectedEngineId(defaultEngineId ?? engines[0]?.id ?? null)
+      setSelectedEngineId(validDefault ?? engines[0]?.id ?? null)
     }
-  }, [defaultEngineId, engines, selectedEngineId])
+  }, [validDefault, engines, selectedEngineId])
 
   const backendCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -352,10 +353,13 @@ const EngineManager = () => {
         </div>
       )}
 
+      {defaultEngineId && !validDefault && engines.length > 0 && <p role="status" className="mb-3 text-sm text-ui-warn">
+        {labels.missingDefault}
+      </p>}
       <div className="mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {[
           { label: labels.registered, value: engines.length, icon: Cpu, tone: 'text-ui-info bg-sky-500/10 border-sky-500/20' },
-          { label: labels.default, value: defaultEngineId ? 1 : 0, icon: Star, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
+          { label: labels.default, value: validDefault ? 1 : 0, icon: Star, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
           { label: labels.backends, value: backendCounts.size, icon: RefreshCw, tone: 'text-violet-700 dark:text-violet-300 bg-violet-500/10 border-violet-500/20' },
           { label: labels.scanRoots, value: engineDirs.length, icon: FolderOpen, tone: 'text-ui-positive bg-emerald-500/10 border-emerald-500/20' },
         ].map(card => (

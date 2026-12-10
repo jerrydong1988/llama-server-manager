@@ -70,7 +70,7 @@ function extractFlags(value) {
     const previous = value[index - 1] || ' '
     if (/[a-z0-9_]/i.test(previous)) continue
     let end = index + 1
-    while (end < value.length && /[a-z0-9-]/i.test(value[end])) end += 1
+    while (end < value.length && /[a-z0-9.-]/i.test(value[end])) end += 1
     const token = value.slice(index, end)
     const body = token.replace(/^-+/, '')
     if (body && /[a-z]/i.test(body)) flags.add(token)

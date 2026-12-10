@@ -53,7 +53,7 @@ startup grace expires (default 600 seconds; accepted range 60–3600). llama.cpp
 retains its existing probe and 120-second grace. A timeout reports failure;
 it does not repeatedly restart the model.
 
-The runtime advertises `gufo_engine_v4` for Flash-Next YaRN launches. The manager
+The runtime advertises `gufo_engine_v5` for model-specific drafts, optional sampling defaults and concurrent sessions. The manager
 checks this capability before handing launches to a background daemon. Older clients
 can still negotiate the v2 and v3 capabilities.
 Persisted Gufo launch arguments

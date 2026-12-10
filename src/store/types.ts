@@ -59,6 +59,18 @@ export interface ModelDeletionResult {
 export type EngineKind = 'llama_cpp' | 'gufo'
 export interface GufoConfig {
   model_family: string; enable_yarn?: boolean; speculative: string; mtp_model: string; dflash_model: string;
+  dspark_model?: string
+  preserve_thinking_auto?: boolean
+  inherit_sampling?: boolean
+  stream_experts?: boolean | null
+  min_keep?: number | null
+  max_pending?: number | null
+  max_pending_per_client?: number | null
+  request_timeout_ms?: number | null
+  stall_timeout_ms?: number | null
+  cache_ram_reserve_mib?: number | null
+  cache_disk_staging_mib?: number | null
+  expert_cache_mib?: number | null
   draft_tokens: number; sessions: number; think: string; reasoning_effort: string; reasoning_budget: number; preserve_thinking: boolean;
   cache_ram_mode: string; cache_ram_gib: number; cache_disk: boolean; cache_disk_gib: number; startup_timeout_seconds: number;
 }
@@ -83,6 +95,8 @@ export interface EngineCapabilities {
   versionStatus?: EngineVersionStatus | string
   versionProbeDetail?: string
   supportedFlags: string[]
+  uiAgentIgnored?: boolean
+  gufoProviders?: string[]
   gufoDraftTokensIgnored?: boolean | null
   reportedDefaults?: Record<string, string>
   reportedDefaultsVersion?: number
@@ -99,6 +113,7 @@ export interface EngineCapabilities {
 }
 
 export interface GeneratedServerCommand {
+  unavailableModel?: string | null
   command: string[]
   unsupportedFlags: string[]
   emittedOverrideKeys: Array<keyof InstanceConfig>

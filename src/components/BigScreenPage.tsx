@@ -26,6 +26,7 @@ import type {
   RunningInferenceTask,
   TelemetryOverview,
   TelemetrySessionSummary,
+  TelemetrySessionAnalysis,
 } from '../store/types'
 import { Badge, joinClassNames } from './ui'
 import { MiniSparkline, TrendChart } from './monitoring/MonitoringPrimitives'
@@ -86,6 +87,7 @@ export default function BigScreenPage() {
   const [requests, setRequests] = useState<InferenceRequestSummary[]>([])
   const [speculativeRequests, setSpeculativeRequests] = useState<InferenceRequestSummary[]>([])
   const [lastUpdatedAt, setLastUpdatedAt] = useState(Date.now())
+  const [specAnalysis, setSpecAnalysis] = useState<TelemetrySessionAnalysis | null>(null)
   const [telemetryError, setTelemetryError] = useState<string | null>(null)
   const telemetryInFlightRef = useRef(false)
 
@@ -105,10 +107,12 @@ export default function BigScreenPage() {
         ? invoke<InferenceRequestSummary[]>('list_inference_requests', { sessionId: inferenceSessionId, limit: 32 })
         : Promise.resolve([])
       const recentRequestsPromise = speculativeRequestsPromise.then(items => items.slice(0, 8))
-      const [nextRequests, nextSpeculativeRequests] = await Promise.all([
+      const [nextRequests, nextSpeculativeRequests, nextAnalysis] = await Promise.all([
         recentRequestsPromise,
         speculativeRequestsPromise,
+        inferenceSessionId ? invoke<TelemetrySessionAnalysis>('get_telemetry_session_analysis', {sessionId: inferenceSessionId}) : Promise.resolve(null),
       ])
+      setSpecAnalysis(nextAnalysis)
       setRequests(nextRequests)
       setSpeculativeRequests(nextSpeculativeRequests)
       setTelemetryError(null)
@@ -271,6 +275,7 @@ export default function BigScreenPage() {
       && !instance.config.reranking
       && isSpeculativeDecodingConfigured(instance.config)
     )),
+    analysis: specAnalysis?.speculative_analysis,
     requests: speculativeRequests,
     activeTasks: activeInferenceTasks,
     lastCompletedTasks: lastCompletedInferenceTasks,

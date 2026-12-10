@@ -140,6 +140,7 @@ impl PrefillCounters {
 #[derive(Debug, Clone)]
 pub struct GufoCompletion {
     pub id: i64,
+    pub drafts: Option<(i64, i64)>,
     pub tokens: i64,
     pub rate: f64,
     pub measured_ms: Option<f64>,
@@ -159,6 +160,7 @@ impl GufoCompletion {
         }
         let (mut status, mut finish, mut tokens, mut rate, mut measured_ms) =
             (None, None, None, None, None);
+        let (mut proposed, mut accepted) = (None, None);
         for field in rest.split_ascii_whitespace() {
             let Some((key, value)) = field.split_once('=') else {
                 continue;
@@ -167,6 +169,8 @@ impl GufoCompletion {
                 "status" => status = value.parse::<u16>().ok(),
                 "finish" => finish = Some(value),
                 "outcome" if value != "completed" => return None,
+                "draft_proposed" => proposed = value.parse::<i64>().ok(),
+                "draft_accepted" => accepted = value.parse::<i64>().ok(),
                 "prefill_tokens" => tokens = value.parse::<i64>().ok(),
                 "prefill_tps" => rate = value.parse::<f64>().ok(),
                 "prefill_ms" => measured_ms = value.parse::<f64>().ok(),
@@ -178,10 +182,13 @@ impl GufoCompletion {
         {
             return None;
         }
+        let drafts = proposed.zip(accepted).filter(|(p,a)| *p > 0 && (0..=*p).contains(a));
+        if drafts.is_none() && !(tokens.is_some_and(|n| n > 0) && rate.is_some_and(|r| r.is_finite() && r > 0.0)) { return None; }
         Some(Self {
             id: id.parse().ok()?,
-            tokens: tokens.filter(|n| *n > 0)?,
-            rate: rate.filter(|v| v.is_finite() && *v > 0.0)?,
+            drafts,
+            tokens: tokens.unwrap_or_default().max(0),
+            rate: rate.filter(|v| v.is_finite() && *v > 0.0).unwrap_or_default(),
             measured_ms: measured_ms.filter(|v: &f64| v.is_finite() && *v > 0.0),
         })
     }
@@ -213,6 +220,11 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         request_id INTEGER NOT NULL, completed_at INTEGER NOT NULL, tokens INTEGER NOT NULL,
         rate REAL NOT NULL, measured_ms REAL, PRIMARY KEY(session_id,request_id)
     );
+    CREATE TABLE IF NOT EXISTS gufo_speculative_requests (
+        session_id TEXT NOT NULL REFERENCES run_sessions(id) ON DELETE CASCADE,
+        request_id INTEGER NOT NULL, proposed INTEGER NOT NULL, accepted INTEGER NOT NULL,
+        PRIMARY KEY(session_id,request_id)
+    );
     CREATE INDEX IF NOT EXISTS idx_gufo_prefill_time ON gufo_prefill_requests(session_id,completed_at);")
 }
 
@@ -222,6 +234,12 @@ pub fn insert_gufo(
     ts: i64,
     record: &GufoCompletion,
 ) -> rusqlite::Result<()> {
+    if let Some((proposed, accepted)) = record.drafts {
+        conn.execute("INSERT INTO gufo_speculative_requests(session_id,request_id,proposed,accepted)
+            VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,request_id) DO NOTHING",
+            params![session,record.id,proposed,accepted])?;
+    }
+    if record.tokens == 0 || record.rate <= 0.0 { return Ok(()); }
     conn.execute("INSERT INTO gufo_prefill_requests(session_id,request_id,completed_at,tokens,rate,measured_ms)
         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,request_id) DO NOTHING",
         params![session,record.id,ts,record.tokens,record.rate,record.measured_ms])?;

@@ -76,9 +76,9 @@ The Running label beneath an instance name identifies an active service. The row
 
 ![实例列表中的运行状态与当前选择 / Instance status and selection](public/docs/guide/05-instance-manager.png)
 
-为每个 llama.cpp 实例独立选择模型、引擎和端口，通过参数搜索、场景预设和分级校验调整结构化选项，并依据所选 `llama-server --help` 进行运行时能力协商。当前上游稳定版 v1.1.0 基线跟踪 268 个参数条目。
+为每个 llama.cpp 实例独立选择模型、引擎和端口，通过参数搜索、场景预设和分级校验调整结构化选项，并依据所选 `llama-server --help` 进行运行时能力协商。当前上游稳定版 v1.1.1 基线跟踪 268 个参数条目。
 
-Choose model, engine, and port per llama.cpp instance, tune structured options with search, presets, and validation, and negotiate runtime capabilities against the selected `llama-server --help`. The current stable upstream v1.1.0 baseline tracks 268 parameter entries.
+Choose model, engine, and port per llama.cpp instance, tune structured options with search, presets, and validation, and negotiate runtime capabilities against the selected `llama-server --help`. The current stable upstream v1.1.1 baseline tracks 268 parameter entries.
 
 ![参数配置 / Parameter Configuration](public/docs/guide/06-configuration.png)
 

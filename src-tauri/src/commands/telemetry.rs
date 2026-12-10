@@ -1991,6 +1991,19 @@ fn query_speculative_analysis(
         )
         .map_err(|e| format!("无法查询推测解码分析摘要: {}", e))?;
 
+    if stats.0 == 0 {
+        let gufo: (u32, i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(proposed),0), COALESCE(SUM(accepted),0)
+             FROM gufo_speculative_requests WHERE session_id=?1", [session_id],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+        ).map_err(|err| err.to_string())?;
+        if gufo.1 > 0 {
+            return Ok(Some(SpeculativeTelemetryAnalysis {
+                request_count: gufo.0, generated_tokens: gufo.1 as u64, accepted_tokens: gufo.2 as u64,
+                acceptance_rate: Some(gufo.2 as f64 / gufo.1 as f64), avg_generation_time_ms: None,
+            }));
+        }
+    }
     if stats.0 <= 0 {
         return Ok(None);
     }
