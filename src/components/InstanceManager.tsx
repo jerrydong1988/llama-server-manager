@@ -12,7 +12,7 @@ import { Button, EmptyState, PathText, SelectInput, Surface, TextInput } from '.
 import { ModelAssetPicker } from './ModelAssetPicker'
 import { findMatchingProjector } from '../modelProjector'
 import { CommandFeedbackModal, MissingEngineBanner } from './InstanceManager/CommandFeedbackModal'
-import { configForEngine } from '../gufo'
+import { configForEngine, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../gufo'
 import { gufoCopy } from '../i18n/gufoCopy'
 import { isConfiguredEngineMissing, resolveEffectiveEngine } from '../store/engineResolution'
 import { markExplicitOverride } from '../parameterIntent'
@@ -55,7 +55,7 @@ const InstanceManager = () => {
   const [commandError, setCommandError] = useState<CommandErrorState | null>(null)
   const [showCreatePicker, setShowCreatePicker] = useState(false)
   const [pickerCollapsed, setPickerCollapsed] = useState<Set<string>>(new Set())
-  const [newInst, setNewInst] = useState({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: 8080, engineId: '' })
+  const [newInst, setNewInst] = useState({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: 8080, engineId: '', native1M: false })
   const [testResults, setTestResults] = useState<Record<string, TestState>>({})
   const [editingId, setEditingId] = useState('')
   const [editName, setEditName] = useState('')
@@ -123,6 +123,9 @@ const InstanceManager = () => {
   const selectedIndex = selectedInstance ? filteredInstances.findIndex(inst => inst.id === selectedInstance.id) : -1
   const filteredInstanceIds = useMemo(() => filteredInstances.map(inst => inst.id), [filteredInstances])
 
+  const createEngine = engines.find(engine => pathsEqual(engine.id, newInst.engineId || defaultEngineId || ''))
+  const creatingGufoQwen4 = createEngine?.kind === 'gufo' && gufoFamilyForModel(newInst.modelPath) === 'qwen4_35b_a3b'
+  const gufoLabels = gufoCopy(lang)
   const handleCreate = async () => {
     const model = models.find(m => m.id === newInst.modelId)
     if (!model || !newInst.modelPath) return
@@ -148,8 +151,8 @@ const InstanceManager = () => {
     config.port = newInst.port
     config.host = '127.0.0.1'
     config.engine_id = newInst.engineId || defaultEngineId || ''
-    const selectedEngine = engines.find(engine => pathsEqual(engine.id, config.engine_id))
-    if (selectedEngine) config = configForEngine(config, selectedEngine)
+    if (createEngine) config = configForEngine(config, createEngine)
+    if (creatingGufoQwen4 && newInst.native1M) config.ctx_size = QWEN4_NATIVE_CONTEXT
     const normalized = normalizeInstanceConfig(config, model, { context: 'create' })
 
     if (!defaultEngineId && engines[0]) useAppStore.setState({ defaultEngineId: engines[0].id })
@@ -166,7 +169,7 @@ const InstanceManager = () => {
 
     setSelectedInstanceId(id)
     setShowCreateModal(false)
-    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + 1, engineId: newInst.engineId })
+    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + 1, engineId: newInst.engineId, native1M: false })
     setPortStatus('')
   }
   const handleDelete = async (id: string) => {
@@ -678,12 +681,19 @@ const InstanceManager = () => {
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.selectEngine}</label>
                 <SelectInput className="w-full"
                   value={newInst.engineId || defaultEngineId || ''}
-                  onChange={e => setNewInst({ ...newInst, engineId: e.target.value })}
+                  onChange={e => setNewInst({ ...newInst, engineId: e.target.value, native1M: false })}
                 >
                   <option value="">{t.instance.sysPath}</option>
                   {engines.map(engine => <option key={engine.id} value={engine.id}>{engine.name}</option>)}
                 </SelectInput>
               </div>
+              {creatingGufoQwen4 && <div className="flex flex-wrap items-center gap-2 text-sm text-ui-body">
+                <span>{gufoLabels.context} · {(newInst.native1M ? QWEN4_NATIVE_CONTEXT : GUFO_INITIAL_CONTEXT).toLocaleString(lang)}</span>
+                <Button size="sm" variant="secondary" aria-pressed={newInst.native1M} title={gufoLabels.native1MHint}
+                  className="min-h-9 aria-pressed:border-ui-focus" onClick={() => setNewInst(current => ({ ...current, native1M: !current.native1M }))}>
+                  {gufoLabels.native1M}
+                </Button>
+              </div>}
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.port}</label>
                 <TextInput
@@ -723,7 +733,7 @@ const InstanceManager = () => {
           onCollapsedChange={setPickerCollapsed}
           onPick={model => {
             const mmprojPath = findMatchingProjector(model, models)?.path ?? ''
-            setNewInst(current => ({ ...current, modelId: model.id, modelPath: model.path, mmprojPath }))
+            setNewInst(current => ({ ...current, modelId: model.id, modelPath: model.path, mmprojPath, native1M: current.modelPath === model.path && current.native1M }))
             setShowCreatePicker(false)
           }}
           onClose={() => setShowCreatePicker(false)}

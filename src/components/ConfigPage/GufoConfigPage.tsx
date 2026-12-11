@@ -7,6 +7,7 @@ import { useConfigSaveShortcut } from './useConfigSaveShortcut'
 import { isEqualValue } from './configWorkspace'
 import { getConfigPageLabels } from '../../i18n/configPageCopy'
 import { useI18n } from '../../i18n'
+import { QWEN4_NATIVE_CONTEXT } from '../../gufo'
 import { gufoCopy } from '../../i18n/gufoCopy'
 import { resolveEffectiveEngine } from '../../store/engineResolution'
 import { Button, SelectInput, Surface, TextInput } from '../ui'
@@ -212,6 +213,12 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             {field('ctx_size', copy.context, true)}{field('n_predict', copy.maxTokens, true)}
             {gufoField('startup_timeout_seconds', copy.timeout, true)}
           </div>
+          {family === 'qwen4_35b_a3b' && <Button size="sm" variant="secondary" title={copy.native1MHint}
+            className="min-h-9 aria-pressed:border-ui-focus"
+            aria-pressed={local.ctx_size === QWEN4_NATIVE_CONTEXT && !local.gufo.enable_yarn}
+            onClick={() => edit({ ctx_size: QWEN4_NATIVE_CONTEXT, ctx_size_auto: false, gufo: { ...local.gufo, enable_yarn: false } })}>
+            {copy.native1M}
+          </Button>}
           {flashNext && <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               {checkbox('enable_yarn', copy.enableYarn, yarnUnsupported && !local.gufo.enable_yarn, `${id}-yarn-hint`)}

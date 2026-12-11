@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.68 · Windows / macOS / Linux
+> v2.9.69 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -314,9 +314,9 @@ When startup fails, inspect the instance state and server logs instead of repeat
 
 ## Gufo 实例 / Gufo Instances
 
-Windows 上的 Gufo 支持 Qwen4 内置 MTP 和外置 DFlash2、Flash-Next MTP / DFlash2、Qwen3.8-27B DFlash2。Qwen4 和 Flash-Next 可选两个并发会话，上下文按每会话计。系统内存预留留空表示采用引擎原有自动预算，显式指定后预算采用预留量以上的可用内存。
+Windows 上的 Gufo 支持 Qwen4 内置 MTP 和外置 DFlash2、Flash-Next MTP / DFlash2、Qwen3.8-27B DFlash2。创建或配置 Qwen4 实例时，点击「原生 1M」可将每会话上下文设为 1,048,576 Token。Qwen4 和 Flash-Next 可选两个并发会话，上下文按每会话计。系统内存预留留空表示采用引擎原有自动预算，显式指定后预算采用预留量以上的可用内存。
 
-Windows Gufo supports embedded Qwen4 MTP, external DFlash2 and Flash-Next MTP. Flash-Next and Qwen4 support one or two sessions with a per-session context limit. Leave the RAM reserve blank for the native automatic budget.
+Windows Gufo supports embedded Qwen4 MTP, external DFlash2 and Flash-Next MTP. Choose Native 1M when creating or configuring Qwen4 for 1,048,576 tokens per session. Flash-Next and Qwen4 support one or two sessions with a per-session context limit. Leave the RAM reserve blank for the native automatic budget.
 
 ### 创建与配置 / Create and Configure
 
