@@ -28,6 +28,7 @@ pub(super) struct LaunchPlan {
     pub(super) workload: ModelWorkload,
     pub(super) command: Vec<String>,
     pub(super) capabilities: Option<Box<EngineCapabilities>>,
+    unavailable_model: Option<String>,
     unsupported_flags: Vec<String>,
 }
 
@@ -42,6 +43,7 @@ impl LaunchPlan {
             command,
             capabilities: None,
             unsupported_flags: Vec::new(),
+            unavailable_model: None,
         })
     }
 
@@ -54,7 +56,17 @@ impl LaunchPlan {
         purpose: LaunchPurpose,
         timing: &mut OperationTiming,
     ) -> AppResult<Self> {
-        let plan = Self::base(config, executable)?;
+        let mut plan = Self::base(config, executable)?;
+        if !uses_manual_command(&plan.config) && !crate::gufo::is_gufo(&plan.config) {
+            let model = std::path::Path::new(&plan.config.model_path);
+            if model.is_absolute() && std::fs::File::open(model).is_err() {
+                if purpose == LaunchPurpose::Start {
+                    return Err(AppError::new("MODEL_FILE_UNAVAILABLE",
+                        format!("无法读取本地主模型 / Cannot read local model: {}", model.display()), false));
+                }
+                plan.unavailable_model = Some(plan.config.model_path.clone());
+            }
+        }
         timing.mark("prepare");
         if plan.config.hip_no_pinned {
             let engines = state.engines.lock().unwrap();
@@ -104,6 +116,15 @@ impl LaunchPlan {
                     ))
                 }
             };
+            let provider = match self.config.gufo.model_family.as_str() {
+                "qwen4_35b_a3b" => Some("qwen4-35b-a3b-q4"),
+                "inkling2" => Some("inkling2"),
+                "deepseek41" => Some("deepseek41"),
+                _ => None,
+            };
+            if let Some(id) = provider.filter(|id| !caps.gufo_providers.iter().any(|p| p == id)) {
+                return Err(AppError::new("GUFO_PROVIDER_UNAVAILABLE", format!("Gufo provider unavailable: {id}"), false));
+            }
             self.command = crate::gufo::apply_launch_capabilities(&self.command, &caps)?;
             self.capabilities = Some(caps);
             return Ok(self);
@@ -166,6 +187,7 @@ impl LaunchPlan {
             )
         };
         GeneratedServerCommand {
+            unavailable_model: self.unavailable_model,
             command: self.command,
             unsupported_flags: self.unsupported_flags,
             emitted_override_keys,

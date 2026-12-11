@@ -1,6 +1,18 @@
 import { defaultInstanceConfig } from './store/defaults'
 import type { EngineInfo, InstanceConfig } from './store/types'
 
+export const QWEN4_NATIVE_CONTEXT = 1_048_576
+export const GUFO_INITIAL_CONTEXT = 32_768
+
+const families = [
+  [/qwen4[-_]35b/i, 'qwen4_35b_a3b'], [/inkling[-_]2/i, 'inkling2'],
+  [/deepseek[-_]v4\.1/i, 'deepseek41'], [/qwen3\.8[-_]27b/i, 'qwen38_27b'],
+] as const
+
+export function gufoFamilyForModel(modelPath: string) {
+  return families.find(([pattern]) => pattern.test(modelPath))?.[1] ?? 'qwen38_flash_next'
+}
+
 /** Engine changes never reinterpret one engine's tuning as another engine's flags. */
 export function configForEngine(config: InstanceConfig, engine: EngineInfo): InstanceConfig {
   const kind = engine.kind ?? 'llama_cpp'
@@ -9,12 +21,15 @@ export function configForEngine(config: InstanceConfig, engine: EngineInfo): Ins
     model_path: config.model_path, mmproj_path: config.mmproj_path, alias: config.alias,
     port: config.port, api_key: config.api_key, engine_id: engine.id, engine_kind: kind }
   if (kind === 'gufo') {
-    next.ctx_size = 32768
+    next.ctx_size = GUFO_INITIAL_CONTEXT
     next.parallel = 1
     next.temp = 1
     next.top_k = 20
     next.min_p = 0
-    if (/27b/i.test(config.model_path)) next.gufo.model_family = 'qwen38_27b'
+    next.gufo.inherit_sampling = true
+    next.gufo.preserve_thinking_auto = true
+    next.gufo.think = 'auto'
+    next.gufo.model_family = gufoFamilyForModel(config.model_path)
   }
   return next
 }

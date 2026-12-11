@@ -358,6 +358,7 @@ const LlamaConfigPage = () => {
     setLocal(current => current ? restoreReviewField(current, savedBaseline, key) : current)
   }
   const sectionProps = {
+    uiAgentIgnored: currentEngine?.capabilities?.uiAgentIgnored,
     hipEngine: /^(hip|rocm)$/i.test(currentEngine?.backend ?? ''),
     local,
     set,
@@ -391,6 +392,7 @@ const LlamaConfigPage = () => {
   const warningCounts = { high: liveWarnings.filter(warning => warning.severity === 'high').length, medium: liveWarnings.filter(warning => warning.severity === 'medium').length, low: liveWarnings.filter(warning => warning.severity === 'low').length }
   const warningTone = warningCounts.high > 0 ? 'red' : warningCounts.medium > 0 ? 'amber' : warningCounts.low > 0 ? 'sky' : 'emerald'
   const checkMessages = [
+    ...(commandPreview?.unavailableModel ? [{ tone: 'red', text: labels.unavailableModel + ': ' + commandPreview.unavailableModel }] : []),
     ...(!manualMode && !primaryModelPath ? [{ tone: 'red', text: labels.missingModel }] : []),
     ...(!currentEngine ? [{ tone: 'amber', text: labels.missingEngine }] : []),
     ...(!manualMode && unsupportedEngineFlags.length > 0 ? [{ tone: 'red', text: labels.engineCompatibilityBlocked }] : []),

@@ -26,6 +26,8 @@ const VECTOR_MATCH_TIME_BUCKET_MS: i64 = 500;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitoringFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_interval: Option<EngineInterval>,
     #[serde(default)]
     pub inference: Option<InferenceThroughput>,
     pub instance_id: String,
@@ -48,6 +50,37 @@ pub struct MonitoringFrame {
     pub source: String,
     pub data_age_ms: u64,
     pub system: Option<SystemMetrics>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineInterval {
+    proposed: Option<u64>,
+    accepted: Option<u64>,
+    rounds: Option<u64>,
+    queue_ms: Option<f64>,
+    device_lost: Option<u64>,
+}
+
+impl EngineInterval {
+    fn between(old: &LlamaMetricSample, new: &LlamaMetricSample) -> Option<Self> {
+        let before = old.engine_counters;
+        let after = new.engine_counters;
+        let delta = |a: Option<u64>, b: Option<u64>| b?.checked_sub(a?);
+        let queue_ms = delta(before.engine_queue_count, after.engine_queue_count)
+            .filter(|count| *count > 0).and_then(|count| {
+                let elapsed = after.engine_queue_seconds_total? - before.engine_queue_seconds_total?;
+                (elapsed >= 0.0).then_some(1000.0 * elapsed / count as f64)
+            });
+        let window = Self {
+            proposed: delta(before.draft_proposed_total, after.draft_proposed_total),
+            accepted: delta(before.draft_accepted_total, after.draft_accepted_total),
+            rounds: delta(before.draft_rounds_total, after.draft_rounds_total),
+            device_lost: delta(before.device_lost_total, after.device_lost_total),
+            queue_ms,
+        };
+        (window.proposed.is_some() || window.device_lost.is_some() || queue_ms.is_some()).then_some(window)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +212,7 @@ struct InstanceMonitoringState {
     frame_loop_owner: Option<Arc<crate::models::InstanceProcess>>,
     system: Option<Timed<SystemMetrics>>,
     llama: Option<Timed<LlamaMetricSample>>,
+    engine_interval: Option<EngineInterval>,
     tasks: Option<Timed<TaskSnapshot>>,
     slots: Option<Timed<SlotSnapshot>>,
     vector_events: VecDeque<VectorLiveEvent>,
@@ -197,6 +231,7 @@ impl InstanceMonitoringState {
             frame_loop_owner: None,
             system: None,
             llama: None,
+            engine_interval: None,
             tasks: None,
             slots: None,
             vector_events: VecDeque::new(),
@@ -222,6 +257,7 @@ impl InstanceMonitoringState {
         self.inference = InferenceTracker::default();
         self.prefill_counters = Default::default();
         self.llama = None;
+        self.engine_interval = None;
         self.tasks = None;
         self.slots = None;
         self.vector_events.clear();
@@ -416,6 +452,7 @@ impl InstanceMonitoringState {
         .max();
 
         MonitoringFrame {
+            engine_interval: llama_fresh.and(self.engine_interval.clone()),
             inference: (self.workload == ModelWorkload::Inference).then(|| {
                 let mut inference = self.inference.snapshot(
                     now,
@@ -589,6 +626,8 @@ pub fn update_metrics(
             value: system,
             ts: now,
         });
+        state.engine_interval = state.llama.as_ref().filter(|prev| is_fresh(prev.ts, now, METRIC_FRESHNESS_MS))
+            .zip(llama.as_ref()).and_then(|(prev, next)| EngineInterval::between(&prev.value, next));
         state.llama = llama.map(|value| Timed { value, ts: now });
     });
 }
@@ -822,8 +861,26 @@ pub fn get_monitoring_series(
 mod tests {
     use super::*;
 
+    #[test]
+    fn engine_interval_uses_counter_differences_and_handles_resets() {
+        let mut first = llama(1, 0.0, 0.0);
+        first.engine_counters.draft_proposed_total = Some(30);
+        first.engine_counters.engine_queue_count = Some(4);
+        first.engine_counters.engine_queue_seconds_total = Some(1.0);
+        let mut second = first.clone();
+        second.engine_counters.draft_proposed_total = Some(34);
+        second.engine_counters.engine_queue_count = Some(6);
+        second.engine_counters.engine_queue_seconds_total = Some(1.5);
+        let sample = EngineInterval::between(&first, &second).unwrap();
+        assert_eq!(sample.proposed, Some(4));
+        assert_eq!(sample.queue_ms, Some(250.0));
+        assert!(sample.accepted.is_none());
+        assert!(EngineInterval::between(&second, &first).is_none());
+    }
+
     fn llama(processing: u64, output_tps: f64, input_tps: f64) -> LlamaMetricSample {
         LlamaMetricSample {
+            engine_counters: Default::default(),
             tokens_per_sec: output_tps,
             prompt_tokens: 0,
             gen_tokens: 0,

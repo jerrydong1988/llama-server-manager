@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.67 · Windows / macOS / Linux
+> v2.9.70 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -314,9 +314,9 @@ When startup fails, inspect the instance state and server logs instead of repeat
 
 ## Gufo 实例 / Gufo Instances
 
-Gufo 集成目前限 Windows，使用单会话本地实例。支持的配置包括 Qwen3.8-Flash-Next 与匹配 MTP、Qwen3.8-27B 与匹配 DFlash2；模型文件和所选 Gufo 构建必须兼容。
+Windows 上的 Gufo 支持 Qwen4 内置 MTP 和外置 DFlash2、Flash-Next MTP / DFlash2、Qwen3.8-27B DFlash2。创建或配置 Qwen4 实例时，点击「原生 1M」可将每会话上下文设为 1,048,576 Token。Qwen4 和 Flash-Next 可选两个并发会话，上下文按每会话计。系统内存预留留空表示采用引擎原有自动预算，显式指定后预算采用预留量以上的可用内存。
 
-Gufo integration currently supports single-session local instances on Windows. Configure Qwen3.8-Flash-Next with a matching MTP sidecar, or Qwen3.8-27B with a matching DFlash2 draft. Model files must match the selected Gufo build.
+Windows Gufo supports embedded Qwen4 MTP, external DFlash2 and Flash-Next MTP. Choose Native 1M when creating or configuring Qwen4 for 1,048,576 tokens per session. Flash-Next and Qwen4 support one or two sessions with a per-session context limit. Leave the RAM reserve blank for the native automatic budget.
 
 ### 创建与配置 / Create and Configure
 
@@ -355,13 +355,13 @@ A reasoning budget of `−1` is unlimited, `0` disables reasoning, and a positiv
 
 This section applies to llama.cpp instances; Gufo uses the separate configuration described above.
 
-参数配置按当前实例保存，覆盖模型、生成、采样、性能、上下文、网络、鉴权、缓存、推测解码和多模型路由等结构化选项。程序会读取所选 `llama-server --help` 协商实际能力。当前上游稳定版 v1.1.0 基线跟踪 268 个参数条目。实例的主机字段填写单个监听地址。
+参数配置按当前实例保存，覆盖模型、生成、采样、性能、上下文、网络、鉴权、缓存、推测解码和多模型路由等结构化选项。程序会读取所选 `llama-server --help` 协商实际能力。当前上游稳定版 v1.1.1 基线跟踪 268 个参数条目。实例的主机字段填写单个监听地址。
 
-Configuration is stored per instance and covers structured options for models, generation, sampling, performance, context, networking, authentication, cache, speculative decoding, and routing. The app negotiates actual capabilities from the selected `llama-server --help`. The current stable upstream v1.1.0 baseline tracks 268 parameter entries. The host field accepts one listen address per instance.
+Configuration is stored per instance and covers structured options for models, generation, sampling, performance, context, networking, authentication, cache, speculative decoding, and routing. The app negotiates actual capabilities from the selected `llama-server --help`. The current stable upstream v1.1.1 baseline tracks 268 parameter entries. The host field accepts one listen address per instance.
 
-v1.1.0 增加了“浏览器智能体”开关 `--ui-agent`，可单独开启 Llama Chat 的浏览器工具。MCP 代理访问私网地址需在手动启动命令中显式指定 `--ui-mcp-proxy-allow-private-urls` 并启用代理。推测解码新增 `draft-dflash2` 和 `draft-lilicorr`，需要匹配的草稿模型，且所选引擎须明确列出该类型。Inkling2、Inkling2 Loop、Raon1、Zaya1 和 Zonos3 按混合内存架构处理，启动时使用冷缓存。
+v1.1.0 增加了“浏览器智能体”开关 `--ui-agent`，可单独开启 Llama Chat 的浏览器工具。b13145 已默认提供浏览器工具，管理器按所选构建的帮助省略失效开关。MCP 代理访问私网地址需在手动启动命令中显式指定 `--ui-mcp-proxy-allow-private-urls` 并启用代理。推测解码新增 `draft-dflash2` 和 `draft-lilicorr`，需要匹配的草稿模型，且所选引擎须明确列出该类型。Inkling2、Inkling2 Loop、Raon1、Zaya1 和 Zonos3 按混合内存架构处理，启动时使用冷缓存。
 
-In v1.1.0, Browser agent (`--ui-agent`) enables browser tools in Llama Chat. Private MCP destinations require an enabled proxy and the explicit manual option `--ui-mcp-proxy-allow-private-urls`. The new `draft-dflash2` and `draft-lilicorr` modes require a matching draft model and a selected engine that advertises the mode. Managed checkpoint recovery uses a cold start for the newly classified Inkling2, Inkling2 Loop, Raon1, Zaya1 and Zonos3 hybrid architectures.
+In v1.1.0, Browser agent (`--ui-agent`) enables browser tools in Llama Chat. Builds such as b13145 now provide these by default, and Manager omits the deprecated switch. Private MCP destinations require an enabled proxy and the explicit manual option `--ui-mcp-proxy-allow-private-urls`. The new `draft-dflash2` and `draft-lilicorr` modes require a matching draft model and a selected engine that advertises the mode. Managed checkpoint recovery uses a cold start for the newly classified Inkling2, Inkling2 Loop, Raon1, Zaya1 and Zonos3 hybrid architectures.
 
 v1.0.0 适配：主模型与草稿 KV 类型可选择 `f8_e4m3`，但所选引擎的完整能力探测必须明确列出该值；这不代表所有 GPU 后端或检查点组合已获验证。推理保留在继承状态下跟随引擎；v0.9.0 与 v1.0.0 源码均默认开启，本次仅补正旧 README 的过时说明。`--defrag-thold` / `-dt` 已移除，旧自定义命令在不支持它的引擎上会被阻止，不会自动删除配置。新增 `kimi-k31` hybrid 分类已受现有检查点限制覆盖。
 

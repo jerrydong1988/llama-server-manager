@@ -2287,6 +2287,7 @@ mod incremental_scan_tests {
                 version_status: "detected".to_string(),
                 executable_fingerprint: fingerprint,
                 persistence_revision: crate::commands::engine_capabilities::PERSISTENCE_REVISION,
+                reported_defaults_version: crate::commands::engine_capabilities::REPORTED_DEFAULTS_VERSION,
                 probed_at: Some(100),
                 ..crate::models::EngineCapabilities::default()
             },

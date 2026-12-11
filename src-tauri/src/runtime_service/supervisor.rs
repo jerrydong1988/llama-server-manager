@@ -464,6 +464,7 @@ impl RuntimeSupervisor {
                 ROUTER_LISTENER_CAPABILITY.to_string(),
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
+                "gufo_engine_v4".to_string(),
                 super::protocol::GUFO_ENGINE_CAPABILITY.to_string(),
             ]
             .into_iter()

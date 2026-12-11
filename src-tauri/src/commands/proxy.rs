@@ -2818,9 +2818,15 @@ async fn proxy_upstream(
     Extension(auth): Extension<ProxyAuthContext>,
     method: Method,
     uri: Uri,
-    headers: HeaderMap,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    mut headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    // Gufo identifies clients behind a loopback proxy using its forwarded peer.
+    headers.remove("x-forwarded-for");
+    if let Some(Extension(axum::extract::ConnectInfo(address))) = peer {
+        if let Ok(value) = address.ip().to_string().parse() { headers.insert("x-forwarded-for", value); }
+    }
     let api_format = ProxyApiFormat::from_path(uri.path());
     let Some(admission_guards) = admission.take() else {
         return error_response(
@@ -3745,7 +3751,7 @@ async fn start_proxy_locked(app: tauri::AppHandle) -> Result<ProxyStatus, String
     let (router, router_runtime) = proxy_router_from_source_with_runtime(source);
     *state.proxy_router_runtime.lock().unwrap() = Some(router_runtime);
     let server_task = tokio::spawn(async move {
-        let result = axum::serve(listener, router)
+        let result = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async move {
                 let _ = shutdown_rx.await;
             })

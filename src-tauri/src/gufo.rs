@@ -60,6 +60,26 @@ pub struct GufoConfig {
     pub cache_ram_gib: u32,
     pub cache_disk: bool,
     pub cache_disk_gib: u32,
+    pub dspark_model: String,
+    pub preserve_thinking_auto: bool,
+    pub inherit_sampling: bool,
+    pub stream_experts: Option<bool>,
+    pub min_keep: Option<u32>,
+    pub max_connections: Option<u64>,
+    pub max_request_bytes: Option<u64>,
+    pub max_output_bytes: Option<u64>,
+    pub max_buffered_output_bytes: Option<u64>,
+    pub max_buffered_output_total: Option<u64>,
+    pub log_level: Option<String>,
+    pub log_progress: bool,
+    pub trace_requests: bool,
+    pub max_pending: Option<u32>,
+    pub max_pending_per_client: Option<u32>,
+    pub request_timeout_ms: Option<u32>,
+    pub stall_timeout_ms: Option<u32>,
+    pub cache_ram_reserve_mib: Option<u32>,
+    pub cache_disk_staging_mib: Option<u32>,
+    pub expert_cache_mib: Option<u32>,
     pub startup_timeout_seconds: u32,
 }
 
@@ -81,6 +101,26 @@ impl Default for GufoConfig {
             cache_ram_gib: 4,
             cache_disk: false,
             cache_disk_gib: 10,
+            dspark_model: String::new(),
+            preserve_thinking_auto: false,
+            inherit_sampling: false,
+            stream_experts: None,
+            min_keep: None,
+            max_connections: None,
+            max_request_bytes: None,
+            max_output_bytes: None,
+            max_buffered_output_bytes: None,
+            max_buffered_output_total: None,
+            log_level: None,
+            log_progress: false,
+            trace_requests: false,
+            max_pending: None,
+            max_pending_per_client: None,
+            request_timeout_ms: None,
+            stall_timeout_ms: None,
+            cache_ram_reserve_mib: None,
+            cache_disk_staging_mib: None,
+            expert_cache_mib: None,
             startup_timeout_seconds: 600,
         }
     }
@@ -119,12 +159,7 @@ pub(crate) fn validate_yarn_context(config: &InstanceConfig, models: &[crate::mo
 /// Gufo option declarations start a line. References in descriptions do not
 /// establish support (in particular for an optional native API key).
 pub(crate) fn help_flags(help: &str) -> Vec<String> {
-    help.lines()
-        .flat_map(|line| line.split_whitespace().take_while(|word| word.starts_with('-')))
-        .map(|word| word.trim_end_matches(',').to_owned())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    crate::commands::engine_capabilities::extract_supported_flags(help)
 }
 
 /// Read only this option's help block; neither the version string nor a nearby
@@ -151,7 +186,7 @@ pub fn draft_tokens_ignored(help: &str) -> bool {
 
 // Skip option values even when a key or model alias looks like another switch.
 fn takes_value(arg: &str) -> bool {
-    arg.starts_with("--") && arg != "--enable-yarn"
+    arg.starts_with("--") && !matches!(arg, "--enable-yarn" | "--log-progress") && !arg.contains('=')
 }
 
 pub(crate) fn apply_launch_capabilities(
@@ -163,7 +198,8 @@ pub(crate) fn apply_launch_capabilities(
     let mut args = command.iter().skip(1);
     while let Some(arg) = args.next() {
         if arg.starts_with("--") {
-            if !caps.supported_flags.contains(arg) {
+            let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+            if !caps.supported_flags.iter().any(|supported| supported == flag) {
                 if arg == "--api-key" {
                     return Err(AppError::new("GUFO_PARAMETER_UNSUPPORTED",
                         "This Gufo build has no native --api-key. Clear the instance key to serve on loopback and configure client keys in the unified router.", false));
@@ -315,17 +351,30 @@ pub fn prepare(
             "Gufo reasoning budget must be an integer from -1 to 9007199254740991",
         ));
     }
-    if !matches!(g.model_family.as_str(), "qwen38_flash_next" | "qwen38_27b")
-        || !matches!(g.speculative.as_str(), "off" | "mtp" | "dflash2")
-        || (g.speculative == "mtp" && g.model_family != "qwen38_flash_next")
-        || (g.speculative == "dflash2" && g.model_family != "qwen38_27b")
+    if g.log_level.as_deref().is_some_and(|level| !matches!(level, "error" | "warn" | "info" | "debug"))
+        || (g.log_progress && matches!(g.log_level.as_deref(), Some("error" | "warn")))
+    {
+        return Err(invalid("Progress logging requires info or debug verbosity"));
+    }
+    let valid_mode = match g.model_family.as_str() {
+        "qwen38_flash_next" | "qwen4_35b_a3b" => matches!(g.speculative.as_str(), "off" | "mtp" | "dflash2"),
+        "qwen38_27b" | "inkling2" => matches!(g.speculative.as_str(), "off" | "dflash2"),
+        "deepseek41" => matches!(g.speculative.as_str(), "off" | "dspark"),
+        _ => false,
+    };
+    if !valid_mode
     {
         return Err(invalid(
             "Select a supported model family and matching speculative mode",
         ));
     }
     if !(1..=7).contains(&g.draft_tokens)
-        || g.sessions != 1
+        || !(1..=2).contains(&g.sessions)
+        || (g.sessions == 2 && !matches!(g.model_family.as_str(), "qwen38_flash_next" | "qwen4_35b_a3b"))
+        || g.max_pending_per_client.zip(g.max_pending).is_some_and(|(client, total)| client > total)
+        || g.stall_timeout_ms.is_some_and(|ms| ms != 0 && ms < 60000)
+        || (g.model_family != "deepseek41" && (g.stream_experts.is_some() || g.expert_cache_mib.is_some()))
+        || (g.stream_experts == Some(false) && g.expert_cache_mib.is_some())
         || !(60..=3600).contains(&g.startup_timeout_seconds)
         || !(1..=65536).contains(&g.cache_disk_gib)
         || !matches!(g.cache_ram_mode.as_str(), "auto" | "off" | "limit")
@@ -342,7 +391,6 @@ pub fn prepare(
     }
     if config.host != "127.0.0.1"
         || config.port == 0
-        || config.ctx_size == 0
         || config.ctx_size_auto
         || config.n_predict == 0
         || config.n_predict < -1
@@ -362,7 +410,7 @@ pub fn prepare(
         || config.seed < -1
     {
         return Err(invalid(
-            "Gufo requires loopback, an explicit positive context, and valid sampling limits",
+            "Gufo requires loopback,  valid sampling limits",
         ));
     }
     if config.alias.trim().is_empty() {
@@ -372,7 +420,8 @@ pub fn prepare(
     if !config.mmproj_path.is_empty() {
         check_gguf(&config.mmproj_path, "Projector", false)?;
     }
-    if g.speculative == "mtp" {
+    if g.speculative == "dspark" { check_gguf(&g.dspark_model, "DSpark draft", true)?; }
+    if g.speculative == "mtp" && (g.model_family != "qwen4_35b_a3b" || !g.mtp_model.is_empty()) {
         check_gguf(&g.mtp_model, "MTP sidecar", false)?;
     }
     if g.speculative == "dflash2" {
@@ -386,7 +435,7 @@ pub fn prepare(
         "--port".into(),
         config.port.to_string(),
         "--sessions".into(),
-        "1".into(),
+        g.sessions.to_string(),
     ];
     if !config.api_key.is_empty() {
         command.extend(["--api-key".into(), config.api_key.clone()]);
@@ -404,20 +453,44 @@ pub fn prepare(
         ("--think", g.think.clone()),
         (
             "--preserve-thinking",
-            if g.preserve_thinking { "on" } else { "off" }.into(),
+            if g.preserve_thinking_auto { "auto" } else if g.preserve_thinking { "on" } else { "off" }.into(),
         ),
-        ("--temperature", config.temp.to_string()),
-        ("--top-k", config.top_k.to_string()),
-        ("--top-p", config.top_p.to_string()),
-        ("--min-p", config.min_p.to_string()),
-        ("--seed", config.seed.to_string()),
-        ("--repeat-penalty", config.repeat_penalty.to_string()),
-        ("--repeat-last-n", config.repeat_last_n.to_string()),
-        ("--frequency-penalty", config.frequency_penalty.to_string()),
-        ("--presence-penalty", config.presence_penalty.to_string()),
-        ("--speculative", g.speculative.clone()),
+    ] { command.extend([flag.into(), value]); }
+    if !g.inherit_sampling {
+        for (flag, value) in [
+            ("--temperature", config.temp.to_string()),
+            ("--top-k", config.top_k.to_string()),
+            ("--top-p", config.top_p.to_string()),
+            ("--min-p", config.min_p.to_string()),
+            ("--seed", config.seed.to_string()),
+            ("--repeat-penalty", config.repeat_penalty.to_string()),
+            ("--repeat-last-n", config.repeat_last_n.to_string()),
+            ("--frequency-penalty", config.frequency_penalty.to_string()),
+            ("--presence-penalty", config.presence_penalty.to_string()),
+        ] {
+            command.extend([flag.into(), value]);
+        }
+    }
+    command.extend(["--speculative".into(), g.speculative.clone()]);
+    for (flag, value) in [
+        ("--max-connections", g.max_connections),
+        ("--max-request-bytes", g.max_request_bytes),
+        ("--max-output-bytes", g.max_output_bytes),
+        ("--max-buffered-output-bytes", g.max_buffered_output_bytes),
+        ("--max-buffered-output-total", g.max_buffered_output_total),
+        ("--min-keep", g.min_keep.map(u64::from)),
+        ("--max-pending", g.max_pending.map(u64::from)),
+        ("--max-pending-per-client", g.max_pending_per_client.map(u64::from)),
+        ("--request-timeout-ms", g.request_timeout_ms.map(u64::from)),
+        ("--stall-timeout-ms", g.stall_timeout_ms.map(u64::from)),
+        ("--cache-ram-reserve-bytes", g.cache_ram_reserve_mib.filter(|_| g.cache_ram_mode != "off").map(|x| u64::from(x) << 20)),
+        ("--cache-disk-staging-bytes", g.cache_disk_staging_mib.filter(|_| g.cache_disk).map(|x| u64::from(x) << 20)),
+        ("--expert-cache-bytes", g.expert_cache_mib.map(|x| u64::from(x) << 20)),
     ] {
-        command.extend([flag.into(), value]);
+        if let Some(value) = value {
+            if value > 9_007_199_254_740_991 { return Err(invalid(format!("{flag}: value exceeds the maximum safe integer"))); }
+            command.extend([flag.into(), value.to_string()]);
+        }
     }
     if g.think != "off" && g.reasoning_effort != "auto" {
         command.extend(["--reasoning-effort".into(), g.reasoning_effort.clone()]);
@@ -428,21 +501,21 @@ pub fn prepare(
     if !config.mmproj_path.is_empty() {
         command.extend(["--mmproj".into(), config.mmproj_path.clone()]);
     }
-    if g.speculative == "mtp" {
-        command.extend([
-            "--mtp-model".into(),
-            g.mtp_model.clone(),
-            "--draft-tokens".into(),
-            g.draft_tokens.to_string(),
-        ]);
+    if let Some(level) = &g.log_level { command.extend(["--log-level".into(), level.clone()]); }
+    if g.log_progress { command.push("--log-progress".into()); }
+    if g.trace_requests {
+        let trace = instance_directory(&config.id).join("requests.jsonl");
+        command.extend(["--trace".into(), trace.to_string_lossy().into_owned()]);
     }
-    if g.speculative == "dflash2" {
-        command.extend([
-            "--dflash-model".into(),
-            g.dflash_model.clone(),
-            "--draft-tokens".into(),
-            g.draft_tokens.to_string(),
-        ]);
+    if let Some(stream) = g.stream_experts { command.push(format!("--stream-experts={stream}")); }
+    match g.speculative.as_str() {
+        "mtp" if !g.mtp_model.is_empty() => command.extend(["--mtp-model".into(), g.mtp_model.clone()]),
+        "dflash2" => command.extend(["--dflash-model".into(), g.dflash_model.clone()]),
+        "dspark" => command.extend(["--dspark-model".into(), g.dspark_model.clone()]),
+        _ => {}
+    }
+    if g.speculative != "off" {
+        command.extend(["--draft-tokens".into(), g.draft_tokens.to_string()]);
     }
     let ram = match g.cache_ram_mode.as_str() {
         "off" => "off".into(),
@@ -461,7 +534,7 @@ pub fn prepare(
             (u64::from(g.cache_disk_gib) << 30).to_string(),
         ]);
     }
-    config.parallel = 1;
+    config.parallel = g.sessions as i32;
     Ok((config, command))
 }
 
@@ -784,6 +857,28 @@ mod tests {
             .unwrap()
             .1
             .contains(&"--mtp-model".into()));
+        let mut qwen4 = config.clone();
+        qwen4.gufo.model_family = "qwen4_35b_a3b".into();
+        qwen4.gufo.sessions = 2;
+        qwen4.gufo.mtp_model.clear();
+        qwen4.gufo.inherit_sampling = true;
+        qwen4.gufo.max_connections = Some(12);
+        qwen4.gufo.log_progress = true;
+        qwen4.gufo.cache_ram_reserve_mib = Some(8192);
+        qwen4.ctx_size = 0;
+        let (normalized, args) = prepare(qwen4, "gufo.exe").unwrap();
+        assert_eq!(normalized.parallel, 2);
+        assert!(args.windows(2).any(|p| p == ["--max-connections", "12"]));
+        assert!(args.iter().any(|arg| arg == "--log-progress"));
+        assert!(args.windows(2).any(|p| p == ["--sessions", "2"]));
+        assert!(args.windows(2).any(|p| p == ["--context", "0"]));
+        assert!(args.windows(2).any(|p| p == ["--cache-ram-reserve-bytes", "8589934592"]));
+        assert!(!args.iter().any(|s| s == "--mtp-model" || s == "--temperature"));
+
+        let mut flash = config.clone();
+        flash.gufo.speculative = "dflash2".into();
+        flash.gufo.dflash_model = model.to_string_lossy().into_owned();
+        assert!(prepare(flash, "gufo.exe").unwrap().1.contains(&"--dflash-model".into()));
         config.gufo.model_family = "qwen38_27b".into();
         assert!(
             prepare(config.clone(), "gufo.exe").is_err(),

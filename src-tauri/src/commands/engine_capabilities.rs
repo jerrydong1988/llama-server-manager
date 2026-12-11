@@ -15,8 +15,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PROBE_STREAM_BYTES: usize = 512 * 1024;
 const MIN_CONFIDENT_FLAG_COUNT: usize = 10;
 // Revision 3 also records the per-option KV type enums from --help.
-const REPORTED_DEFAULTS_VERSION: u8 = 3;
-const GUFO_HELP_VERSION: u8 = 4; // Includes declarations from both serve and serve llm.
+pub(crate) const REPORTED_DEFAULTS_VERSION: u8 = 4;
+const GUFO_HELP_VERSION: u8 = 5; // Includes declarations from both serve and serve llm.
 const CONTEXT_CHECKPOINT_HELP_MARKER: &str = "path to save slot kv cache and context checkpoints";
 #[cfg(test)]
 #[path = "engine_capabilities_b12469_tests.rs"]
@@ -504,52 +504,24 @@ fn run_bounded_args(executable: &str, arguments: &[&str]) -> CommandOutput {
     }
 }
 
-fn is_flag_body(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '-'
+/// Only declaration rows advertise options. Both help formats indent descriptions further.
+fn declared_flags(line: &str) -> Vec<String> {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 8 { return Vec::new(); }
+    let mut flags = Vec::new();
+    for word in trimmed.split_whitespace() {
+        let name = word.trim_end_matches(',').split(['[', '=']).next().unwrap_or("");
+        let body = name.strip_prefix("--").or_else(|| name.strip_prefix('-')).unwrap_or("");
+        if !body.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) { break; }
+        flags.push(name.to_owned());
+        if !word.ends_with(',') { break; }
+    }
+    flags
 }
 
 pub(crate) fn extract_supported_flags(output: &str) -> Vec<String> {
-    let characters = output.char_indices().collect::<Vec<_>>();
-    let mut flags = BTreeSet::new();
-    let mut index = 0;
-    while index < characters.len() {
-        let (byte_index, character) = characters[index];
-        if character != '-' {
-            index += 1;
-            continue;
-        }
-        if index > 0 {
-            let previous = characters[index - 1].1;
-            if previous.is_ascii_alphanumeric() || previous == '_' {
-                index += 1;
-                continue;
-            }
-        }
-
-        let mut end = byte_index + character.len_utf8();
-        let mut cursor = index + 1;
-        while cursor < characters.len() {
-            let (candidate_index, candidate) = characters[cursor];
-            if candidate == '-' || is_flag_body(candidate) {
-                end = candidate_index + candidate.len_utf8();
-                cursor += 1;
-            } else {
-                break;
-            }
-        }
-        let token = &output[byte_index..end];
-        let body = token.trim_start_matches('-');
-        if !body.is_empty()
-            && body
-                .chars()
-                .any(|candidate| candidate.is_ascii_alphabetic())
-            && token.len() <= 96
-        {
-            flags.insert(token.to_string());
-        }
-        index = cursor.max(index + 1);
-    }
-    flags.into_iter().collect()
+    output.lines().flat_map(declared_flags).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 fn is_speculative_type_name(value: &str) -> bool {
@@ -659,12 +631,7 @@ pub(crate) fn extract_reported_defaults(output: &str) -> HashMap<String, String>
 
     for line in output.lines() {
         let trimmed = line.trim_start();
-        let indentation = line.len().saturating_sub(trimmed.len());
-        let candidates = if indentation <= 4 && trimmed.starts_with('-') {
-            extract_supported_flags(trimmed)
-        } else {
-            Vec::new()
-        };
+        let candidates = declared_flags(line);
         if !candidates.is_empty() {
             defaults_from_help_block(&current_flags, &block, &mut defaults);
             current_flags = candidates;
@@ -864,6 +831,7 @@ pub(crate) fn capabilities_match_executable(
     capabilities: &EngineCapabilities,
 ) -> bool {
     capabilities.persistence_revision == PERSISTENCE_REVISION
+        && capabilities.reported_defaults_version >= REPORTED_DEFAULTS_VERSION
         && (crate::gufo::EngineKind::for_executable(executable) != crate::gufo::EngineKind::Gufo
             || (capabilities.gufo_draft_tokens_ignored.is_some()
                 && capabilities.reported_defaults_version >= GUFO_HELP_VERSION))
@@ -875,6 +843,18 @@ pub(crate) fn capabilities_match_executable(
                 .and_then(|hash| profile_for_artifacts(Some(&hash)))
                 .is_some_and(|profile| capabilities.persistence_profile.as_deref() == Some(profile.id.as_str())
                     && capabilities.checkpoint_draft_types == profile.draft_types))
+}
+
+fn gufo_deployment_commit(exe: &std::path::Path) -> Option<String> {
+    let path = exe.parent()?.join("deployment.json");
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 128 * 1024 { return None; }
+    let file = File::open(path).ok()?;
+    let receipt: serde_json::Value = serde_json::from_reader(file.take(128 * 1024)).ok()?;
+    let sha = receipt.get("source_commit")?.as_str()?;
+    if sha.len() != 40 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
+    let expected = receipt.get("sha256")?.as_str()?;
+    expected.eq_ignore_ascii_case(&crate::security::executable_sha256(exe).ok()?).then(|| sha.to_owned())
 }
 
 fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
@@ -915,7 +895,14 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         return engine;
     }
     let detected_version = if engine.kind == crate::gufo::EngineKind::Gufo {
-        version_output.text.lines().find(|line| line.starts_with("gufo version ")).map(|line| line.chars().take(160).collect())
+        version_output.text.lines().find(|line| line.starts_with("gufo version ")).map(|line| {
+            if line.contains("(unknown)") {
+                if let Some(commit) = gufo_deployment_commit(std::path::Path::new(&engine.exe)) {
+                    return format!("{line} [{}]", &commit[..12]);
+                }
+            }
+            line.chars().take(160).collect()
+        })
     } else { extract_engine_version(&version_output.text) };
     let preserve_existing_version = engine.capabilities.version_status == "detected"
         && engine.capabilities.executable_fingerprint == fingerprint
@@ -955,6 +942,12 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         },
         version_probe_detail: first_nonempty_line(&version_output.text),
         supported_flags,
+        ui_agent_ignored: !is_gufo && help_output.text.lines().any(|line|
+            declared_flags(line).iter().any(|flag| flag == "--ui-agent")
+                && line.to_ascii_lowercase().contains("deprecated and ignored")),
+        gufo_providers: if is_gufo { version_output.text.lines().filter_map(|line|
+            line.trim().strip_prefix("provider ")?.strip_suffix(": available").map(str::to_owned)
+        ).collect() } else { Vec::new() },
         gufo_draft_tokens_ignored: (engine.kind == crate::gufo::EngineKind::Gufo)
             .then(|| crate::gufo::draft_tokens_ignored(&help_output.text)),
         reported_defaults,
@@ -1217,6 +1210,7 @@ fn known_flag_value_count(flag: &str) -> Option<usize> {
 
 #[derive(Debug)]
 struct CommandArgumentGroup<'a> {
+    start: usize,
     flag: &'a str,
     tokens: &'a [String],
 }
@@ -1242,11 +1236,19 @@ fn command_argument_groups(command: &[String]) -> Vec<CommandArgumentGroup<'_>> 
         };
         index = (index + value_count).min(command.len());
         groups.push(CommandArgumentGroup {
+            start,
             flag,
             tokens: &command[start..index],
         });
     }
     groups
+}
+
+pub(super) fn omit_ui_agent(command: &mut Vec<String>) {
+    let positions: Vec<_> = command_argument_groups(command).into_iter()
+        .filter(|g| g.flag == "--ui-agent")
+        .map(|g| g.start).collect();
+    for i in positions.into_iter().rev() { command.remove(i); }
 }
 
 pub(crate) fn unsupported_command_flags(
@@ -1761,6 +1763,26 @@ mod tests {
     }
 
     #[test]
+    fn deployed_help_declarations_and_defaults() {
+        for help in [
+            include_str!("../../../scripts/fixtures/engine-help/llama-b13002.txt"),
+            include_str!("../../../scripts/fixtures/engine-help/llama-b13145.txt"),
+        ] {
+            let flags = extract_supported_flags(help);
+            assert_eq!(flags.len(), 425);
+            assert!(flags.iter().any(|f| f == "--fim-qwen-1.5b-default"));
+            assert!(!flags.iter().any(|f| f == "--n-ubatch"));
+        }
+        let gufo = include_str!("../../../scripts/fixtures/engine-help/gufo-87b8240d.txt");
+        let flags = extract_supported_flags(gufo);
+        assert_eq!(flags.len(), 63);
+        assert!(flags.iter().any(|f| f == "--stream-experts"));
+        let defaults = extract_reported_defaults(gufo);
+        assert_eq!(defaults.get("--max-pending").map(String::as_str), Some("16"));
+        assert!(!defaults.contains_key("--draft-tokens") && !defaults.contains_key("--sessions"));
+    }
+
+    #[test]
     fn extracts_short_long_and_negative_flags_without_numeric_values() {
         let flags = extract_supported_flags(
             "  -m, --model FNAME\n  --port PORT\n  --no-warmup\n range -1 and value=-0.5",
@@ -1879,6 +1901,7 @@ mod tests {
         let executable = executable.to_str().unwrap();
         let mut caps = EngineCapabilities {
             persistence_revision: PERSISTENCE_REVISION,
+            reported_defaults_version: REPORTED_DEFAULTS_VERSION,
             executable_fingerprint: executable_fingerprint(executable),
             ..Default::default()
         };

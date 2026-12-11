@@ -76,6 +76,9 @@ export function getSpeculativeDecodingLabels(lang: string) {
     observed: zh ? '已采集' : 'Observed',
     waiting: zh ? '等待请求完成后生成推测解码统计' : 'Waiting for a completed request with speculative statistics',
     acceptanceRate: zh ? '加权接受率' : 'Weighted Acceptance',
+    sampleDrafts: zh ? '最近采样 · 接受 / 提议 / 轮数' : 'Last sample · accepted / proposed / rounds',
+    engineQueue: zh ? '引擎平均排队' : 'Mean engine queue time',
+    deviceLosses: zh ? '设备丢失（采样区间）' : 'Device losses in sample',
     latestAcceptance: zh ? '最近接受率' : 'Latest Acceptance',
     acceptedTokens: zh ? '接受草稿令牌' : 'Accepted Draft Tokens',
     generatedTokens: zh ? '生成草稿令牌' : 'Generated Draft Tokens',
@@ -321,6 +324,7 @@ export function getGuideLabels(lang: string) {
 export function getEngineLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
+    missingDefault: zh ? '默认引擎路径已失效，请选择引擎并设为默认。' : 'The default engine is missing. Select an engine and set it as default.',
     engineCount: zh ? '{count} 个引擎' : '{count} engine(s)',
     subtitle: zh ? '整理运行时二进制，设置稳定的默认引擎，并在启动实例前确认后端覆盖情况。' : 'Keep runtime binaries organized, mark a stable default, and verify backend coverage before starting instances.',
     registered: zh ? '已登记' : 'Registered', default: zh ? '默认' : 'Default', backends: zh ? '后端数' : 'Backends',

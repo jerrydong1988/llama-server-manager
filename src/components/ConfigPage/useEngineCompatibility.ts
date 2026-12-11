@@ -35,7 +35,7 @@ export function useEngineCompatibility({ local, currentEngine, trustedEngineId }
   const versionStatus = normalizeEngineVersionStatus(currentEngine?.capabilities)
   const managedMode = local?.launch_mode !== 'manual'
   const isTrustedSelection = Boolean(currentEngine && currentEngine.id === trustedEngineId)
-  const defaultsProbeRequired = (currentEngine?.capabilities?.reportedDefaultsVersion ?? 0) < 3
+  const defaultsProbeRequired = (currentEngine?.capabilities?.reportedDefaultsVersion ?? 0) < 4
   const capabilityProbeRequired = managedMode && isTrustedSelection
     && (status === 'unprobed' || versionStatus === 'unprobed' || defaultsProbeRequired)
     && autoProbeFailedFor !== currentEngine?.id
@@ -44,7 +44,7 @@ export function useEngineCompatibility({ local, currentEngine, trustedEngineId }
     if (!currentEngine || !capabilityProbeRequired) {
       probeTargetRef.current = null
       setProbingEngineCompatibility(false)
-      if (status !== 'unprobed' && versionStatus !== 'unprobed') setAutoProbeFailedFor(null)
+      if (!defaultsProbeRequired && status !== 'unprobed' && versionStatus !== 'unprobed') setAutoProbeFailedFor(null)
       return
     }
     if (probeInFlightRef.current.has(currentEngine.id)) {
@@ -58,6 +58,10 @@ export function useEngineCompatibility({ local, currentEngine, trustedEngineId }
     probeTargetRef.current = engineId
     setProbingEngineCompatibility(true)
     void probeEngineCapabilities(engineId)
+      .then(result => {
+        if (mountedRef.current && (result.capabilities?.reportedDefaultsVersion ?? 0) < 4)
+          setAutoProbeFailedFor(engineId)
+      })
       .catch(() => {
         if (mountedRef.current && probeTargetRef.current === engineId) {
           setAutoProbeFailedFor(engineId)
@@ -69,7 +73,7 @@ export function useEngineCompatibility({ local, currentEngine, trustedEngineId }
           setProbingEngineCompatibility(false)
         }
       })
-  }, [capabilityProbeRequired, currentEngine, probeEngineCapabilities, status, versionStatus])
+  }, [capabilityProbeRequired, currentEngine, defaultsProbeRequired, probeEngineCapabilities, status, versionStatus])
 
   useEffect(() => {
     if (!local || local.launch_mode === 'manual' || !currentEngine || status !== 'detected') {

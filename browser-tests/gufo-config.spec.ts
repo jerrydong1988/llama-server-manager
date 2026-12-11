@@ -59,6 +59,66 @@ test('Flash-Next YaRN presets save the total context and leave the output budget
   await expect(page.getByRole('button', { name: '512K', exact: true })).toBeDisabled()
 })
 
+test('Qwen4 native 1M can be selected at creation and restored from the Gufo settings page', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zh-CN')
+    localStorage.setItem('lastTab', 'instances')
+  })
+  await page.goto('/?scenario=gufo')
+  await page.locator('[data-guide="instance-create"]').waitFor()
+  await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    const { models } = useAppStore.getState()
+    const file = 'Qwen4-35B-A3B-Q4.gguf'
+    const model = models[0]
+    useAppStore.setState({ models: [...models, { ...model, id: 'native-qwen4', name: file,
+      path: model.path.replace(/[^\\\\/]+$/, file), context_length: 1_048_576 }] })
+  })
+  await page.locator('[data-guide="instance-create"]').click()
+  const modal = page.getByRole('dialog', { name: '创建新实例' })
+  await modal.getByRole('textbox').first().fill('Qwen4 native test')
+  await modal.getByRole('combobox').selectOption({ label: 'Gufo' })
+  const quick = modal.getByRole('button', { name: '原生 1M', exact: true })
+  await expect(quick).toHaveCount(0)
+  await modal.getByRole('button', { name: '从模型仓库选择' }).click()
+  await page.getByRole('button', { name: /Qwen4-35B-A3B-Q4.gguf/ }).click()
+  await expect(quick).toHaveAttribute('aria-pressed', 'false')
+  await quick.click()
+  await expect(quick).toHaveAttribute('aria-pressed', 'true')
+  await modal.getByRole('button', { name: '创建实例', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  const configure = page.getByRole('button', { name: '配置参数', exact: true }).last()
+  await configure.click()
+  const context = page.getByRole('spinbutton', { name: '上下文 Token 数', exact: true })
+  const preset = page.getByRole('button', { name: '原生 1M', exact: true })
+  await expect(context).toHaveValue('1048576')
+  await expect(page.getByRole('checkbox', { name: '启用 YaRN' })).toHaveCount(0)
+  const output = page.getByLabel('最大输出 Token 数', { exact: false })
+  await output.fill('2048')
+  await page.getByLabel('并发会话数').selectOption('2')
+  await context.fill('65536')
+  await expect(preset).toHaveAttribute('aria-pressed', 'false')
+  await preset.click()
+  await expect(preset).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '预览命令', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
+    .filter(call => call.command === 'generate_server_command').pop()?.payload)).toMatchObject({
+      config: { ctx_size: 1048576, ctx_size_auto: false, n_predict: 2048,
+        gufo: { model_family: 'qwen4_35b_a3b', sessions: 2, enable_yarn: false } },
+    })
+  await page.getByRole('button', { name: '校验并保存', exact: true }).click()
+  await expect(page.getByText('配置已保存', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '返回实例列表', exact: true }).click()
+  await configure.click()
+  await expect(context).toHaveValue('1048576')
+  await expect(output).toHaveValue('2048')
+  await expect(page.getByLabel('并发会话数')).toHaveValue('2')
+  await page.locator('select[id$="-model_family"]').selectOption('qwen38_flash_next')
+  await expect(preset).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '384K', exact: true })).toBeVisible()
+})
+
 test('an inherited Gufo engine key can be cleared before saving an official build', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('lang', 'en-US')
@@ -284,7 +344,7 @@ for (const language of ['zh-CN', 'en-US']) {
     await form.locator('input[id$="-mtp_model"]').fill(longPath)
     await form.locator('select[id$="-cache_ram_mode"]').selectOption('limit')
     await form.getByRole('checkbox', { name: language === 'zh-CN' ? '启用磁盘缓存' : 'Enable disk cache' }).check()
-    await form.locator('summary').click()
+    await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
     for (const width of [560, 1024, 1920]) {
       await page.setViewportSize({ width, height: width === 1920 ? 1800 : 1000 })
       for (const dark of [true, false]) {
@@ -303,9 +363,9 @@ for (const language of ['zh-CN', 'en-US']) {
         }))
         expect(issues).toEqual([])
         if (width === 1920) {
-          await form.locator('summary').click()
+          await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
           await form.screenshot({ path: testInfo.outputPath(`gufo-layout-${dark ? 'dark' : 'light'}.png`), animations: 'disabled' })
-          await form.locator('summary').click()
+          await form.locator('summary').filter({ hasText: language === 'zh-CN' ? '采样设置' : 'Sampling' }).click()
         }
       }
     }

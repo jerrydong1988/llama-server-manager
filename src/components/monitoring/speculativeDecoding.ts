@@ -30,8 +30,9 @@ export type SpeculativeDecodingSummary = Aggregate & {
 }
 
 export function isSpeculativeDecodingConfigured(
-  config: Pick<InstanceConfig, 'spec_type'> | null | undefined,
+  config: Pick<InstanceConfig, 'spec_type'> & Partial<Pick<InstanceConfig, 'engine_kind' | 'gufo'>> | null | undefined,
 ): boolean {
+  if (config?.engine_kind === 'gufo') return !!config.gufo && config.gufo.speculative !== 'off'
   return parseSpeculativeTypes(config?.spec_type).length > 0
 }
 

@@ -1,20 +1,20 @@
 {
   "schemaVersion": 2,
-  "verifiedAt": "2026-12-02",
+  "verifiedAt": "2026-12-10",
   "source": "https://github.com/ggml-org/llama.cpp",
   "supportPolicy": {
     "authoritative": "latest-stable-release",
     "compatibilityWindow": "latest stable plus two previous stable releases through runtime capability negotiation",
     "master": "canary-only"
   },
-  "upstreamRelease": "v1.1.0",
-  "upstreamCommit": "171527522610996f5f0acf12334e185156ca8f44",
-  "upstreamMasterChecked": "18264f8ee545896fbca793f5ddeb48b4e53d5d4b",
+  "upstreamRelease": "v1.1.1",
+  "upstreamCommit": "1579b02545274244eb159d204218d8dfab37baf0",
+  "upstreamMasterChecked": "9aeaa889c6f6b1bb8073a4788c76b139de9229eb",
   "releaseSnapshot": {
-    "ref": "v1.1.0",
-    "commit": "171527522610996f5f0acf12334e185156ca8f44",
+    "ref": "v1.1.1",
+    "commit": "1579b02545274244eb159d204218d8dfab37baf0",
     "parameterCount": 268,
-    "snapshotHash": "68923088d5cbefa07f5e911b872eb96845e87475083cf77a671e66a508845bb7",
+    "snapshotHash": "e5444f2ae5850372d446a05504278aac9e69530949ea29ecf05f1e68338a339a",
     "parameters": [
       {
         "canonical": "--adaptive-decay",
@@ -515,9 +515,9 @@
         "descriptionHash": "b5e4ac91ce532f4cf42888547f922fcbc02daef2ae47975dfa4d79bc516a5e79"
       },
       {
-        "canonical": "--fim-qwen-1",
+        "canonical": "--fim-qwen-1.5b-default",
         "aliases": [
-          "--fim-qwen-1"
+          "--fim-qwen-1.5b-default"
         ],
         "synopsisHash": "53b39f07058f5aeb6edc149f8c6f67e0a3d7a5dd6406f9cc1966df6aa1273dc8",
         "descriptionHash": "ab6db653a34b3df308ea64abcfdbafd5fd010a3acb85ee6cef4456b8cdd88d44"
@@ -2361,9 +2361,9 @@
   },
   "masterSnapshot": {
     "ref": "master",
-    "commit": "18264f8ee545896fbca793f5ddeb48b4e53d5d4b",
+    "commit": "9aeaa889c6f6b1bb8073a4788c76b139de9229eb",
     "parameterCount": 268,
-    "snapshotHash": "68923088d5cbefa07f5e911b872eb96845e87475083cf77a671e66a508845bb7",
+    "snapshotHash": "e706f40a02834aed6eb139aa5bbd48abf186cc757162b97294c7e485da457b54",
     "parameters": [
       {
         "canonical": "--adaptive-decay",
@@ -2864,9 +2864,9 @@
         "descriptionHash": "b5e4ac91ce532f4cf42888547f922fcbc02daef2ae47975dfa4d79bc516a5e79"
       },
       {
-        "canonical": "--fim-qwen-1",
+        "canonical": "--fim-qwen-1.5b-default",
         "aliases": [
-          "--fim-qwen-1"
+          "--fim-qwen-1.5b-default"
         ],
         "synopsisHash": "53b39f07058f5aeb6edc149f8c6f67e0a3d7a5dd6406f9cc1966df6aa1273dc8",
         "descriptionHash": "ab6db653a34b3df308ea64abcfdbafd5fd010a3acb85ee6cef4456b8cdd88d44"
@@ -4494,7 +4494,7 @@
           "--ui-agent"
         ],
         "synopsisHash": "7778e56db8393d457a531375779349c9301100cf4dd49fc9772bd2bfb07bfe81",
-        "descriptionHash": "f00e1dbf96f658074380589ca80b647eaa7fad15657d3b45fde371aaa7c817ee"
+        "descriptionHash": "6efb4f422d471c34d27d6a780850f197170148b36f601367945ccf9817152c0e"
       },
       {
         "canonical": "--ui-config",
