@@ -22,7 +22,7 @@ import { useAppStore } from './store'
 import type { WorkerInfo } from './store'
 import { I18nProvider, nextLanguage, useI18n } from './i18n'
 import { Button } from './components/ui'
-import { AppShell, type ShellStatusChip } from './components/shell/AppShell'
+import { AppShell, type ShellNavigationItem, type ShellStatusChip } from './components/shell/AppShell'
 import { CommandCenter } from './components/shell/CommandCenter'
 import { RuntimeExitDialogs } from './components/shell/RuntimeExitDialogs'
 import { useCommandCenterModel } from './components/shell/useCommandCenterModel'
@@ -153,18 +153,18 @@ function AppInner() {
     return [transferring, transferring + paused] as const
   }))
 
-  const navigation = useMemo(() => [
+  const navigation = useMemo<ShellNavigationItem[]>(() => [
     { id: 'dashboard', name: t.nav.dashboard, icon: BarChart3 },
-    { id: 'model-repo', name: t.nav.modelRepo, icon: Database },
-    { id: 'downloads', name: t.nav.downloads, icon: Download, badge: { value: transferringCount, label: t.downloadPage.active } },
-    { id: 'engine', name: t.nav.engine, icon: Cpu },
-    { id: 'instances', name: t.nav.instances, icon: Server, badge: { value: upCount, label: t.instance.running } },
-    { id: 'config', name: t.nav.config, icon: Settings, separator: true },
-    { id: 'cluster', name: t.nav.cluster, icon: Network },
+    { id: 'instances', name: t.nav.instances, icon: Server, badge: { value: upCount, label: t.instance.running }, group: 'services' },
+    { id: 'config', name: t.nav.config, icon: Settings },
     { id: 'proxy', name: t.nav.proxy, icon: Route },
-    { id: 'perf', name: t.nav.perf, icon: Activity },
+    { id: 'cluster', name: t.nav.cluster, icon: Network },
+    { id: 'perf', name: t.nav.perf, icon: Activity, group: 'monitoring' },
     { id: 'bigscreen', name: t.nav.bigScreen, icon: Monitor },
     { id: 'logs', name: t.nav.logs, icon: Terminal },
+    { id: 'model-repo', name: t.nav.modelRepo, icon: Database, group: 'assets' },
+    { id: 'downloads', name: t.nav.downloads, icon: Download, badge: { value: transferringCount, label: t.downloadPage.active } },
+    { id: 'engine', name: t.nav.engine, icon: Cpu },
     { id: 'storage', name: t.nav.storage, icon: HardDrive },
     { id: 'guide', name: t.nav.guide, icon: BookOpen, separator: true },
   ], [t, transferringCount, upCount])

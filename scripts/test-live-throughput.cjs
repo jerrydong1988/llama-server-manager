@@ -26,6 +26,24 @@ const entry = `
     mergeMonitoringFrames,
   } from './src/store/monitoringSlice'
 
+  import { observedStats, trendSegments, measuredFrame, currentHost } from './src/components/monitoring/readingModel'
+  const points = [
+    { ts: 1000, value: 200, state: 'live' }, { ts: 2000, value: 0, state: 'idle' },
+    { ts: 3000, value: 40, state: 'live' }, { ts: 4000, value: 500, state: 'partial' },
+    { ts: 5000, value: 20, state: 'live' }, { ts: 6000, value: null, state: 'unavailable' },
+    { ts: 17000, value: 30, state: 'live' }, { ts: 28000, value: 800, state: 'live' },
+  ]
+  assert.deepEqual(observedStats(points, 2000, 17000), { samples: 3, mean: 30, peak: 40 })
+  assert.deepEqual(observedStats(points, 6000, 16000), { samples: 0, mean: null, peak: null })
+  const segmented = trendSegments(points, 8000, true)
+  assert.deepEqual(segmented.groups.map(group => group.map(p => p.value)), [[200, 0, 40], [20], [30], [800]])
+  assert.deepEqual(segmented.partial.map(p => p.value), [500])
+  assert.equal(measuredFrame({ts: 0, state:'active'}, 8001), null)
+  assert.equal(measuredFrame({ts: 12000, state:'active'}, 10000), null)
+  assert.equal(measuredFrame({ts: 10000, state:'warming'}, 10000), null)
+  assert.equal(currentHost({gpu_name: 'A'}, [{ts: 0, gpu_name: 'A'}], 15001), null)
+  assert.equal(currentHost({gpu_name: 'B'}, [{ts: 0, gpu_name: 'A'}], 100), null)
+
   const task = (overrides = {}) => ({
     slot_id: 0,
     task_id: 1,
@@ -450,17 +468,19 @@ for (const source of [performanceSource, bigScreenSource]) {
 }
 assert.match(performanceSource, /inferenceTrend/, 'performance view must project phase-specific rates from selected-instance frames')
 assert.match(performanceSource, /DualThroughputTrends/, 'performance view must render separate Prefill and Decode axes')
-assert.match(performanceSource, /system: sysMetrics,[\s\S]*history: systemMetricsHistory/, 'performance resources must use the global realtime sampler')
+assert.match(performanceSource, /sysSnapshot = currentHost\(sysMetrics, systemMetricsHistory, [^)]+\)[\s\S]*system: sysSnapshot,[\s\S]*history: systemMetricsHistory/, 'performance resources must use the global realtime sampler')
 assert.doesNotMatch(performanceSource, /system: currentFrame\?\.system/, 'performance resource cards must not follow the selected session')
 assert.match(performanceSource, /const detailReady = Boolean\(selectedSessionId\) && detailSessionId === selectedSessionId/, 'telemetry detail state must be bound to the selected session before rendering')
 assert.match(performanceSource, /sample\.session_id === selectedSession\.id/, 'historical fallback samples must belong to the selected session')
 assert.match(bigScreenSource, /buildFleetThroughputSeries/, 'wallboard must use workload-aware fleet aggregation')
 assert.match(bigScreenSource, /fleetInferenceTrend/, 'wallboard must aggregate phase-specific rates with fleet coverage')
-assert.match(bigScreenSource, /system: sysMetrics,[\s\S]*history: systemMetricsHistory/, 'wallboard resources must use the same global realtime sampler')
+assert.match(bigScreenSource, /sysSnapshot = currentHost\(sysMetrics, systemMetricsHistory, [^)]+\)[\s\S]*system: sysSnapshot,[\s\S]*history: systemMetricsHistory/, 'wallboard resources must use the same global realtime sampler')
 assert.doesNotMatch(bigScreenSource, /latest: latestSample/, 'wallboard resource trends must not mix unrelated session samples')
 assert.match(bigScreenSource, /const pressureFrames = inferenceFrames\.length > 0 \? inferenceFrames : currentFrames/, 'mixed workload pressure must use one consistent numerator and capacity population')
 assert.match(dashboardSource, /label: labels\.vram/, 'dashboard must expose VRAM as its own global resource')
-assert.match(dashboardSource, /xl:grid-cols-4/, 'dashboard must give CPU, GPU, memory, and VRAM equal resource cards')
+assert.match(dashboardSource, /className="dashboard-meters".*resourceMeters\.map/, 'dashboard resource meters must share the resource grid')
+const dashboardStyles = fs.readFileSync(path.join(root, 'src', 'components', 'Dashboard', 'dashboard.css'), 'utf8')
+assert.match(dashboardStyles, /\.dashboard-meters\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'CPU, GPU, memory, and VRAM need equal columns')
 assert.match(runtimeEventsSource, /registerListener<MonitoringFrame>\(store, 'monitoring-frame'/, 'monitoring frames must be registered once at application scope')
 assert.match(runtimeEventsSource, /get_monitoring_series/, 'the global store must hydrate the backend timeline')
 assert.match(runtimeEventsSource, /hidden' \? 10_000 : 2_000/, 'visible global resource polling must stay realtime')

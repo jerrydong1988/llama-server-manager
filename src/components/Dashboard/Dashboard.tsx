@@ -19,8 +19,10 @@ import {
   Settings2,
   Square,
   Wrench,
-  Zap,
+  Plus,
 } from 'lucide-react'
+import './dashboard.css'
+import { updateInstanceListView } from '../InstanceManager/useInstanceSelection'
 import RouterOverview from '../routerUsage/RouterOverview'
 import { useAppStore } from '../../store'
 import { formatHostPort } from '../../utils/network'
@@ -36,10 +38,6 @@ type MeterTone = 'cpu' | 'gpu' | 'memory' | 'vram'
 
 function clampPercent(value?: number | null) {
   return Math.max(0, Math.min(100, Math.round(value ?? 0)))
-}
-
-function percentText(value?: number | null) {
-  return `${clampPercent(value)}%`
 }
 
 function formatUptime(startTime?: number) {
@@ -74,13 +72,6 @@ function formatRate(value?: number | null) {
   const bytes = value ?? 0
   if (bytes <= 0) return '--'
   return `${formatBytes(bytes)}/s`
-}
-
-function meterColor(tone: MeterTone) {
-  if (tone === 'gpu') return 'bg-emerald-500'
-  if (tone === 'vram') return 'bg-amber-500'
-  if (tone === 'memory') return 'bg-violet-500'
-  return 'bg-blue-500'
 }
 
 function statusTone(instance: Instance): 'slate' | 'emerald' | 'red' {
@@ -141,23 +132,10 @@ function ResourceMeter({
   const safePercent = clampPercent(available ? percent : 0)
 
   return (
-    <div className="min-w-0 border-b border-ui-line px-4 py-3 last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-ui-line bg-ui-inset text-ui-muted">
-            {icon}
-          </span>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-ui-body" title={label}>{label}</div>
-            <div className="truncate text-xs text-ui-muted" title={secondary}>{secondary}</div>
-          </div>
-        </div>
-        <div className="shrink-0 text-xl font-semibold text-ui-ink">{available ? `${safePercent}%` : '--'}</div>
-      </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-ui-line">
-        <div className={`h-full rounded-full ${meterColor(tone)}`} style={{ width: `${safePercent}%` }} />
-      </div>
-      <div className="mt-2 truncate text-xs text-ui-muted" title={primary}>{primary}</div>
+    <div className="dashboard-meter" data-resource={tone}>
+      <div><span>{icon}{label}</span><strong>{available ? safePercent + '%' : '—'}</strong></div>
+      {available ? <progress value={safePercent} max={100} aria-label={label} /> : <div className="dashboard-no-meter" />}
+      <p title={secondary}>{primary}</p>
     </div>
   )
 }
@@ -196,6 +174,7 @@ export default function Dashboard() {
   const defaultEngineId = useAppStore(state => state.defaultEngineId)
   const loadInitialData = useAppStore(state => state.loadInitialData)
   const setActiveTab = useAppStore(state => state.setActiveTab)
+  const monitor = useAppStore(state => state.setMonitoringInstanceId)
   const startInstance = useAppStore(state => state.startInstance)
   const stopInstance = useAppStore(state => state.stopInstance)
   const instanceLifecycle = useAppStore(state => state.instanceLifecycle)
@@ -283,8 +262,8 @@ export default function Dashboard() {
       .slice(0, 4)
   }, [downloadItems])
 
-  const memoryPercent = sysMetrics?.system_memory_total_mb
-    ? ((sysMetrics.system_memory_used_mb ?? sysMetrics.memory_mb ?? 0) / sysMetrics.system_memory_total_mb) * 100
+  const memoryPercent = sysMetrics?.system_memory_total_mb && sysMetrics.system_memory_used_mb != null
+    ? ((sysMetrics.system_memory_used_mb) / sysMetrics.system_memory_total_mb) * 100
     : null
   const vramPercent = sysMetrics?.vram_total_mb && sysMetrics.vram_used_mb != null
     ? (sysMetrics.vram_used_mb / sysMetrics.vram_total_mb) * 100
@@ -293,8 +272,8 @@ export default function Dashboard() {
   const resourceMeters = [
     {
       label: 'CPU',
-      percent: sysMetrics?.system_cpu_percent ?? sysMetrics?.cpu_percent,
-      primary: `${labels.system} ${percentText(sysMetrics?.system_cpu_percent ?? sysMetrics?.cpu_percent)}`,
+      percent: sysMetrics?.system_cpu_percent,
+      primary: labels.system,
       secondary: labels.system,
       tone: 'cpu' as const,
       icon: <Cpu className="h-4 w-4" />,
@@ -302,7 +281,7 @@ export default function Dashboard() {
     {
       label: 'GPU',
       percent: sysMetrics?.gpu_percent,
-      primary: `${labels.system} ${percentText(sysMetrics?.gpu_percent)}`,
+      primary: sysMetrics?.gpu_name || labels.noMetrics,
       secondary: sysMetrics?.gpu_name || sysMetrics?.gpu_vendor || 'N/A',
       tone: 'gpu' as const,
       icon: <Gauge className="h-4 w-4" />,
@@ -310,8 +289,8 @@ export default function Dashboard() {
     {
       label: labels.memory,
       percent: memoryPercent,
-      primary: sysMetrics?.system_memory_total_mb
-        ? `${formatMb(sysMetrics.system_memory_used_mb ?? sysMetrics.memory_mb)} / ${formatMb(sysMetrics.system_memory_total_mb)}`
+      primary: sysMetrics?.system_memory_total_mb && sysMetrics.system_memory_used_mb != null
+        ? `${formatMb(sysMetrics.system_memory_used_mb)} / ${formatMb(sysMetrics.system_memory_total_mb)}`
         : '--',
       secondary: sysMetrics?.system_memory_total_mb ? labels.system : labels.noMetrics,
       tone: 'memory' as const,
@@ -419,112 +398,71 @@ export default function Dashboard() {
     return actions.slice(0, 3)
   }, [activeDownloadCount, attentionCount, engines.length, failedDownloadCount, instances.length, labels, modelCount, setActiveTab])
 
+  const createInstance = () => {
+    updateInstanceListView({ createRequested: true })
+    setActiveTab('instances')
+  }
+
   const openConfig = (instanceId: string) => {
     setActiveConfigInstanceId(instanceId)
     setActiveTab('config')
   }
 
   return (
-    <div className="space-y-4" data-guide="dashboard">
-      <Surface as="section" data-testid="dashboard-header" data-guide="dashboard-overview">
-        <div className="flex flex-col gap-4 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-semibold text-ui-ink">{labels.title}</h2>
-              <Badge tone={attentionCount > 0 ? 'amber' : 'emerald'}>{attentionCount > 0 ? labels.attention : labels.healthy}</Badge>
-              <Badge>{labels.workspace}</Badge>
-            </div>
-            <p className="mt-1 text-sm text-ui-muted">{labels.subtitle}</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => setActiveTab('instances')} variant="primary" icon={<Zap className="h-4 w-4" />}>
-              {labels.create}
-            </Button>
-            <Button onClick={() => loadInitialData()} icon={<RefreshCw className="h-4 w-4" />}>
-              {labels.refresh}
-            </Button>
-          </div>
+    <div className="dashboard-home" data-guide="dashboard">
+      <section className="dashboard-toolbar" data-testid="dashboard-header" data-guide="dashboard-overview">
+        <div>
+          <h2>{labels.workspace}</h2>
+          <span className="console-status" data-state={attentionCount ? 'error' : runningCount ? 'running' : 'stopped'}>
+            {labels.running} {runningCount} / {instances.length}
+          </span>
+          {attentionCount > 0 && <span className="text-ui-danger">{labels.attention} {attentionCount}</span>}
         </div>
+        <div>
+          <Button onClick={createInstance} variant="primary" icon={<Plus size={16} />}>{labels.create}</Button>
+          <Button onClick={() => loadInitialData()} icon={<RefreshCw size={15} />}>{labels.refresh}</Button>
+        </div>
+      </section>
+      <Surface as="section" className="dashboard-resources" data-testid="dashboard-resources">
+        <header>
+          <h2>{labels.resources}</h2>
+          <div>
+            <span>{labels.transfer} <b>{formatRate(transferBytes)}</b></span>
+            <span>{labels.queue} <b>{downloadQueue.length}</b></span>
+            <button type="button" onClick={() => setActiveTab('bigscreen')}>{t.nav.bigScreen}<ArrowUpRight size={14} /></button>
+          </div>
+        </header>
+        <div className="dashboard-meters">{resourceMeters.map(meter => <ResourceMeter key={meter.label} {...meter} />)}</div>
       </Surface>
-
-      <Surface as="section" className="overflow-hidden" data-testid="dashboard-resources">
-        <div className="border-b border-ui-line px-5 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SectionHeader title={labels.resources} />
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <MiniStat label={labels.running} value={`${runningCount}/${instances.length}`} tone="text-emerald-600 dark:text-emerald-300" />
-              <MiniStat label={labels.attention} value={attentionCount} tone={attentionCount > 0 ? 'text-amber-600 dark:text-amber-300' : 'text-ui-body'} />
-              <MiniStat label={labels.transfer} value={formatRate(transferBytes)} tone="text-blue-600 dark:text-blue-300" />
-              <MiniStat label={labels.queue} value={downloadQueue.length} tone="text-violet-600 dark:text-violet-300" />
-            </div>
-          </div>
-        </div>
-        <div className="grid md:grid-cols-2 xl:grid-cols-4">
-          {resourceMeters.map(meter => (
-            <ResourceMeter key={meter.label} {...meter} />
-          ))}
-        </div>
-      </Surface>
-
       <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-4">
-          <Surface as="section" className="p-4" data-testid="dashboard-actions">
-            <div className="space-y-3">
-              <SectionHeader title={labels.actionCenter} />
-              <div className="grid gap-2">
-                {cockpitActions.map(action => (
-                  <button
-                    key={action.id}
-                    type="button"
-                    onClick={action.action}
-                    className="group flex min-w-0 items-center justify-between gap-3 rounded-lg border border-ui-line bg-ui-inset p-3 text-left transition hover:border-ui-control hover:bg-ui-hover"
-                  >
-                    <span className="flex items-start gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-ui-line bg-ui-surface text-blue-600 dark:text-blue-300">
-                        {action.icon}
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold text-ui-ink">{action.title}</span>
-                        <span className="mt-1 block text-xs leading-5 text-ui-muted">{action.description}</span>
-                      </span>
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-ui-action-ink transition group-hover:underline">
-                      {labels.goHandle}
-                      <ArrowUpRight className="h-3.5 w-3.5" />
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </Surface>
+          <section className="dashboard-next" data-testid="dashboard-actions" aria-label={labels.actionCenter}>
+            {cockpitActions.map(action => <button key={action.id} type="button" data-tone={action.tone}
+              title={action.description} onClick={action.action}>
+              {action.icon}<strong>{action.title}</strong>
+              {cockpitActions.length === 1 && <span>{action.description}</span>}
+              <ArrowUpRight size={15} />
+            </button>)}
+          </section>
           <Surface as="section" className="min-w-0 overflow-hidden" data-testid="dashboard-instances">
-            <div className="border-b border-ui-line px-5 py-4">
-              <div className="flex flex-col gap-4">
-                <div className="min-w-0">
-                  <SectionHeader
-                    title={statusScope === 'running' ? labels.running : statusScope === 'stopped' ? labels.stopped : labels.instances}
-                    description={`${labels.visibleRows}: ${filteredInstances.length} / ${instances.length}`}
-                  />
-                  <div className="mt-3 inline-flex rounded-lg border border-ui-line bg-ui-inset p-1">
-                    {(['running', 'stopped', 'all'] as const).map(scope => (
-                      <button
-                        type="button"
-                        key={scope}
-                        onClick={() => setStatusScope(scope)}
-                        className={`h-8 rounded-md px-3 text-xs font-medium transition ${
-                          statusScope === scope
-                            ? 'bg-ui-action text-ui-action-ink'
-                            : 'text-ui-muted hover:bg-ui-hover hover:text-ui-ink'
-                        }`}
-                      >
-                        {scope === 'running' ? labels.running : scope === 'stopped' ? labels.stopped : labels.all}
-                      </button>
-                    ))}
-                  </div>
+            <div className="dashboard-filters">
+              <header>
+                <h2>{labels.instances} <small>{filteredInstances.length} / {instances.length}</small></h2>
+                <div className="flex flex-wrap gap-1">
+                  {(['running', 'stopped', 'all'] as const).map(scope => (
+                    <button key={scope} type="button" className="console-filter" aria-pressed={statusScope === scope}
+                      onClick={() => setStatusScope(scope)}>
+                      {scope === 'running' ? labels.running : scope === 'stopped' ? labels.stopped : labels.all}
+                      <span className="console-filter-count">{scope === 'running' ? runningCount : scope === 'stopped' ? stoppedCount : instances.length}</span>
+                    </button>
+                  ))}
                 </div>
-
-                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)_minmax(0,150px)]">
+                <span className="dashboard-counts">
+                  {erroredCount > 0 && <strong className="text-ui-danger">{t.instance.error} {erroredCount}</strong>}
+                  {labels.autoStart} {autoStartCount}
+                </span>
+              </header>
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)_minmax(0,150px)]">
                   <TextInput
                     value={search}
                     onChange={event => setSearch(event.target.value)}
@@ -542,14 +480,6 @@ export default function Dashboard() {
                     <option value="port">{labels.sortPort}</option>
                     <option value="uptime">{labels.sortUptime}</option>
                   </SelectInput>
-                </div>
-              </div>
-
-              <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4">
-                <MiniStat label={labels.running} value={runningCount} tone="text-emerald-600 dark:text-emerald-300" />
-                <MiniStat label={labels.stopped} value={stoppedCount} tone="text-ui-body" />
-                <MiniStat label={t.instance.error} value={erroredCount} tone="text-rose-600 dark:text-rose-300" />
-                <MiniStat label={labels.autoStart} value={autoStartCount} tone="text-blue-600 dark:text-blue-300" />
               </div>
             </div>
 
@@ -557,6 +487,8 @@ export default function Dashboard() {
               <div className="px-5 py-12 text-center">
                 <Server className="mx-auto h-10 w-10 text-ui-body" />
                 <div className="mt-3 text-sm text-ui-muted">{labels.noMatches}</div>
+                {instances.length > 0 && (statusScope !== 'all' || search || engineFilter !== 'all') &&
+                  <Button size="sm" className="mt-3" onClick={() => { setStatusScope('all'); setEngineFilter('all'); setSearch('') }}>{labels.all} ({instances.length})</Button>}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -591,7 +523,10 @@ export default function Dashboard() {
                         <tr key={instance.id} className="h-[68px] text-ui-body transition hover:bg-ui-hover">
                           <td className="px-5 py-3 align-middle">
                             <div className="min-w-0">
-                              <div className="truncate font-medium text-ui-ink" title={instance.name}>{instance.name}</div>
+                              <button type="button" className="dashboard-instance" title={instance.name + ' · ' + labels.openPerformance}
+                                onClick={() => { monitor(instance.id); setActiveTab('perf') }}>
+                                <span>{instance.name}</span><Activity size={14} />
+                              </button>
                               <div className="mt-1 text-xs text-ui-muted">{labels.uptime} {formatUptime(instance.startTime)}</div>
                             </div>
                           </td>
@@ -670,7 +605,7 @@ export default function Dashboard() {
             <InsetSurface className="grid grid-cols-3 gap-2 p-3 text-xs">
               <div className="flex flex-col items-center gap-1 text-center">
                 <span className="text-ui-muted">{labels.healthy}</span>
-                <span className="font-medium text-emerald-600 dark:text-emerald-300">{healthyCount}</span>
+                <span className="font-medium text-ui-positive">{healthyCount}</span>
               </div>
               <div className="flex flex-col items-center gap-1 text-center">
                 <span className="text-ui-muted">{labels.attention}</span>
@@ -708,7 +643,7 @@ export default function Dashboard() {
               <div className="mt-1 truncate text-ui-muted">{labels.queuedDownloads}</div>
             </div>
             <div>
-              <div className="font-semibold text-rose-600 dark:text-rose-300">{failedDownloadCount}</div>
+              <div className="font-semibold text-ui-danger">{failedDownloadCount}</div>
               <div className="mt-1 truncate text-ui-muted">{labels.failedDownloads}</div>
             </div>
           </InsetSurface>

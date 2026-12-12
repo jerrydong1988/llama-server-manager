@@ -830,17 +830,27 @@ export default function DownloadManager() {
     )
   }
 
+  function revealSection(section: Section) {
+    setCollapsed(previous => ({ ...previous, [section]: false }))
+    requestAnimationFrame(() => {
+      const target = document.getElementById('download-' + section)
+      target?.querySelector('button')?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start' })
+    })
+  }
+
   return (
-    <div className="space-y-5">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricTile label={t.downloadPage.queue} value={queueFileCount} detail={downloadQueue.length > 0 ? `${downloadQueue.length} ${ui.batches}` : t.downloadPage.noQueue} tone="slate" />
-        <MetricTile label={t.downloadPage.active} value={activeTasks.length} detail={hasActive ? formatSpeed(activeTasks.reduce((sum, task) => sum + task.speed, 0)) : t.downloadPage.noActive} tone="blue" />
-        <MetricTile label={t.downloadPage.paused} value={pausedTasks.length} detail={hasPaused ? `${pausedTasks.filter(task => task.status === 'paused').length} ${ui.resumable}` : t.downloadPage.noPaused} tone="amber" />
-        <MetricTile label={t.downloadPage.completed} value={completedTasks.length} detail={completedBytes > 0 ? formatSize(completedBytes) : t.downloadPage.noCompleted} tone="emerald" />
+    <div className="workbench-page download-workspace">
+      <div className="download-index console-surface">
+        <MetricTile onClick={() => revealSection('queue')} label={t.downloadPage.queue} value={queueFileCount} detail={downloadQueue.length > 0 ? `${downloadQueue.length} ${ui.batches}` : t.downloadPage.noQueue} tone="slate" />
+        <MetricTile onClick={() => revealSection('active')} label={t.downloadPage.active} value={activeTasks.length} detail={hasActive ? formatSpeed(activeTasks.reduce((sum, task) => sum + task.speed, 0)) : t.downloadPage.noActive} tone="blue" />
+        <MetricTile onClick={() => revealSection('paused')} label={t.downloadPage.paused} value={pausedTasks.length} detail={hasPaused ? `${pausedTasks.filter(task => task.status === 'paused').length} ${ui.resumable}` : t.downloadPage.noPaused} tone="amber" />
+        <MetricTile onClick={() => revealSection('failed')} label={t.downloadPage.failed} value={failedTasks.length} detail={failedTasks.length ? failedTasks[0].fileName : t.downloadPage.noFailed} tone="red" />
+        <MetricTile onClick={() => revealSection('completed')} label={t.downloadPage.completed} value={completedTasks.length} detail={completedBytes > 0 ? formatSize(completedBytes) : t.downloadPage.noCompleted} tone="emerald" />
       </div>
 
       <div className={`${surfaceClassName} min-w-0 overflow-hidden`}>
-        <div className="flex flex-col gap-3 px-4 py-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold text-ui-ink">{ui.batchTools}</span>
@@ -885,131 +895,205 @@ export default function DownloadManager() {
         </div>
       </div>
 
-      <div className="grid min-w-0 gap-5 2xl:grid-cols-[minmax(0,1.65fr)_380px]">
-        <section className={`${surfaceClassName} min-w-0 overflow-hidden`}>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-line px-4 py-4">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-ui-ink">{ui.addTaskTitle}</div>
-              <div className="mt-1 truncate text-xs text-ui-muted" title={browsedRepoId || status || t.downloadPage.repoLabel}>
-                {browsedRepoId ? `${sourceName(source)} · ${browsedRepoId}` : ui.addTaskSub}
+      <div className="download-columns">
+        <div className="min-w-0 space-y-4">
+          <section className={`${surfaceClassName} min-w-0 overflow-hidden`}>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-line px-4 py-4">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-ui-ink">{ui.addTaskTitle}</div>
+                <div className="mt-1 truncate text-xs text-ui-muted" title={browsedRepoId || status || t.downloadPage.repoLabel}>
+                  {browsedRepoId ? `${sourceName(source)} · ${browsedRepoId}` : ui.addTaskSub}
+                </div>
+              </div>
+              {files.length > 0 && (
+                <button
+                  onClick={handleDownloadAll}
+                  className="inline-flex items-center gap-1 rounded-lg bg-ui-action px-3 py-2 text-xs font-medium text-ui-action-ink transition hover:bg-ui-action-hover"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t.downloadPage.downloadAll} ({files.filter(file => taskForFile(file)?.status !== 'completed').length})</span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-4 px-4 py-4">
+              <div className="download-source-fields">
+                <div className="min-w-0 rounded-lg border border-ui-line bg-ui-inset p-3">
+                  <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-ui-ink">{ui.sourceSection}</div>
+                      <div className="mt-1 text-[11px] leading-5 text-ui-muted">{ui.sourceHelp}</div>
+                    </div>
+                    <div className="inline-flex max-w-full shrink-0 rounded-lg bg-ui-line p-1" data-guide="download-source">
+                      <button
+                        onClick={() => handleSourceChange('modelscope')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${source === 'modelscope' ? 'bg-ui-action text-ui-action-ink' : 'text-ui-muted hover:text-ui-ink'}`}
+                      >
+                        ModelScope
+                      </button>
+                      <button
+                        onClick={() => handleSourceChange('huggingface')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${source === 'huggingface' ? 'bg-ui-action text-ui-action-ink' : 'text-ui-muted hover:text-ui-ink'}`}
+                      >
+                        HuggingFace
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={repoId}
+                      onChange={e => handleRepoIdChange(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === 'Enter') void handleBrowse()
+                      }}
+                      placeholder={source === 'modelscope' ? t.modelRepo.repoIdPlaceholder : t.modelRepo.hfRepoIdPlaceholder}
+                      className="min-w-0 flex-1 rounded-lg border border-ui-line bg-ui-surface px-3 py-2.5 text-sm text-ui-ink outline-none transition placeholder:text-ui-muted focus:border-ui-focus"
+                    />
+                    <button
+                      onClick={handleBrowse}
+                      disabled={browsing}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-ui-action px-4 py-2.5 text-sm font-medium text-ui-action-ink transition hover:bg-ui-action-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>{t.modelRepo.browseFiles}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="min-w-0 rounded-lg border border-ui-line bg-ui-inset p-3">
+                  <div className="mb-3 min-w-0">
+                    <div className="text-xs font-semibold text-ui-ink">{ui.storageSection}</div>
+                    <div className="mt-1 text-[11px] leading-5 text-ui-muted">{ui.storageHelp}</div>
+                  </div>
+
+                  <div className="flex min-w-0 gap-2" data-guide="download-save-dir">
+                    <input
+                      type="text"
+                      value={formatPathForDisplay(saveDir)}
+                      onChange={e => {
+                        invalidateBrowse()
+                        setSaveDir(e.target.value)
+                      }}
+                      onBlur={() => commitSaveDir(saveDir)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') commitSaveDir(saveDir)
+                      }}
+                      placeholder={ui.storageSection}
+                      aria-label={ui.storageSection}
+                      className="min-w-0 flex-1 rounded-lg border border-ui-line bg-ui-surface px-3 py-2.5 text-sm text-ui-ink outline-none transition placeholder:text-ui-muted focus:border-ui-focus"
+                    />
+                    <button
+                      onClick={handleBrowseSaveDir}
+                      title={ui.chooseFolder}
+                      aria-label={ui.chooseFolder}
+                      className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-ui-line bg-ui-surface text-ui-body transition hover:bg-ui-hover hover:text-ui-ink"
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-ui-line bg-ui-surface px-3 py-2">
+                    <div className="text-[11px] font-medium text-ui-muted">{ui.storagePreview}</div>
+                    <PathText value={storagePreview} maxLength={96} className="mt-1 max-w-full text-xs text-ui-body" />
+                  </div>
+
+                  {status && (
+                    <div className="mt-3 truncate rounded-lg border border-ui-line bg-ui-surface px-3 py-2 text-xs text-ui-muted" title={status}>
+                      {status}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-            {files.length > 0 && (
-              <button
-                onClick={handleDownloadAll}
-                className="inline-flex items-center gap-1 rounded-lg bg-ui-action px-3 py-2 text-xs font-medium text-ui-action-ink transition hover:bg-ui-action-hover"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{t.downloadPage.downloadAll} ({files.filter(file => taskForFile(file)?.status !== 'completed').length})</span>
-              </button>
-            )}
-          </div>
 
-          <div className="space-y-4 px-4 py-4">
-            <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.62fr)]">
-              <div className="min-w-0 rounded-lg border border-ui-line bg-ui-inset p-3">
-                <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-ui-ink">{ui.sourceSection}</div>
-                    <div className="mt-1 text-[11px] leading-5 text-ui-muted">{ui.sourceHelp}</div>
-                  </div>
-                  <div className="inline-flex max-w-full shrink-0 rounded-lg bg-ui-line p-1" data-guide="download-source">
-                    <button
-                      onClick={() => handleSourceChange('modelscope')}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${source === 'modelscope' ? 'bg-ui-action text-ui-action-ink' : 'text-ui-muted hover:text-ui-ink'}`}
-                    >
-                      ModelScope
-                    </button>
-                    <button
-                      onClick={() => handleSourceChange('huggingface')}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${source === 'huggingface' ? 'bg-ui-action text-ui-action-ink' : 'text-ui-muted hover:text-ui-ink'}`}
-                    >
-                      HuggingFace
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-                  <input
-                    type="text"
-                    value={repoId}
-                    onChange={e => handleRepoIdChange(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.nativeEvent.isComposing) return
-                      if (e.key === 'Enter') void handleBrowse()
-                    }}
-                    placeholder={source === 'modelscope' ? t.modelRepo.repoIdPlaceholder : t.modelRepo.hfRepoIdPlaceholder}
-                    className="min-w-0 flex-1 rounded-lg border border-ui-line bg-ui-surface px-3 py-2.5 text-sm text-ui-ink outline-none transition placeholder:text-ui-muted focus:border-ui-focus"
-                  />
-                  <button
-                    onClick={handleBrowse}
-                    disabled={browsing}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-ui-action px-4 py-2.5 text-sm font-medium text-ui-action-ink transition hover:bg-ui-action-hover disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>{t.modelRepo.browseFiles}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="min-w-0 rounded-lg border border-ui-line bg-ui-inset p-3">
-                <div className="mb-3 min-w-0">
-                  <div className="text-xs font-semibold text-ui-ink">{ui.storageSection}</div>
-                  <div className="mt-1 text-[11px] leading-5 text-ui-muted">{ui.storageHelp}</div>
-                </div>
-
-                <div className="flex min-w-0 gap-2" data-guide="download-save-dir">
-                  <input
-                    type="text"
-                    value={formatPathForDisplay(saveDir)}
-                    onChange={e => {
-                      invalidateBrowse()
-                      setSaveDir(e.target.value)
-                    }}
-                    onBlur={() => commitSaveDir(saveDir)}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter') commitSaveDir(saveDir)
-                    }}
-                    placeholder={ui.storageSection}
-                    aria-label={ui.storageSection}
-                    className="min-w-0 flex-1 rounded-lg border border-ui-line bg-ui-surface px-3 py-2.5 text-sm text-ui-ink outline-none transition placeholder:text-ui-muted focus:border-ui-focus"
-                  />
-                  <button
-                    onClick={handleBrowseSaveDir}
-                    title={ui.chooseFolder}
-                    aria-label={ui.chooseFolder}
-                    className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-ui-line bg-ui-surface text-ui-body transition hover:bg-ui-hover hover:text-ui-ink"
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="mt-3 rounded-lg border border-ui-line bg-ui-surface px-3 py-2">
-                  <div className="text-[11px] font-medium text-ui-muted">{ui.storagePreview}</div>
-                  <PathText value={storagePreview} maxLength={96} className="mt-1 max-w-full text-xs text-ui-body" />
-                </div>
-
-                {status && (
-                  <div className="mt-3 truncate rounded-lg border border-ui-line bg-ui-surface px-3 py-2 text-xs text-ui-muted" title={status}>
-                    {status}
-                  </div>
+            {(browsing || files.length > 0) && <div className="max-h-[560px] overflow-y-auto border-t border-ui-line">
+              {files.length ? files.map(renderFileRow) : <p className="px-4 py-5 text-center text-sm text-ui-muted">{t.downloadPage.loading}</p>}
+            </div>}
+          </section>
+          <div className="space-y-4">
+            <SectionPanel
+              sectionId="download-active" title={t.downloadPage.active}
+              count={activeTasks.length}
+              collapsed={collapsed.active}
+              onToggle={() => toggleSection('active')}
+            >
+              <div className="max-h-[520px] overflow-y-auto">
+                {activeTasks.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noActive}</div>
+                ) : (
+                  activeTasks.map(renderTaskCard)
                 )}
               </div>
-            </div>
-          </div>
+            </SectionPanel>
 
-          <div className="max-h-[560px] overflow-y-auto border-t border-ui-line">
-            {files.length === 0 ? (
-              <div className="px-4 py-10 text-center text-sm text-ui-muted">
-                {browsing ? t.downloadPage.loading : t.modelRepo.browseFiles}
+            <SectionPanel
+              sectionId="download-paused" title={t.downloadPage.paused}
+              count={pausedTasks.length}
+              collapsed={collapsed.paused}
+              onToggle={() => toggleSection('paused')}
+            >
+              <div className="max-h-[520px] overflow-y-auto">
+                {pausedTasks.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noPaused}</div>
+                ) : (
+                  pausedTasks.map(renderTaskCard)
+                )}
               </div>
-            ) : (
-              files.map(renderFileRow)
-            )}
+            </SectionPanel>
           </div>
-        </section>
 
-        <div className="min-w-0 space-y-5">
+          <div className="space-y-4">
+            <SectionPanel
+              sectionId="download-failed" title={t.downloadPage.failed}
+              count={failedTasks.length}
+              collapsed={collapsed.failed}
+              onToggle={() => toggleSection('failed')}
+              extra={failedTasks.length > 0 ? (
+                <button
+                  onClick={() => clearFailedDownloadTasks()}
+                  className="rounded-lg px-2.5 py-1 text-[11px] text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink"
+                >
+                  {t.downloadPage.clearFailed}
+                </button>
+              ) : undefined}
+            >
+              <div className="max-h-[420px] overflow-y-auto">
+                {failedTasks.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noFailed}</div>
+                ) : (
+                  failedTasks.map(renderTaskCard)
+                )}
+              </div>
+            </SectionPanel>
+
+            <SectionPanel
+              sectionId="download-completed" title={t.downloadPage.completed}
+              count={completedTasks.length}
+              collapsed={collapsed.completed}
+              onToggle={() => toggleSection('completed')}
+              extra={completedTasks.length > 0 ? (
+                <button
+                  onClick={() => clearCompletedDownloadTasks()}
+                  className="rounded-lg px-2.5 py-1 text-[11px] text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink"
+                >
+                  {t.downloadPage.clearCompleted}
+                </button>
+              ) : undefined}
+            >
+              <div className="max-h-[420px] overflow-y-auto">
+                {completedTasks.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noCompleted}</div>
+                ) : (
+                  completedTasks.map(renderTaskCard)
+                )}
+              </div>
+            </SectionPanel>
+          </div>
+        </div>
+        <div className="min-w-0 space-y-4">
           {renderSelectedTaskSummary()}
 
           <DownloadSettingsPanel
@@ -1039,7 +1123,7 @@ export default function DownloadManager() {
           />
 
           <SectionPanel
-            title={t.downloadPage.queue}
+            sectionId="download-queue" title={t.downloadPage.queue}
             count={queueFileCount}
             collapsed={collapsed.queue}
             onToggle={() => toggleSection('queue')}
@@ -1099,86 +1183,6 @@ export default function DownloadManager() {
             </div>
           </SectionPanel>
         </div>
-      </div>
-
-      <div className="grid min-w-0 gap-5 2xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <SectionPanel
-          title={t.downloadPage.active}
-          count={activeTasks.length}
-          collapsed={collapsed.active}
-          onToggle={() => toggleSection('active')}
-        >
-          <div className="max-h-[520px] overflow-y-auto">
-            {activeTasks.length === 0 ? (
-              <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noActive}</div>
-            ) : (
-              activeTasks.map(renderTaskCard)
-            )}
-          </div>
-        </SectionPanel>
-
-        <SectionPanel
-          title={t.downloadPage.paused}
-          count={pausedTasks.length}
-          collapsed={collapsed.paused}
-          onToggle={() => toggleSection('paused')}
-        >
-          <div className="max-h-[520px] overflow-y-auto">
-            {pausedTasks.length === 0 ? (
-              <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noPaused}</div>
-            ) : (
-              pausedTasks.map(renderTaskCard)
-            )}
-          </div>
-        </SectionPanel>
-      </div>
-
-      <div className="grid min-w-0 gap-5 2xl:grid-cols-2">
-        <SectionPanel
-          title={t.downloadPage.failed}
-          count={failedTasks.length}
-          collapsed={collapsed.failed}
-          onToggle={() => toggleSection('failed')}
-          extra={failedTasks.length > 0 ? (
-            <button
-              onClick={() => clearFailedDownloadTasks()}
-              className="rounded-lg px-2.5 py-1 text-[11px] text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink"
-            >
-              {t.downloadPage.clearFailed}
-            </button>
-          ) : undefined}
-        >
-          <div className="max-h-[420px] overflow-y-auto">
-            {failedTasks.length === 0 ? (
-              <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noFailed}</div>
-            ) : (
-              failedTasks.map(renderTaskCard)
-            )}
-          </div>
-        </SectionPanel>
-
-        <SectionPanel
-          title={t.downloadPage.completed}
-          count={completedTasks.length}
-          collapsed={collapsed.completed}
-          onToggle={() => toggleSection('completed')}
-          extra={completedTasks.length > 0 ? (
-            <button
-              onClick={() => clearCompletedDownloadTasks()}
-              className="rounded-lg px-2.5 py-1 text-[11px] text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink"
-            >
-              {t.downloadPage.clearCompleted}
-            </button>
-          ) : undefined}
-        >
-          <div className="max-h-[420px] overflow-y-auto">
-            {completedTasks.length === 0 ? (
-              <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noCompleted}</div>
-            ) : (
-              completedTasks.map(renderTaskCard)
-            )}
-          </div>
-        </SectionPanel>
       </div>
     </div>
   )

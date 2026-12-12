@@ -5,7 +5,7 @@ import baseline from '../scripts/llama-parameter-baseline.json' with { type: 'js
 const { version } = manifest
 
 for (const language of ['zh-CN', 'en-US']) {
-  test(`bundled guide preserves engine/history versions and exposes current help in ${language}`, async ({ page }) => {
+  test(`bundled guide preserves engine/history versions and exposes current help in ${language}`, async ({ page }, testInfo) => {
     await page.setViewportSize(language === 'zh-CN' ? { width: 1600, height: 1000 } : { width: 1000, height: 800 })
     await page.addInitScript(lang => {
       localStorage.setItem('lang', lang)
@@ -35,7 +35,7 @@ for (const language of ['zh-CN', 'en-US']) {
       .toHaveAttribute('href', 'https://github.com/jerrydong1988/llama-server-manager/blob/master/docs/agent-management-exploration.md')
     const missingLinks = await content.locator('a').evaluateAll(links => links.filter(link => !link.getAttribute('href')).map(link => link.textContent))
     expect(missingLinks).toEqual([])
-    await page.screenshot({ path: `test-results/guide-content-${language}.png` })
+    await page.screenshot({ path: testInfo.outputPath(`guide-content-${language}.png`) })
     await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-unhandled', '[]')
   })
 }

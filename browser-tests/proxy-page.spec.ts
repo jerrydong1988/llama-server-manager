@@ -38,7 +38,7 @@ test('route switches expose current state and saving refreshes runtime health', 
 
   const routeSection = page.getByRole('tabpanel', { name: '路由与实例' })
   const healthyMetric = page.getByText('健康路由', { exact: true }).locator('..')
-  await expect(healthyMetric.locator('p').nth(1)).toHaveText('1/1')
+  await expect(healthyMetric.getByRole('definition')).toHaveText('1/1')
 
   await routeSection.getByRole('button', { name: '添加路由' }).click()
   const routeSwitch = routeSection.getByRole('switch', { name: '路由启用状态' })
@@ -60,7 +60,7 @@ test('route switches expose current state and saving refreshes runtime health', 
   await page.getByTestId('proxy-floating-save-button').click()
 
   await expect(page.getByText('代理配置已保存并生效')).toBeVisible()
-  await expect(healthyMetric.locator('p').nth(1)).toHaveText('1/1')
+  await expect(healthyMetric.getByRole('definition')).toHaveText('1/1')
   await expect(routeSection.getByText('调度池', { exact: true })).toBeVisible()
   await page.getByText('路由匹配说明', {exact:true}).click()
   await expect(page.getByText(/显式规则会遮蔽对应实例的对外别名/)).toBeVisible()
@@ -191,7 +191,7 @@ test('route health separates enabled rules from currently healthy failover targe
   await page.goto('/?scenario=proxy-route-health')
 
   const healthyMetric = page.getByText('健康路由', { exact: true }).locator('..')
-  await expect(healthyMetric.locator('p').nth(1)).toHaveText('1/2')
+  await expect(healthyMetric.getByRole('definition')).toHaveText('1/2')
 
   const routeSection = page.getByRole('tabpanel', { name: '路由与实例' })
   const rows = routeSection.locator('tbody tr')
@@ -210,7 +210,7 @@ test('route health separates enabled rules from currently healthy failover targe
     window.__TAURI_BROWSER_TEST__.failProxyTargets = true
     window.__TAURI_BROWSER_TEST__.failRuntimeStatus = true
   })
-  await expect(healthyMetric.locator('p').nth(1)).toHaveText('—', { timeout: 7_000 })
+  await expect(healthyMetric.getByRole('definition')).toHaveText('—', { timeout: 7_000 })
   await expect(rows.nth(0)).toContainText('目标状态未知')
   await expect(rows.nth(1)).toContainText('目标状态未知')
   const overview = page.locator('[data-guide="proxy-overview"]')
@@ -221,7 +221,7 @@ test('route health separates enabled rules from currently healthy failover targe
     window.__TAURI_BROWSER_TEST__.failProxyTargets = false
     window.__TAURI_BROWSER_TEST__.failRuntimeStatus = false
   })
-  await expect(healthyMetric.locator('p').nth(1)).toHaveText('1/2', { timeout: 7_000 })
+  await expect(healthyMetric.getByRole('definition')).toHaveText('1/2', { timeout: 7_000 })
   await expect(rows.nth(1)).toContainText('调度池')
   await expect(overview.getByText('运行中', { exact: true })).toBeVisible()
 })

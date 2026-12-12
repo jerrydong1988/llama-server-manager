@@ -120,25 +120,11 @@ const ModelRepo = () => {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="mb-6 flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-        <div className="space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="rounded-2xl border border-blue-500/20 bg-blue-500/10 p-3 text-ui-info">
-              <Database className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-3xl font-semibold tracking-tight text-ui-ink">{t.nav.modelRepo}</h1>
-                <span className="rounded-full border border-ui-line bg-ui-surface px-2.5 py-1 text-xs text-ui-muted">
-                  {formatMessage(copy.sourceCount, { count: modelDirs.length })}
-                </span>
-              </div>
-              <p className="text-sm text-ui-muted">
-                {copy.description}
-              </p>
-            </div>
-          </div>
+    <div className="workbench-page">
+      <div className="workbench-toolbar">
+        <div className="workbench-intro">
+          <strong>{formatMessage(copy.sourceCount, { count: modelDirs.length })}</strong>
+          <p>{copy.description}</p>
           {scanError && (
             <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-ui-warn">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -165,18 +151,18 @@ const ModelRepo = () => {
         </div>
       </div>
 
-      <div className="mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="workbench-totals">
         {[
-          { label: t.modelRepo.typeModelShort, value: stats.primaryCount, icon: File, tone: 'text-ui-info bg-sky-500/10 border-sky-500/20' },
-          { label: t.modelRepo.typeMmprojShort, value: stats.projectorCount, icon: Image, tone: 'text-fuchsia-700 dark:text-fuchsia-300 bg-fuchsia-500/10 border-fuchsia-500/20' },
-          { label: t.modelRepo.typeImatrix, value: stats.imatrixCount, icon: Database, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
-          { label: copy.capacity, value: formatSize(stats.totalSize), icon: HardDrive, tone: 'text-ui-positive bg-emerald-500/10 border-emerald-500/20' },
+          { label: t.modelRepo.typeModelShort, value: stats.primaryCount, icon: File, tone: 'text-ui-info' },
+          { label: t.modelRepo.typeMmprojShort, value: stats.projectorCount, icon: Image, tone: 'text-fuchsia-700 dark:text-fuchsia-300' },
+          { label: t.modelRepo.typeImatrixShort, value: stats.imatrixCount, icon: Database, tone: 'text-ui-warn' },
+          { label: copy.capacity, value: formatSize(stats.totalSize), icon: HardDrive, tone: 'text-ui-positive' },
         ].map(card => (
           <MetricCard key={card.label} label={card.label} value={card.value} icon={<card.icon className="h-5 w-5" />} tone={card.tone} />
         ))}
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[280px,minmax(0,1.45fr),280px]">
+      <div className="library-grid model-grid">
         <Surface as="aside" className="min-w-0 p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
@@ -223,7 +209,7 @@ const ModelRepo = () => {
         </Surface>
 
         <Surface as="section" className="min-w-0 overflow-hidden" data-guide="model-search">
-          <div className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="inventory-title">
             <div>
               <h2 className="text-lg font-semibold text-ui-ink">{copy.explorer}</h2>
               <p className="mt-1 text-sm text-ui-muted">

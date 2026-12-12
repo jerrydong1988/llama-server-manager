@@ -16,15 +16,16 @@ for (const dark of [false, true]) {
     if (await page.locator('html').evaluate(el => el.classList.contains('dark')) !== dark) {
       await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
     }
-    const action = dark ? 'rgb(25, 59, 49)' : 'rgb(207, 241, 230)'
-    const surface = dark ? 'rgb(22, 26, 29)' : 'rgb(255, 255, 255)'
-    const selected = dark ? 'rgb(26, 48, 40)' : 'rgb(236, 250, 243)'
+    const primary = dark ? 'rgb(137, 180, 255)' : 'rgb(42, 92, 214)'
+    const action = dark ? 'rgb(32, 57, 99)' : 'rgb(226, 236, 255)'
+    const surface = dark ? 'rgb(19, 27, 40)' : 'rgb(255, 255, 255)'
+    const selected = dark ? 'rgb(26, 48, 79)' : 'rgb(237, 244, 255)'
     await expect(page.locator('.shell-header')).toHaveCSS('background-color', surface)
     await expect(page.locator('[data-nav-id=instances]')).toHaveCSS('background-color', action)
-    await expect(page.locator('[data-guide=instance-create]')).toHaveCSS('background-color', action)
+    await expect(page.locator('[data-guide=instance-create]')).toHaveCSS('background-color', primary)
     await expect(page.locator('.instance-list-row[aria-selected=true]')).toHaveCSS('background-color', selected)
     await page.locator('.instance-inspector').getByRole('button', { name: '配置参数', exact: true }).click()
-    await expect(page.locator('[data-guide=config-save]')).toHaveCSS('background-color', action)
+    await expect(page.locator('[data-guide=config-save]')).toHaveCSS('background-color', primary)
     const actions = page.locator('#config-page-actions .console-action-row button')
     await expect(actions).toHaveCount(4)
     const bounds = await actions.evaluateAll(buttons => buttons.map(b => ({
@@ -40,7 +41,7 @@ for (const dark of [false, true]) {
     await expect(page.locator('#config-advanced-custom')).toBeInViewport()
     await page.locator('[data-nav-id="model-repo"]').click()
     await expect(page.locator('[data-guide="model-search"]')).toBeVisible()
-    await expect(page.locator('[data-workspace-scroll]')).toHaveCSS('background-color', dark ? 'rgb(14, 17, 19)' : 'rgb(249, 250, 251)')
+    await expect(page.locator('[data-workspace-scroll]')).toHaveCSS('background-color', dark ? 'rgb(11, 16, 25)' : 'rgb(242, 245, 250)')
     await expect(page.locator('[data-guide="model-directories"] .console-btn').first()).toBeVisible()
   })
 }
@@ -85,10 +86,10 @@ for (const dark of [false, true]) {
     if (await page.locator('html').evaluate(el => el.classList.contains('dark')) !== dark) {
       await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
     }
-    const selected = dark ? 'rgb(26, 48, 40)' : 'rgb(236, 250, 243)'
-    const hover = dark ? 'rgb(37, 46, 48)' : 'rgb(234, 240, 238)'
-    const surface = dark ? 'rgb(22, 26, 29)' : 'rgb(255, 255, 255)'
-    const ink = dark ? 'rgb(238, 241, 243)' : 'rgb(34, 30, 31)'
+    const selected = dark ? 'rgb(26, 48, 79)' : 'rgb(237, 244, 255)'
+    const hover = dark ? 'rgb(32, 45, 66)' : 'rgb(234, 240, 250)'
+    const surface = dark ? 'rgb(19, 27, 40)' : 'rgb(255, 255, 255)'
+    const ink = dark ? 'rgb(239, 244, 255)' : 'rgb(20, 33, 57)'
     const instance = page.locator('.instance-list-row').filter({ hasText: 'Embedding Mini' })
     await instance.getByText('Embedding Mini', { exact: true }).hover()
     await expect(instance).toHaveCSS('background-color', hover)
@@ -98,7 +99,7 @@ for (const dark of [false, true]) {
     await expect(instance).toHaveCSS('background-color', selected)
     const running = page.locator('.instance-list-row').filter({ hasText: 'Qwen3 8B Chat' })
     const badge = running.locator('.instance-process-status')
-    const positive = dark ? 'rgb(118, 222, 172)' : 'rgb(8, 115, 80)'
+    const positive = dark ? 'rgb(86, 219, 172)' : 'rgb(8, 114, 82)'
     await expect(badge).toHaveText('运行中')
     await expect(badge).toHaveCSS('background-color', positive)
     await expect(running).toHaveCSS('background-color', surface)

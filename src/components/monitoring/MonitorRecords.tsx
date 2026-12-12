@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, ChevronRight, ListChecks } from 'lucide-react'
 import type { MonitorCopy } from '../../i18n/monitorWorkspace'
 import type {
   ModelWorkload,
@@ -9,18 +9,22 @@ import type {
   TelemetrySessionSummary,
 } from '../../store/types'
 import { formatDate, formatDuration, formatMemory, formatMs, formatTime } from './monitoringFormat'
-import { numberText } from './MonitorReadings'
+import { numberText } from './readingModel'
 
 export function RequestRecords({
   copy,
   requests,
   batches,
   workload,
+  analysis,
+  stopped,
 }: {
   copy: MonitorCopy
   requests: InferenceRequestSummary[]
   batches: RecentVectorActivity[]
   workload: ModelWorkload
+  analysis: TelemetrySessionAnalysis | null
+  stopped: boolean
 }) {
   const vector = workload !== 'inference'
   const [expanded, setExpanded] = useState(false)
@@ -28,6 +32,7 @@ export function RequestRecords({
   const rows = vector
     ? batches.map((r) => ({
         id: String(r.id),
+        identity: 'b-' + r.id, prefill: null,
         ts: r.completed_at,
         input: r.input_tokens,
         output: r.item_count,
@@ -39,6 +44,8 @@ export function RequestRecords({
       }))
     : requests.map((r) => ({
         id: String(r.task_id),
+        identity: [r.session_id, r.source, r.task_id, r.slot_id, r.completed_at].join('-'),
+        prefill: r.prompt_tps,
         ts: r.completed_at,
         input: r.prompt_tokens,
         output: r.generated_tokens,
@@ -47,7 +54,8 @@ export function RequestRecords({
         http: r.http_status,
         error: r.error_text,
         detail: [
-          r.model,
+          r.model, r.source === 'proxy' ? 'API' : copy.engine,
+          r.slot_id >= 0 ? copy.slot + ' ' + r.slot_id : null,
           r.api_format,
           r.prompt_tps != null ? copy.prefill + ' ' + numberText(r.prompt_tps) + ' tok/s' : null,
         ]
@@ -55,11 +63,22 @@ export function RequestRecords({
           .join(' · '),
       }))
   const shown = expanded ? rows : rows.slice(0, 3)
-  const detail = shown.find((r) => r.id === selected)
+  const detail = shown.find((r) => r.identity === selected)
+  const maxDuration = Math.max(1, ...rows.map(row => row.duration ?? 0))
+  const sessionCount = analysis?.request_count ?? 0
   return (
     <section className="console-surface monitor-records">
       <header>
-        <h3>{vector ? copy.batches : copy.recent}</h3>
+        <h3 title={copy.latestRequests}><ListChecks size={17} />{vector ? copy.batches : copy.recent}</h3>
+        <div className="records-summary">
+          {stopped && rows.length > 0 && <span>{copy.lastSession}</span>}
+          {!vector && sessionCount > 0 && <>
+            <span>{copy.sessionRequests} <b>{numberText(sessionCount, 0)}</b></span>
+            {(analysis?.avg_total_time_ms ?? 0) > 0 && <span>{copy.latencyMean} <b>{formatMs(analysis?.avg_total_time_ms)}</b></span>}
+          </>}
+          {vector && analysis?.vector_analysis?.taskDurationP95Ms != null &&
+            <span>P95 <b>{formatMs(analysis.vector_analysis.taskDurationP95Ms)}</b></span>}
+        </div>
         {rows.length > 3 && (
           <button
             type="button"
@@ -83,6 +102,7 @@ export function RequestRecords({
                   copy.status,
                   copy.input,
                   vector ? copy.count : copy.output,
+                  ...(!vector ? [copy.prefill] : []),
                   vector ? (workload === 'reranker' ? copy.documents : copy.vector) : copy.speed,
                   copy.latency,
                 ].map((label) => (
@@ -94,15 +114,15 @@ export function RequestRecords({
             </thead>
             <tbody>
               {shown.map((r) => (
-                <tr key={r.id} className="console-list-row" data-selected={selected === r.id}>
+                <tr key={r.identity} className="console-list-row" data-selected={selected === r.identity}>
                   <td>
                     <button
                       type="button"
-                      aria-expanded={selected === r.id}
+                      aria-expanded={selected === r.identity}
                       className="monitor-link"
-                      onClick={() => setSelected(selected === r.id ? null : r.id)}
+                      onClick={() => setSelected(selected === r.identity ? null : r.identity)}
                     >
-                      {formatTime(r.ts)}
+                      <ChevronRight size={13} />{formatTime(r.ts)}
                     </button>
                   </td>
                   <td>
@@ -115,11 +135,15 @@ export function RequestRecords({
                   </td>
                   <td>{numberText(r.input, 0)}</td>
                   <td>{numberText(r.output, 0)}</td>
+                  {!vector && <td>{numberText(r.prefill)}{r.prefill != null && ' tok/s'}</td>}
                   <td>
                     {numberText(r.rate)}
                     {r.rate != null && ' ' + (vector ? copy.items : 'tok/s')}
                   </td>
-                  <td>{formatMs(r.duration)}</td>
+                  <td><span className="request-duration" title={r.duration != null ? numberText(r.duration, 2) + ' ms' : undefined}>
+                    {r.duration != null && <i aria-hidden="true"><i style={{ width: Math.min(100, Math.max(0, r.duration / maxDuration * 100)) + '%' }} /></i>}
+                    {formatMs(r.duration)}
+                  </span></td>
                 </tr>
               ))}
             </tbody>
@@ -152,7 +176,7 @@ export function SessionRecords({
 }) {
   return (
     <>
-      <section className="console-surface monitor-records">
+      <section className="console-surface monitor-records session-history">
         <header>
           <h3>{copy.session}</h3>
           <span className="monitor-note">{selected?.instance_name}</span>
@@ -164,7 +188,7 @@ export function SessionRecords({
             <table>
               <thead>
                 <tr>
-                  {[copy.sessionStart, copy.duration, copy.average, copy.maxMemory].map((label) => (
+                  {[copy.sessionStart, copy.status, copy.duration, copy.samples, copy.average, copy.maxMemory].map((label) => (
                     <th key={label} scope="col">
                       {label}
                     </th>
@@ -192,7 +216,11 @@ export function SessionRecords({
                           {formatDate(s.started_at)}
                         </button>
                       </td>
+                      <td><span className="console-status" data-state={s.stopped_at ? 'stopped' : 'running'}>
+                        {s.stopped_at ? copy.closed : copy.openSession}
+                      </span></td>
                       <td>{formatDuration(s.duration_secs ?? (Date.now() - s.started_at) / 1000)}</td>
+                      <td>{numberText(s.sample_count, 0)}</td>
                       <td>
                         {numberText(value)}
                         {value != null && ' ' + (s.workload === 'inference' ? 'tok/s' : copy.items)}

@@ -43,6 +43,7 @@ export const enUS = {
     modelDirs: 'Added Model Directories:', remove: 'Remove', removeDirConfirm: 'Remove this directory from scan list? Files will not be deleted.',
     modelDirEmpty: 'No .gguf files found in',
     msTitle: 'Download Model',
+    typeImatrixShort: 'Imatrix',
     typeModel: '\uD83D\uDCC4Model', typeMmproj: '\uD83D\uDCF7Projector', typeImatrix: '\uD83D\uDCCAImatrix',
     typeAttachment: 'GGUF attachment', typeEngram: 'Engram table',
     typeModelShort: 'Model', typeMmprojShort: 'Projector',

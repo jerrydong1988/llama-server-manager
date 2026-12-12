@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { invokeApp as invoke } from '../../lib/ipc'
-import { Check, Copy, Network, Play, Plus, Radio, RefreshCw, Server, Square, StopCircle, Trash2, X, Zap } from 'lucide-react'
+import { Check, Copy, Play, Plus, Radio, RefreshCw, Server, Square, StopCircle, Trash2, X, Zap } from 'lucide-react'
 import { useAppStore, type WorkerInfo } from '../../store'
 import { refreshWorkerInventory } from '../../store/workerInventory'
 import { useI18n } from '../../i18n'
@@ -395,26 +395,13 @@ export default function ClusterPage() {
     [workers],
   )
   return (
-    <div className="space-y-5" data-testid="cluster-page">
-      <div className="flex flex-col gap-5 2xl:flex-row 2xl:items-end 2xl:justify-between">
-        <div className="space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/10 p-3 text-cyan-700 dark:text-cyan-300">
-              <Network className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-semibold tracking-tight text-ui-ink">{t.clusterPage.title}</h1>
-                <Badge tone="slate">
-                  {workers.length} {labels.workers}
-                </Badge>
-              </div>
-              <p className="mt-1 max-w-3xl text-sm text-ui-muted">{labels.subtitle}</p>
-            </div>
-          </div>
+    <div className="workbench-page" data-testid="cluster-page">
+      <div className="workbench-toolbar">
+        <div className="workbench-intro">
+          <strong>{workers.length + ' ' + labels.workers}</strong>
+          <p>{labels.subtitle}</p>
         </div>
-
-        <div className="flex w-full flex-wrap items-center gap-2 2xl:w-auto 2xl:justify-end">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="grid min-w-0 grid-cols-2 gap-2 rounded-lg border border-ui-line bg-ui-inset p-1.5">
             {clusterScanning ? (
               <Button
@@ -490,18 +477,18 @@ export default function ClusterPage() {
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="workbench-totals">
         {[
-          { label: t.clusterPage.online, value: onlineWorkers, tone: 'text-ui-positive bg-emerald-500/10 border-emerald-500/20' },
-          { label: t.clusterPage.localWorker, value: localWorkers, tone: 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border-cyan-500/20' },
-          { label: t.clusterPage.deviceType, value: totalDevices, tone: 'text-violet-700 dark:text-violet-300 bg-violet-500/10 border-violet-500/20' },
-          { label: t.clusterPage.totalVRAM, value: `${(totalVRAM / 1024).toFixed(1)} GB`, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
+          { label: t.clusterPage.online, value: onlineWorkers, tone: 'text-ui-positive' },
+          { label: t.clusterPage.localWorker, value: localWorkers, tone: 'text-cyan-700 dark:text-cyan-300' },
+          { label: t.clusterPage.deviceType, value: totalDevices, tone: 'text-violet-700 dark:text-violet-300' },
+          { label: t.clusterPage.totalVRAM, value: `${(totalVRAM / 1024).toFixed(1)} GB`, tone: 'text-ui-warn' },
         ].map(card => (
           <MetricCard key={card.label} label={card.label} value={card.value} tone={card.tone} />
         ))}
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="grid gap-4 min-[1320px]:grid-cols-[minmax(0,1fr)_285px]">
         <Surface as="section" className="min-w-0 overflow-hidden">
           <div className="border-b border-ui-line bg-ui-inset px-5 py-4">
             <SectionHeader title={t.clusterPage.workerList} description={labels.workerListDesc} />

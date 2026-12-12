@@ -39,13 +39,17 @@ const InstanceManager = () => {
   const defaultEngineId = useAppStore(s => s.defaultEngineId)
   const setActiveConfigInstanceId = useAppStore(s => s.setActiveConfigInstanceId)
   const setActiveTab = useAppStore(s => s.setActiveTab)
+  const monitorInstance = useAppStore(s => s.setMonitoringInstanceId)
   const moveInstance = useAppStore(s => s.moveInstance)
   const renameInstance = useAppStore(s => s.renameInstance)
   const { t, lang } = useI18n()
   const labels = t.instanceWorkspace
   const { portStatus, setPortStatus, schedulePortCheck } = usePortAvailability(labels)
 
-  const [showCreateModal, setShowCreateModal] = useState(false)
+  const [showCreateModal, setShowCreateModal] = useState(() => Boolean(useAppStore.getState().instanceListView.createRequested))
+  useEffect(() => {
+    if (useAppStore.getState().instanceListView.createRequested) updateInstanceListView({ createRequested: false })
+  }, [])
   const [showCmdModal, setShowCmdModal] = useState('')
   const [preparingCommand, setPreparingCommand] = useState('')
   const commandInFlight = useRef(false)
@@ -573,6 +577,11 @@ const InstanceManager = () => {
                   {preparingCommand === selectedInstance.id ? labels.preparingCommand : t.instance.genCommand}
                 </Button>
               </div>
+              <Button size="sm" className="w-full" icon={<Activity size={15} />} data-instance-monitor
+                aria-label={t.nav.perf + ' · ' + selectedInstance.name}
+                onClick={() => { monitorInstance(selectedInstance.id); setActiveTab('perf') }}>
+                {t.nav.perf}
+              </Button>
               <div className="grid grid-cols-2 gap-2 border-t border-ui-line pt-3 text-xs text-ui-muted">
                 <div>{labels.health}<div className="mt-1 flex items-center gap-1.5 text-sm text-ui-ink"><span className={`h-2 w-2 rounded-full ${healthDotClass(selectedInstance)}`} />{healthText(selectedInstance)}</div></div>
                 <div>{labels.uptime}<div className="mt-1 text-sm text-ui-ink">{selectedInstance.status === 'running' ? formatUptime(selectedInstance.startTime) : '—'}</div></div>

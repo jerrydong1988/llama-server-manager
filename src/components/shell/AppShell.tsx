@@ -1,6 +1,8 @@
-import { useEffect, useRef, type ComponentType, type ReactNode } from 'react'
-import { AlertTriangle, Download, Languages, LoaderCircle, Moon, RefreshCw, Search, Sun, Menu } from 'lucide-react'
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Bell, Download, Languages, LoaderCircle, Moon, PanelLeft, RefreshCw, Search, Sun, Menu } from 'lucide-react'
 import appIconUrl from '../../../src-tauri/icons/128x128.png'
+import { useI18n } from '../../i18n'
+import { getNavigationCopy } from '../../i18n/navigation'
 import type { AppUpdateInfo } from '../../hooks/useAppUpdater'
 import { Button, IconButton, joinClassNames } from '../ui'
 import { WorkspaceActionsProvider, WorkspaceFloatingActionsHost } from './WorkspaceActions'
@@ -13,6 +15,7 @@ export type ShellNavigationItem = {
   icon: NavIcon
   badge?: { value: number; label: string }
   separator?: boolean
+  group?: 'services' | 'monitoring' | 'assets'
 }
 
 export type ShellStatusChip = {
@@ -89,6 +92,15 @@ export function AppShell({
   guidePanel?: ReactNode
   children: ReactNode
 }) {
+  const { lang } = useI18n()
+  const copy = getNavigationCopy(lang)
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem('compactNavigation') === 'true' } catch { return false }
+  })
+  const toggleNavigation = () => {
+    setCompact(!compact)
+    try { localStorage.setItem('compactNavigation', String(!compact)) } catch { /* session only */ }
+  }
   const activeItem = navigation.find(item => item.id === activeId) || navigation[0]
   const activeNavRef = useRef<HTMLButtonElement | null>(null)
 
@@ -97,7 +109,7 @@ export function AppShell({
   }, [activeId])
 
   return (
-    <div className="app-shell shell-layout">
+    <div className="app-shell shell-layout" data-compact-nav={compact || immersiveContent} data-page={activeId}>
       <aside className="app-sidebar console-chrome shell-sidebar" aria-label={navigationLabel}>
         <div className="shell-brand">
           <img src={appIconUrl} alt="" />
@@ -118,6 +130,7 @@ export function AppShell({
             const badge = item.badge && item.badge.value > 0 ? item.badge : null
             const description = badge ? `${badge.label} ${badge.value}` : undefined
             return <div key={item.id}>
+              {item.group && <div className="shell-group">{copy[item.group]}</div>}
               {item.separator && <div className="shell-divider" aria-hidden="true" />}
               <button ref={active ? activeNavRef : undefined} type="button" className="shell-nav-item" data-nav-id={item.id}
                 aria-current={active ? 'page' : undefined} aria-label={item.name} aria-description={description}
@@ -137,10 +150,16 @@ export function AppShell({
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {!immersiveContent && <header className="shell-header console-chrome">
-          <div className="shell-heading">
+          <IconButton className="shell-collapse" label={compact ? copy.expand : copy.collapse}
+            onClick={toggleNavigation} icon={<PanelLeft size={17} />} />
+          <div className="shell-heading" title={pageDescription}>
             <h1>{activeItem?.name || appTitle}</h1>
-            {pageDescription && <p>{pageDescription}</p>}
+            {pageDescription && <p className="sr-only">{pageDescription}</p>}
           </div>
+          <button type="button" className="shell-command" aria-label={commandLabel} title={commandLabel}
+            onClick={onOpenCommandCenter}>
+            <Search size={15} aria-hidden="true" /><span>{commandLabel}</span><kbd>Ctrl K</kbd>
+          </button>
           <div className="shell-summary">
             {statusChips.map(chip => <span key={chip.label}><b>{chip.value}</b> {chip.label}</span>)}
           </div>
@@ -156,10 +175,9 @@ export function AppShell({
               {updateInfo.busy && updateInfo.source === 'github' && 'GitHub '}
               {updateInfo.busy && updateInfo.progress != null ? `${updateInfo.progress}%` : `v${updateInfo.latest_version}`}
             </Button>}
-            <IconButton label={commandLabel} icon={<Search size={16} />} onClick={onOpenCommandCenter} className="shell-icon" />
             <button type="button" title={attentionLabel} aria-label={attentionLabel} onClick={onOpenCommandCenter}
               className={joinClassNames('console-btn shell-attention', attentionCount > 0 && 'has-alert')}>
-              <AlertTriangle size={15} /><span>{attentionCount}</span>
+              <Bell size={16} />{attentionCount > 0 && <span>{attentionCount}</span>}
             </button>
             <Button size="sm" onClick={onToggleLanguage} title={languageTitle} icon={<Languages size={15} />}>{languageLabel}</Button>
             <IconButton label={darkModeTitle} icon={darkMode ? <Sun size={16} /> : <Moon size={16} />} onClick={onToggleDarkMode} className="shell-icon" />
@@ -169,7 +187,7 @@ export function AppShell({
           <div data-workspace-content className="relative flex min-h-0 flex-1 flex-col">
             <div data-workspace-scroll className={joinClassNames('console-page min-h-0 flex-1 bg-ui-canvas text-ui-ink', constrainContent ? 'overflow-hidden' : 'overflow-y-auto')}>
               <div className={joinClassNames(constrainContent ? 'flex h-full min-h-0 flex-col' : 'min-h-full',
-                !immersiveContent && 'px-4 py-4 sm:px-5', !immersiveContent && !wideContent && 'mx-auto w-full max-w-[1480px]')}>
+                !immersiveContent && 'px-4 py-4 sm:px-5', !immersiveContent && !wideContent && 'mx-auto w-full max-w-[1680px]')}>
                 {children}
               </div>
             </div>

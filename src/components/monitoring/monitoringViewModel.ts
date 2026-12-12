@@ -274,7 +274,7 @@ export function buildFleetThroughputSeries(
     : frame.workload !== 'inference'
   const reading = (frame: MonitoringFrame) => {
     const value = !primaryIsInference && vectorMetric === 'items' ? frame.itemsPerSecond : frame.throughput
-    return frame.state === 'unavailable' || value == null || !Number.isFinite(value) ? null : Math.max(value, 0)
+    return frame.state === 'unavailable' || frame.state === 'warming' || value == null || !Number.isFinite(value) ? null : Math.max(value, 0)
   }
   const representedIds = new Set(representativeFrames.map(frame => frame.instanceId))
   const expectedInstanceIds = new Set([
@@ -328,7 +328,8 @@ export function buildFleetThroughputSeries(
     ? currentValues.reduce((total, frame) => total + (reading(frame) ?? 0), 0)
     : null
   const vectorItemsPerSecond = currentFrames
-    .filter(frame => frame.workload !== 'inference')
+    .filter(frame => frame.workload !== 'inference' && frame.state !== 'warming' && frame.state !== 'unavailable'
+      && (now == null || (frame.ts <= now + 1000 && now - frame.ts <= 8000)))
     .reduce((total, frame) => total + Math.max(frame.itemsPerSecond || 0, 0), 0)
   return {
     mode,
@@ -384,9 +385,9 @@ export function buildResourceSignals(options: {
   const percentHistory = (selector: (sample: SystemMetricsSample) => number | null) => (
     resourceHistory.map(selector)
   )
-  const cpuValue = validNumber(options.system?.system_cpu_percent ?? options.system?.cpu_percent)
+  const cpuValue = validNumber(options.system?.system_cpu_percent)
   const gpuValue = validNumber(options.system?.gpu_percent)
-  const memoryUsed = validNumber(options.system?.system_memory_used_mb ?? options.system?.memory_mb)
+  const memoryUsed = validNumber(options.system?.system_memory_used_mb)
   const memoryTotal = validNumber(options.system?.system_memory_total_mb)
   const memoryValue = memoryUsed != null && memoryTotal != null && memoryTotal > 0
     ? (memoryUsed / memoryTotal) * 100
@@ -404,7 +405,7 @@ export function buildResourceSignals(options: {
       value: cpuValue,
       detail: cpuValue == null ? '--' : `${options.labels.system} ${Math.round(cpuValue)}%`,
       tone: cpuValue != null && cpuValue >= 85 ? 'amber' : 'blue',
-      sparkline: percentHistory(sample => validNumber(sample.system_cpu_percent ?? sample.cpu_percent)),
+      sparkline: percentHistory(sample => validNumber(sample.system_cpu_percent)),
     },
     {
       id: 'gpu',
@@ -425,7 +426,7 @@ export function buildResourceSignals(options: {
         : '--',
       tone: memoryValue != null && memoryValue >= 90 ? 'red' : 'violet',
       sparkline: percentHistory(sample => {
-        const used = validNumber(sample.system_memory_used_mb ?? sample.memory_mb)
+        const used = validNumber(sample.system_memory_used_mb)
         const total = validNumber(sample.system_memory_total_mb)
         return used != null && total != null && total > 0 ? (used / total) * 100 : null
       }),

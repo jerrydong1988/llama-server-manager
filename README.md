@@ -106,9 +106,9 @@ In Routes & instances, select the public model name in the relevant row to chang
 
 ### 性能监控 / Performance Monitoring
 
-“实时概览”显示最近五分钟的趋势。展开“解码速度”并选择“预填充速度”，即可查看已完成请求的加权均速、实例实时速率和任务实时速率。大屏汇总服务健康与吞吐，驱动可提供时显示本机 GPU 温度和功率。
+实时概览把解码速度与预填充速度放在同一时间轴上，支持按采样点查读。选择「预填充速度」可分别查看请求加权均速、实例计数器与任务实时速率。大屏显示逐实例吞吐、队列和主机资源，点击实例名称即可进入单实例分析。
 
-Live overview shows the last five minutes. Open Decode speed and select Prefill speed for a weighted rate across completed requests, live instance counters or live task readings. The monitoring wall shows fleet health and throughput alongside host GPU temperature and power when the driver supplies them.
+Live overview aligns decode and prefill on a shared timeline. Inspect individual samples or select Prefill speed for weighted request timings, instance counters and live task rates. The wall combines per-instance throughput and queues with host resources. Select an instance name for a closer look.
 
 查看 CPU、内存、GPU、显存、历史会话和诊断建议；生成模型分别显示 Prefill 输入速度、Decode 输出 tokens/s 与 slots，Embedding 输入 tokens/s、向量项/s，Reranker 输入 tokens/s、文档项/s。任务日志覆盖直连请求和应用内流量，代理请求统计补充 HTTP 请求数、耗时和失败率；未取得的来源会明确显示为不可用。
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Activity, CheckCircle2 } from 'lucide-react'
+import { Activity } from 'lucide-react'
+import { useI18n } from '../../i18n'
+import { getMonitorWorkspaceCopy } from '../../i18n/monitorWorkspace'
 import type { ModelWorkload, RunningInferenceTask } from '../../store/types'
 import { Badge, joinClassNames } from '../ui'
 import { clampPercent, formatCompactNumber, formatDuration, formatRate } from './monitoringFormat'
@@ -220,7 +222,7 @@ export function TrendChart({
     )
   }
 
-  const height = sharedTimeAxis ? 132 : kind === 'points' ? 176 : 260
+  const height = sharedTimeAxis ? 132 : kind === 'points' ? 146 : 260
   const chartPaddingTop = 18
   const chartPaddingBottom = points && !sharedTimeAxis ? 30 : 12
   const axis = buildChartAxis(safeValues)
@@ -253,7 +255,7 @@ export function TrendChart({
 
   return (
     <div data-chart-kind={kind} className={joinClassNames('grid grid-cols-[3rem_minmax(0,1fr)] overflow-hidden rounded-lg border border-ui-line bg-ui-inset', className)}>
-      <div className="relative text-right font-mono text-[11px] tabular-nums text-ui-muted" aria-hidden="true">
+      <div className="relative text-right text-xs tabular-nums text-ui-muted" aria-hidden="true">
         {descendingTicks.map(tick => <span key={tick} data-tick={tick} className="absolute right-2" style={{ top: yAt(tick), transform: 'translateY(-50%)' }}>{valueFormatter(tick)}</span>)}
       </div>
       <div ref={plot} className="relative min-w-0 border-l border-ui-line">
@@ -261,7 +263,7 @@ export function TrendChart({
         <svg viewBox={`0 0 ${width} ${height}`} style={{ height }} className={joinClassNames('w-full', toneText[tone])} preserveAspectRatio="none" aria-hidden="true">
           {axis.ticks.map(tick => {
             const y = yAt(tick)
-            return <line key={tick} x1="0" y1={y} x2={width} y2={y} stroke="currentColor" className="text-ui-body" strokeWidth="1" strokeDasharray="5 7" />
+            return <line key={tick} x1="0" y1={y} x2={width} y2={y} stroke="currentColor" className="text-ui-line" strokeWidth="1" strokeDasharray="5 5" />
           })}
           {dots.map((point, index) => (
             <circle key={index} cx={point.x} cy={point.y} r={4} fill="currentColor">
@@ -276,7 +278,7 @@ export function TrendChart({
         </svg>
         {!safeValues.length && <span className="absolute inset-0 flex items-center justify-center text-xs text-ui-muted">{emptyText}</span>}
         {points && !sharedTimeAxis ? (
-          <div className="pointer-events-none absolute inset-x-2 bottom-1 flex justify-between font-mono text-[10px] tabular-nums text-ui-muted" aria-hidden="true">
+          <div className="pointer-events-none absolute inset-x-2 bottom-1 flex justify-between text-xs tabular-nums text-ui-muted" aria-hidden="true">
             <span>{formatTimeLabel(domainStart)}</span>
             <span>{formatTimeLabel(domainEnd)}</span>
           </div>
@@ -404,22 +406,23 @@ export function ComparisonTable({
 }: {
   rows: Array<{ metric: string; current: string; baseline: string; delta?: string; tone?: SignalTone }>
 }) {
-  if (rows.length === 0) {
-    return (
-      <div className="flex min-h-[110px] items-center justify-center rounded-lg border border-dashed border-ui-line text-sm text-ui-muted">
-        <CheckCircle2 className="mr-2 h-4 w-4" />
-        --
-      </div>
-    )
-  }
+  const { lang } = useI18n()
+  const copy = getMonitorWorkspaceCopy(lang)
+  if (rows.length === 0) return null
 
   return (
-    <div className="overflow-hidden rounded-lg border border-ui-line">
-      <table className="w-full table-fixed text-left text-sm">
+    <div className="comparison-table">
+      <table>
+        <thead>
+          <tr>
+            {[copy.metric, copy.chosenSession, copy.baseline, copy.change].map(name =>
+              <th scope="col" key={name}>{name}</th>)}
+          </tr>
+        </thead>
         <tbody className="divide-y divide-ui-line">
           {rows.map(row => (
             <tr key={row.metric}>
-              <td className="px-3 py-2 text-xs text-ui-muted">{row.metric}</td>
+              <th scope="row">{row.metric}</th>
               <td className="px-3 py-2 font-medium text-ui-ink">{row.current}</td>
               <td className="px-3 py-2 text-ui-body">{row.baseline}</td>
               <td className={joinClassNames('px-3 py-2 text-right text-xs font-medium', toneText[row.tone || 'slate'])}>{row.delta || '--'}</td>

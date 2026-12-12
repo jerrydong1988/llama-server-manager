@@ -36,9 +36,9 @@ for (const dark of [false, true]) {
     if ((await page.locator('html').evaluate((el) => el.classList.contains('dark'))) !== dark) {
       await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
     }
-    const canvas = dark ? 'rgb(14, 17, 19)' : 'rgb(249, 250, 251)'
-    const surface = dark ? 'rgb(22, 26, 29)' : 'rgb(255, 255, 255)'
-    const inset = dark ? 'rgb(29, 34, 38)' : 'rgb(243, 245, 246)'
+    const canvas = dark ? 'rgb(11, 16, 25)' : 'rgb(242, 245, 250)'
+    const surface = dark ? 'rgb(19, 27, 40)' : 'rgb(255, 255, 255)'
+    const inset = dark ? 'rgb(26, 36, 52)' : 'rgb(244, 247, 251)'
     const nav = page.locator('[data-nav-id]')
     const tabs = await nav.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-nav-id')!))
     expect(tabs).toHaveLength(13)
@@ -97,7 +97,10 @@ for (const missing of [false, true]) {
     await page.locator('.monitor-records tbody button').first().click()
     await expect(page.locator('.monitor-record-detail')).toContainText('#784')
     await page.getByRole('button', { name: '历史会话', exact: true }).click()
-    await expect(page.locator('.monitor-records')).toContainText('峰值显存')
+    await expect(page.locator('.session-history')).toContainText('峰值显存')
+    await expect(page.locator('.session-report')).toContainText('尚无同模型、配置、引擎和后端的历史会话')
+    await expect(page.locator('.session-report .comparison-table')).toHaveCount(0)
+    await expect(page.locator('.monitor-records:not(.session-history) tbody tr')).toHaveCount(3)
     await page.locator('.monitor-actions').getByRole('button', { name: '大屏模式' }).click()
     await expect(page.locator('[data-wall-sensor=temperature]')).toContainText(
       missing ? '传感器未上报' : '48',
