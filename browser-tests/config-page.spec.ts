@@ -451,7 +451,7 @@ test('repairing reviewed multi-slot retention preserves its qualified topology',
   expect(config).toMatchObject({ parallel: 4, cache_idle_slots: false, cache_ram: 256 })
 })
 
-test('idle checkpoint and longer-prefix retention are explicit saved policies', async ({ page }) => {
+test('idle checkpoint and longer-prefix retention are explicit saved policies', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 900 })
   await openConfiguration(page, 'checkpoint-requirements')
   const panel = page.locator('#config-checkpoint')
@@ -469,7 +469,7 @@ test('idle checkpoint and longer-prefix retention are explicit saved policies', 
   await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance'].kv_checkpoint)).toMatchObject({
     idle_save_seconds: 5, preserve_longer: true, auto_save: true,
   })
-  await panel.screenshot({ path: 'test-results/checkpoint-idle-zh-1024.png' })
+  await panel.screenshot({ path: testInfo.outputPath('checkpoint-idle-zh-1024.png') })
 })
 
 test('search navigation, change review, emission preview, and save use the mock backend', async ({ page }) => {
@@ -749,7 +749,7 @@ test('an empty managed alias becomes a visible safe API identifier', async ({ pa
 })
 
 
-test('local checkpoint admission requires an explicit isolated test, not only an opt-in', async ({ page }) => {
+test('local checkpoint admission requires an explicit isolated test, not only an opt-in', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 900 })
   await openConfiguration(page, 'checkpoint-local-validation')
   const panel = page.locator('#config-checkpoint')
@@ -759,7 +759,7 @@ test('local checkpoint admission requires an explicit isolated test, not only an
   await panel.getByRole('button', { name: '运行隔离验证', exact: true }).click()
   await expect(panel.getByText('本机自检通过（实验性）', { exact: true })).toBeVisible()
   await expect(panel.getByText('可使用受管检查点', { exact: true })).toBeVisible()
-  await panel.screenshot({ path: 'test-results/checkpoint-local-validation-zh-1024.png' })
+  await panel.screenshot({ path: testInfo.outputPath('checkpoint-local-validation-zh-1024.png') })
 })
 
 test('failed local checkpoint validation leaves the combination unqualified', async ({ page }) => {

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { marked } from 'marked'
 import { open as openExternal } from '@tauri-apps/plugin-shell'
-import { ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Compass, PlayCircle } from 'lucide-react'
+import { ArrowUp, Search, CheckCircle2, ChevronDown, Circle, Compass, PlayCircle } from 'lucide-react'
 import { useAppStore } from '../store'
 import { formatMessage, useI18n } from '../i18n'
 import { getGuideLabels } from '../i18n/pageLabels'
-import { Button, InsetSurface, Surface } from './ui'
+import { Button, InsetSurface, Surface, TextInput } from './ui'
 import { guideReadingPosition, useGuideTourStore } from './guide/guideTourStore'
 import { getGuideTourCopy } from '../i18n/guideTourCopy'
 
@@ -114,6 +114,8 @@ export default function GuidePage() {
   const sysMetrics = useAppStore((state) => state.sysMetrics)
   const [html, setHtml] = useState('')
   const [toc, setToc] = useState<{ id: string; title: string }[]>([])
+  const [query, setQuery] = useState('')
+  const filteredToc = toc.filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()))
   const [activeSectionId, setActiveSectionId] = useState('')
   const [isChecklistOpen, setIsChecklistOpen] = useState(guideReadingPosition.checklistOpen)
   const [showBackToTop, setShowBackToTop] = useState(false)
@@ -230,7 +232,7 @@ export default function GuidePage() {
     } else if (itemBounds.bottom > containerBounds.bottom) {
       container.scrollTop += itemBounds.bottom - containerBounds.bottom + 4
     }
-  }, [activeSectionId])
+  }, [activeSectionId, query])
 
   const handleTocClick = (id: string) => {
     const container = scrollContainerRef.current
@@ -271,16 +273,7 @@ export default function GuidePage() {
     <div className="relative flex min-w-0 flex-1 overflow-hidden">
       <aside className="flex w-[260px] shrink-0 overflow-hidden border-r border-ui-line bg-ui-canvas p-3 2xl:w-[300px] 2xl:p-4">
         <Surface className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
-          <div className="mb-4 flex shrink-0 items-center gap-3">
-            <div className="rounded-lg border border-ui-line bg-ui-selected p-3 text-ui-action-ink">
-              <BookOpen className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-lg font-semibold text-ui-ink">{labels.guide}</h2>
-              <p className="mt-1 text-sm leading-5 text-ui-muted">{labels.subtitle}</p>
-            </div>
-          </div>
-
+          <h2 className="sr-only">{labels.guide}</h2>
           <Button
             onClick={() => startTour('setup')}
             variant="primary"
@@ -346,8 +339,17 @@ export default function GuidePage() {
               <Compass className="h-3.5 w-3.5" />
               {labels.contents}
             </div>
+            <TextInput type="search" value={query} placeholder={labels.searchChapters}
+              aria-label={labels.searchChapters} className="mb-2 shrink-0"
+              leadingIcon={<Search size={15} />} onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape') setQuery('')
+                if (e.key === 'Enter' && filteredToc.length) handleTocClick(filteredToc[0].id)
+              }} />
             <div ref={tocScrollRef} data-guide-toc className="min-h-24 flex-1 space-y-1 overflow-y-auto pr-1">
-              {toc.map((item) => (
+              {filteredToc.length === 0 && <p className="px-2 py-4 text-sm text-ui-muted">{labels.noChapters}</p>}
+              {filteredToc.map((item) => (
                 <button
                   key={item.id}
                   ref={(element) => {
@@ -377,7 +379,7 @@ export default function GuidePage() {
         data-guide-scroll
         className="min-w-0 flex-1 overflow-y-auto bg-ui-canvas px-4 py-5 sm:px-6 2xl:px-8 2xl:py-6"
       >
-        <Surface className="mx-auto max-w-5xl p-5 sm:p-8">
+        <Surface className="guide-article mx-auto max-w-5xl p-5 sm:p-8">
           <div
             ref={contentRef}
             className="guide-content prose max-w-none text-ui-body dark:prose-invert"

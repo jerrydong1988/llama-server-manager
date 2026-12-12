@@ -216,7 +216,7 @@ export default function StorageMaintenance() {
     const isWebview = group.id === 'webview-cache'
     const blockedByRunning = group.id === 'private-scratch' && (inventory?.runningInstanceCount || 0) > 0
     return (
-      <Surface key={group.id} data-storage-group={group.id} className="min-w-0 p-5">
+      <Surface key={group.id} data-storage-group={group.id} className="min-w-0 p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="font-semibold text-ui-ink">{copy.title}</h3>
@@ -274,13 +274,12 @@ export default function StorageMaintenance() {
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6 pb-8">
-      <Surface className="p-6">
-        <SectionHeader
-          title={labels.title}
-          description={labels.description}
-          action={<Button onClick={() => void load()} disabled={loading || busy !== ''} icon={<RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />}>{labels.refresh}</Button>}
-        />
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label={labels.title}>
+        <div className="workbench-toolbar">
+          <p className="min-w-0 text-sm text-ui-muted">{labels.description}</p>
+          <Button onClick={() => void load()} disabled={loading || busy !== ''} icon={<RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />}>{labels.refresh}</Button>
+        </div>
+        <div className="mt-4 workbench-totals">
           <MetricCard label={labels.reclaimableItems} value={eligibleItems} icon={<Archive className="h-5 w-5" />} />
           <MetricCard label={labels.reclaimableBytes} value={formatBytes(eligibleBytes)} icon={<HardDrive className="h-5 w-5" />} />
           <MetricCard label={labels.telemetrySize} value={formatBytes(inventory?.telemetry.totalBytes || 0)} icon={<Database className="h-5 w-5" />} />
@@ -288,16 +287,16 @@ export default function StorageMaintenance() {
         </div>
         {feedback ? <div className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">{feedback}</div> : null}
         {error ? <div className="mt-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">{error}</div> : null}
-      </Surface>
+      </section>
 
       <section>
         <SectionHeader title={labels.managerTitle} description={labels.managerDescription} />
-        <div className="mt-4 grid gap-4 xl:grid-cols-2">{managerGroups.map(renderGroup)}</div>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">{managerGroups.map(renderGroup)}</div>
       </section>
 
       <section>
         <SectionHeader title={labels.platformTitle} description={labels.platformDescription} />
-        <div className="mt-4 grid gap-4 xl:grid-cols-2">{platformGroups.map(renderGroup)}</div>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">{platformGroups.map(renderGroup)}</div>
       </section>
 
       <Surface className="p-6">

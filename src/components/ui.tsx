@@ -37,7 +37,7 @@ export function MetricCard({
   value,
   icon,
   tone,
-  valueClassName = 'text-3xl',
+  valueClassName = '',
 }: {
   label: string
   value: ReactNode
@@ -46,25 +46,13 @@ export function MetricCard({
   valueClassName?: string
 }) {
   return (
-    <Surface className="p-5">
-      <div className="flex items-start justify-between">
-        <div className="min-w-0">
-          <p className="text-sm text-ui-muted">{label}</p>
-          <p className={`mt-3 truncate font-semibold text-ui-ink ${valueClassName}`} title={typeof value === 'string' ? value : undefined}>
-            {value}
-          </p>
-        </div>
-        {icon ? (
-          <div className={`rounded-lg border p-3 ${tone || 'border-ui-line bg-ui-inset text-ui-body'}`}>
-            {icon}
-          </div>
-        ) : (
-          <div className={`rounded-lg border px-3 py-2 text-xs ${tone || 'border-ui-line bg-ui-inset text-ui-body'}`}>
-            {label}
-          </div>
-        )}
-      </div>
-    </Surface>
+    <div className="console-metric">
+      <span>{icon}{label}</span>
+      <strong className={joinClassNames(valueClassName, tone)}
+        title={typeof value === 'string' ? value : undefined}>
+        {value}
+      </strong>
+    </div>
   )
 }
 

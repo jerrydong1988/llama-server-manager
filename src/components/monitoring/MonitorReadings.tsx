@@ -1,229 +1,167 @@
-import { Activity, ChevronDown, Layers, Thermometer, Zap } from 'lucide-react'
-import type { MonitorCopy } from '../../i18n/monitorWorkspace'
-import type { SystemMetrics, SystemMetricsSample } from '../../store/types'
+import { useId, useState, type KeyboardEvent } from 'react'
+import { useI18n } from '../../i18n'
+import { getMonitorWorkspaceCopy } from '../../i18n/monitorWorkspace'
+import { buildChartAxis } from './monitoringViewModel'
 import { formatTime } from './monitoringFormat'
+import { FIVE_MINUTES, numberText, trendSegments, type Reading, type ReadingPoint } from './readingModel'
+import './timeline.css'
 
-export type ReadingPoint = { ts: number; value: number | null; state?: string }
-export type Reading = {
-  id: 'speed' | 'memory' | 'temperature' | 'power'
-  label: string
-  value: number | null
-  unit: string
-  detail: string
-  points: ReadingPoint[]
-  digits?: number
-}
-export const FIVE_MINUTES = 300_000
-
-export function numberText(value: number | null | undefined, digits = 1) {
-  return value == null || !Number.isFinite(value)
-    ? '—'
-    : value.toLocaleString(undefined, { maximumFractionDigits: digits })
-}
-
-export function currentHost(system: SystemMetrics | null, history: SystemMetricsSample[], now: number) {
-  const last = history[history.length - 1]
-  return last && now - last.ts <= 15_000 ? system : null
-}
-
-export function hostReadings(
-  system: SystemMetrics | null,
-  history: SystemMetricsSample[],
-  now: number,
-  copy: MonitorCopy,
-) {
-  const current = currentHost(system, history, now)
-  const recent = history.filter(
-    (s) =>
-      s.ts >= now - FIVE_MINUTES &&
-      s.ts <= now &&
-      s.gpu_name === system?.gpu_name &&
-      s.gpu_vendor === system?.gpu_vendor,
-  )
-  const sources = (read: (s: SystemMetrics) => number | null | undefined) =>
-    recent.map((s) => ({ ts: s.ts, value: read(s) ?? null }))
-  const nvidia = system?.gpu_vendor === 'NVIDIA'
-  const tempPoints = sources((s) => s.gpu_temperature_c)
-  const temps = tempPoints.flatMap((p) => (p.value == null ? [] : [p.value]))
-  const used = current?.vram_used_mb
-  const temp = current?.gpu_temperature_c
-  const power = current?.gpu_power_w
-  const memory: Reading = {
-    id: 'memory',
-    label: copy.memory,
-    value: used == null ? null : used / 1024,
-    unit: current?.vram_total_mb ? '/ ' + numberText(current.vram_total_mb / 1024) + ' GB' : 'GB',
-    detail: copy.gpuLoad + ' ' + numberText(current?.gpu_percent) + (current?.gpu_percent == null ? '' : '%'),
-    points: sources((s) => (s.vram_used_mb == null ? null : s.vram_used_mb / 1024)),
+function nearestIndex(points: ReadingPoint[], ts: number) {
+  let a = 0, b = points.length - 1
+  while (a < b) {
+    const mid = (a + b) >>> 1
+    if (points[mid].ts < ts) a = mid + 1
+    else b = mid
   }
-  const temperature: Reading = {
-    id: 'temperature',
-    label: copy.temperature,
-    value: temp ?? null,
-    unit: '°C',
-    digits: 0,
-    detail: temp == null ? copy.missing : copy.peak + ' ' + numberText(Math.max(...temps), 0) + ' °C',
-    points: tempPoints,
-  }
-  const wattage: Reading = {
-    id: 'power',
-    label: copy.power,
-    value: power ?? null,
-    unit: 'W',
-    detail: power == null ? copy.missing : nvidia ? copy.nvmlPower : 'AMD ADLX · GPUPower',
-    points: sources((s) => s.gpu_power_w),
-  }
-  return { memory, temperature, power: wattage }
+  return a && ts - points[a - 1].ts < points[a].ts - ts ? a - 1 : a
 }
 
-export function MonitorTrace({
-  reading,
-  end,
-  compact = false,
-  empty,
-}: {
+function tickText(n: number) {
+  return n >= 1000 ? numberText(n / 1000, 2) + 'k' : numberText(n, Math.abs(n) >= 100 ? 1 : 2)
+}
+
+type TraceProps = {
   reading: Reading
+  secondary?: Reading
   end: number
+  span?: number
+  empty: string
+  showIdle?: boolean
   compact?: boolean
-  empty: string
-}) {
-  const start = end - FIVE_MINUTES
-  const points = reading.points.filter((p) => p.ts >= start && p.ts <= end)
-  const values = points.flatMap((p) =>
-    p.value != null && Number.isFinite(p.value) && p.state !== 'idle' ? [p.value] : [],
-  )
-  if (!values.length)
-    return (
-      <div className={compact ? 'monitor-trace-empty small' : 'monitor-trace-empty'}>{!compact && empty}</div>
-    )
-  const high = Math.max(1, ...values) * 1.06
-  const low = compact ? Math.min(0.9 * Math.min(...values), high - 1) : Math.min(0, ...values)
-  const partials: Array<[number, number]> = []
-  const segments: Array<Array<[number, number]>> = []
-  let segment: Array<[number, number]> = []
-  let lastTs = 0
-  for (const point of points) {
-    if (
-      point.value == null ||
-      !Number.isFinite(point.value) ||
-      point.state === 'idle' ||
-      point.state === 'partial' ||
-      (lastTs && point.ts - lastTs > 22_500)
-    ) {
-      if (segment.length) segments.push(segment)
-      segment = []
-    }
-    if (point.value != null && Number.isFinite(point.value) && point.state !== 'idle') {
-      const coordinate: [number, number] = [
-        ((point.ts - start) / FIVE_MINUTES) * 500,
-        48 - ((point.value - low) / (high - low)) * 45,
-      ]
-      if (point.state === 'partial') partials.push(coordinate)
-      else segment.push(coordinate)
-    }
-    lastTs = point.ts
-  }
-  if (segment.length) segments.push(segment)
-  return (
-    <div className={compact ? 'monitor-trace small' : 'monitor-trace'} data-color={reading.id}>
-      {!compact && (
-        <div className="monitor-y" aria-hidden="true">
-          <span>{numberText(high, 0)}</span>
-          <span>{numberText(low, 0)}</span>
-        </div>
-      )}
-      <svg
-        viewBox="0 0 500 50"
-        preserveAspectRatio="none"
-        role={compact ? undefined : 'img'}
-        aria-hidden={compact || undefined}
-        aria-label={compact ? undefined : reading.label}
-      >
-        {!compact &&
-          [3, 25, 48].map((y) => (
-            <line
-              key={y}
-              x1="0"
-              x2="500"
-              y1={y}
-              y2={y}
-              className="monitor-grid-line"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        {partials.map(([x,y],i) => <circle key={i} data-partial cx={x} cy={y} r="1.7" fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" />)}
-        {segments.map((group, i) => {
-          const path = group.map((p) => p.join(',')).join(' ')
-          return (
-            <g key={i}>
-              {group.length === 1 ? (
-                <circle cx={group[0][0]} cy={group[0][1]} r="1.3" fill="currentColor" />
-              ) : (
-                <>
-                  <polygon
-                    points={group[0][0] + ',49 ' + path + ' ' + group[group.length - 1][0] + ',49'}
-                    fill="currentColor"
-                    opacity=".09"
-                  />
-                  <polyline
-                    points={path}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                </>
-              )}
-            </g>
-          )
-        })}
-      </svg>
-      {!compact && (
-        <div className="monitor-x">
-          <span>{formatTime(start)}</span>
-          <span>{formatTime(end)}</span>
-        </div>
-      )}
-    </div>
-  )
 }
 
-const icons = { speed: Activity, memory: Layers, temperature: Thermometer, power: Zap }
-export function ReadingTile({
-  reading,
-  open,
-  toggle,
-  end,
-  empty,
-}: {
-  reading: Reading
-  open: boolean
-  toggle: () => void
-  end: number
-  empty: string
-}) {
-  const Icon = icons[reading.id]
+// SVG lines use a normalised viewport, but markers are drawn in screen pixels.
+// A partial observation is never connected to a complete rate.
+export function MonitorTrace({ reading, secondary, end, span = FIVE_MINUTES, empty, showIdle = false, compact = false }: TraceProps) {
+  const { lang } = useI18n()
+  const copy = getMonitorWorkspaceCopy(lang)
+  const id = useId()
+  const [inspection, setInspection] = useState<number | null>(null)
+  const start = end - span
+  const points = reading.points.filter(p => p.ts >= start && p.ts <= end)
+  const inputs = secondary?.points.filter(p => p.ts >= start && p.ts <= end) ?? []
+  const gap = reading.id === 'speed' || reading.id === 'input' ? 8000 : 15_000
+  const { groups, partial } = trendSegments(points, gap, showIdle)
+  const values = [...groups.flat(), ...partial].map(p => p.value!)
+  const high = buildChartAxis(values).max
+  const low = Math.min(0, ...values)
+  const scale = high - low
+  const inputBars = inputs.filter(p => p.value != null && p.value > 0 && Number.isFinite(p.value))
+  const barMax = buildChartAxis(inputBars.map(p => p.value!)).max
+  const x = (p: ReadingPoint) => ((p.ts - start) / span * 100)
+  const y = (p: ReadingPoint) => (high - p.value!) / scale * 100
+  const current = points[points.length - 1]
+  const index = inspection != null && points.length ? nearestIndex(points, inspection) : -1
+  const cursor = index >= 0 ? points[index] : null
+  const input = cursor && inputs.length ? inputs[nearestIndex(inputs, cursor.ts)] : null
+  const showCursor = cursor && inspection != null && inspection >= start &&
+    Math.abs(cursor.ts - inspection) <= gap && !compact
+  const gaps = (series: ReadingPoint[]) => series.flatMap((p, i) => {
+    const next = series[i + 1]
+    const until = next?.ts ?? end
+    return p.value != null && until - p.ts <= gap ? [] :
+      [{ from: x(p), to: next ? x(next) : 100, ts: p.ts }]
+  })
+  const missing = compact ? [] : gaps(points)
+  const missingInput = compact ? [] : gaps(inputs)
+  const hasGap = missing.length + missingInput.length > 0
+  const aria = [reading.label, reading.unit, formatTime(start), formatTime(end)].join(' · ')
+  const text = (p: ReadingPoint, unit: string) =>
+    p.value == null ? copy.gaps : numberText(p.value, 2) + ' ' + unit +
+      (p.state === 'partial' ? ' · ' + copy.partial : p.state === 'idle' ? ' · ' + copy.phaseIdle : '')
+  const keyDown = (event: KeyboardEvent) => {
+    if (!points.length) return
+    const next: Record<string, number> = {
+      ArrowLeft: index < 0 ? points.length - 1 : Math.max(index - 1, 0),
+      ArrowRight: Math.min(index + 1, points.length - 1), Home: 0, End: points.length - 1,
+    }
+    if (event.key === 'Escape') setInspection(null)
+    else if (Object.prototype.hasOwnProperty.call(next, event.key)) {
+      event.preventDefault()
+      setInspection(points[next[event.key]].ts)
+    }
+  }
+
+  if (!values.length && !inputBars.length) return (
+    <div className="trace-empty" data-compact={compact}>{!compact && empty}</div>
+  )
+
   return (
-    <button
-      type="button"
-      className="monitor-tile"
-      data-reading={reading.id}
-      aria-expanded={open}
-      onClick={toggle}
-    >
-      <span className="monitor-tile-label">
-        <span>
-          <Icon size={15} />
-          {reading.label}
-        </span>
-        <ChevronDown size={14} />
-      </span>
-      <span className="monitor-value">
-        {numberText(reading.value, reading.digits)}
-        {reading.value != null && <small>{reading.unit}</small>}
-      </span>
-      <span className="monitor-note">{reading.detail}</span>
-      <MonitorTrace reading={reading} end={end} compact empty={empty} />
-    </button>
+    <div className="timeline" data-trace={reading.id} data-compact={compact}>
+      {!compact && <div className="trace-key">
+        <span><i />{reading.label} <small>{reading.unit}</small></span>
+        {secondary && <span><i className="bar-key" />{secondary.label} <small>{secondary.unit}</small></span>}
+        {(partial.length > 0 || inputBars.some(p => p.state === 'partial')) && <span><i className="partial-key" />{copy.partial}</span>}
+        {hasGap && <span className="gap-key"><i />{copy.gaps}</span>}
+      </div>}
+      <div className="trace-scope" role={compact ? undefined : 'group'}
+        aria-label={compact ? undefined : aria + '. ' + copy.chartKeys} tabIndex={compact ? undefined : 0}
+        onKeyDown={keyDown} onBlur={() => setInspection(null)}
+        onPointerLeave={() => setInspection(null)}
+        onPointerMove={compact ? undefined : event => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          const ts = start + span * Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+          const nearest = points[nearestIndex(points, ts)]
+          setInspection(nearest && Math.abs(ts - nearest.ts) <= gap ? nearest.ts : null)
+        }}>
+        <div className="trace-main">
+          {!compact && hasGap && <div className="trace-gaps" aria-hidden="true">
+            {missing.map(p => <i key={p.ts} style={{ left: p.from + '%', width: p.to - p.from + '%' }} />)}
+          </div>}
+          {!compact && [0, 1, 2, 3, 4].map(i => <div key={i} className="trace-level" data-zero={i === 4} style={{ top: i * 25 + '%' }}>
+            <span>{tickText(high - i * scale / 4)}</span>
+          </div>)}
+          <svg className="trace-drawing" width="100%" height="100%" role={compact ? undefined : 'img'}
+            aria-hidden={compact || undefined} aria-label={compact ? undefined : aria}>
+            <defs>
+              <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="currentColor" stopOpacity=".24" />
+                <stop offset="100%" stopColor="currentColor" stopOpacity=".015" />
+              </linearGradient>
+            </defs>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
+              {groups.map(group => {
+                if (group.length < 2) return null
+                const path = group.map(p => x(p).toFixed(3) + ',' + y(p).toFixed(3)).join(' ')
+                return <g key={group[0].ts}>
+                  <polygon points={x(group[0]) + ',100 ' + path + ' ' + x(group[group.length - 1]) + ',100'} fill={'url(#' + id + ')'} />
+                  <polyline points={path} fill="none" stroke="currentColor" strokeLinejoin="round"
+                    strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+                </g>
+              })}
+            </svg>
+            {groups.map(group => group.length === 1 &&
+              <circle key={group[0].ts} cx={x(group[0]) + '%'} cy={y(group[0]) + '%'} r={compact ? 1.5 : 2.4} fill="currentColor" />)}
+            {partial.map(p => <circle key={p.ts} data-partial cx={x(p) + '%'} cy={y(p) + '%'} r={compact ? 1.6 : 3}
+              fill="var(--ui-surface)" stroke="currentColor" strokeWidth="1.5" />)}
+            {!compact && current?.value != null && Number.isFinite(current.value) &&
+              current.state !== 'partial' && end - current.ts <= gap &&
+              <circle cx={x(current) + '%'} cy={y(current) + '%'} r="4.5" fill="currentColor" stroke="var(--ui-surface)" strokeWidth="2" />}
+          </svg>
+          {showCursor && cursor.value != null && Number.isFinite(cursor.value) &&
+            <i className="trace-dot" style={{ left: x(cursor) + '%', top: y(cursor) + '%' }} />}
+        </div>
+        {!compact && secondary && <div className="trace-bars" aria-label={secondary.label}>
+          {missingInput.length > 0 && <div className="trace-gaps" aria-hidden="true">
+            {missingInput.map(p => <i key={p.ts} style={{ left: p.from + '%', width: p.to - p.from + '%' }} />)}
+          </div>}
+          {inputBars.length ? <>
+            <span>{tickText(barMax)}</span>
+            {inputBars.map(p => <i key={p.ts} data-partial={p.state === 'partial' || undefined}
+              style={{ left: x(p) + '%', height: p.value! * 100 / barMax + '%' }} />)}
+          </> : <small>{inputs.some(p => p.value === 0) ? secondary.label + ' · 0 ' + secondary.unit : copy.noData}</small>}
+        </div>}
+        {!compact && <div className="trace-times" aria-hidden="true">
+          {[0, 1, 2, 3, 4].map(i => <span key={i}>{formatTime(start + span / 4 * i)}</span>)}
+        </div>}
+        {showCursor && <div className="trace-guide" style={{ left: x(cursor) + '%' }}>
+          <div role="status" className="trace-tooltip" data-align={x(cursor) > 50 ? 'end' : 'start'}>
+            <strong>{formatTime(cursor.ts)}</strong>
+            <span>{reading.label}　{text(cursor, reading.unit)}</span>
+            {input && cursor.ts === input.ts && secondary && <span>{secondary.label}　{text(input, secondary.unit)}</span>}
+          </div>
+        </div>}
+      </div>
+    </div>
   )
 }

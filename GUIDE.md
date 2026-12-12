@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.70 · Windows / macOS / Linux
+> v2.9.71 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -112,9 +112,9 @@ Explore Advanced Features separately covers the dashboard, downloads, clusters, 
 
 ### 界面导航 / Navigation
 
-左侧导航包括系统总览、模型仓库、下载管理、引擎管理、实例管理、参数配置、集群管理、实例路由、性能监控、监控大屏、服务器日志、存储维护和使用说明。路由使用统计位于实例路由内；后台任务位于顶部任务中心。「下载管理」末尾显示正在传输的文件数，「实例管理」末尾显示运行实例数。计数为零时隐藏。
+左侧导航分为「服务与路由」「监控与日志」「本地资源」。点击标题旁的侧栏按钮可收起导航，窄窗口会自动切为图标模式。实例管理和下载管理旁的数字分别表示正在运行的实例数和正在传输的文件数。Ctrl+K 打开任务中心。在使用说明的目录框输入中英文关键词，按 Enter 跳到首个匹配章节，按 Esc 清空搜索。
 
-The sidebar contains Dashboard, Model Repository, Downloads, Engines, Instances, Configuration, Cluster, Instance Routing, Performance, Monitoring Wall, Logs, Storage Maintenance, and Guide. Usage statistics is inside Instance Routing; background tasks is inside the header's task center. Downloads and Instances display the number of transferring files and running instances respectively while the count is positive.
+The sidebar groups services, observability and local assets. Collapse it with the button beside the page title. Narrow windows switch to icons automatically. The counters show running instances and active transfers. Ctrl+K opens Command Center. Search the guide by chapter name in either language, press Enter for the first result or Escape to clear.
 
 按 `Ctrl+K` 打开任务中心，在“常用操作”中跳转页面或操作资源，在“后台任务”中查看管理任务的进度与结果。`Ctrl+Enter` 启动或停止一个实例，`Ctrl+S` 保存配置。
 
@@ -133,11 +133,11 @@ Dashboard is the launch-time control surface. It shows system CPU, memory, and a
 ### 主要区域 / Main Areas
 
 - 资源总览显示 CPU、内存、GPU 和显存读数，以及运行实例、传输和排队数量。
-- “下一步建议”列出当前可处理的问题。实例列表可按状态、模型或引擎筛选，并直接启动或停止实例。
+- 资源下方会列出可处理的问题。选择「新建实例」直接打开表单。实例列表支持筛选和启停，点击实例名称可查看该实例的性能。
 - “今日路由概览”按 UTC 展示请求结果。底部的“资源统计”和“近期下载”汇总本地资源与传输进展。
 
 - Resource Overview shows CPU, RAM, GPU and VRAM readings with running instance, transfer and queue counts.
-- Next Steps lists actionable issues. Filter the instance list by state, model or engine and start or stop an instance from its row.
+- Follow the suggested actions below the resource meters. New Instance opens the creation form. Filter, start or stop services from the list, or select a name to inspect its performance.
 - Today's routing summary uses UTC. Resource counts and recent downloads appear together at the bottom.
 
 如果总览提示“未登记运行引擎”或“模型仓库为空”，先按提示按钮跳转并完成资源扫描，不要直接在实例页反复启动。
@@ -195,6 +195,10 @@ The file picker in Instance Management and Configuration uses the same repositor
 Downloads supports ModelScope and HuggingFace repository browsing, single or batch downloads, and persistent queue restoration after an app restart.
 
 ![下载队列、传输策略和仓库浏览 / Download queue, transfer policy, and repository browser](public/docs/guide/03-download-manager.png)
+
+顶部各项计数可以直接展开对应任务组并将焦点移到组标题。批量暂停、恢复与取消操作位于下方的批量工具栏。
+
+Select a count to expand that group and focus its heading. Bulk pause, resume and cancel are separate controls in the toolbar below.
 
 ### 浏览与下载 / Browse and Download
 
@@ -622,23 +626,23 @@ Performance Monitoring combines system signals, instance metrics, slots, log tim
 
 ### 查看指标 / Read the Metrics
 
-1. 在页首选择实例。「实时概览」显示最近五分钟的吞吐、显存、GPU 温度和功率。点击指标卡可展开趋势，生成模型还可切换到预填充速度。
-2. 「历史会话」可查看所选实例的会话记录。「硬件与诊断」可查看本机 CPU、系统内存、驱动传感器及推理诊断。GPU 温度和功率属于主机；缺少读数时显示「—」。
+1. 在页首选择实例。「实时概览」默认显示近 5 分钟，可切换为 1 分钟。生成实例的解码折线与预填充短柱共用时间轴，刻度分别计算。鼠标指向图表，或聚焦后用方向键、Home、End 查读采样，按 Esc 退出查读。点击 GPU 负载、显存、温度或功率可切换主图。
+2. 「历史会话」按启动时间列出会话。选择一行查看该会话的均值、历史对比和最近请求。请求区默认列出最近三条，展开后点击完成时间可查看来源、任务号和错误。「硬件与诊断」显示主机读数和诊断结果，可展开推理详情。
 3. 生成模型查看输出 tokens/s、提示处理速度、排队深度和忙碌槽位。
 4. Embedding：输入 tokens/s、向量项/s 使用最近 60 秒工作窗口，并显示任务耗时 P50 / P95 和整段会话已完成向量项数。
 5. Reranker：输入 tokens/s、文档项/s 使用最近 60 秒工作窗口，并显示任务耗时 P50 / P95 和整段会话已完成文档项数。
 6. 任务日志覆盖应用内代理请求和绕过代理的直连请求，用于统计任务吞吐与耗时；代理请求统计仅覆盖经过实例路由的 HTTP 请求，并补充请求数、失败率及请求耗时。
 7. 页面会分别标明日志来源和代理来源。某个来源没有可确认的数据时显示“不可用”或 `--`，不会用 `0` 冒充已测量结果；已测量时间桶内确实空闲时才显示零值。
-8. 历史基线只比较相同模型、工作负载和后端的会话。向量服务的诊断聚焦资源压力、吞吐和 P95 变化，不显示生成模型专用的 KV 缓存、上下文和解码建议。
+8. 生成会话的对比基线取自最近加载的 200 次会话。在所选会话启动之前已结束，且模型路径、配置、引擎和后端相同的生成会话才参与比较。没有可比会话时不显示涨跌。向量任务的耗时 P95 来自会话分位统计，和实时平均任务耗时分别显示。
 
-1. Select an instance at the top. Live overview shows five minutes of throughput, GPU memory, temperature and power. Select a card for its trend, or switch the generation rate to prefill.
-2. Session history lists runs for the selected instance. Hardware & diagnostics includes host CPU, RAM, driver sensors and inference diagnostics. Missing host readings appear as a dash.
+1. Select an instance at the top. Live overview opens with a five-minute window and can switch to one minute. Decode lines and prefill bars use separate scales on the same time axis. Point at the plot or focus it and use the arrow keys, Home or End to inspect samples. Escape clears the cursor. Select a host metric to view its trend.
+2. Session history lists runs by start time. Select a run for its measurements, comparison and recent records. Open a completion time to inspect its source, task ID and errors. Hardware & diagnostics shows current host readings and findings, with detailed diagnostics below.
 3. Generation workloads show output tokens/s, prompt processing speed, queue depth, and busy slots.
 4. Embedding: input tokens/s and vector items/s over the latest 60-second work window, plus task P50/P95 latency and session-wide completed vector items.
 5. Reranker: input tokens/s and document items/s over the latest 60-second work window, plus task P50/P95 latency and session-wide completed document items.
 6. Task logs cover both proxied requests and direct requests that bypass the app proxy, providing task throughput and latency. Proxied request telemetry covers only HTTP traffic routed by the app and adds request count, failure rate, and request latency.
 7. Log and proxy source availability are shown separately. Missing evidence is labeled unavailable or `--`, never presented as a measured zero; zero is used only for an observed idle bucket.
-8. Historical baselines compare sessions with the same model, workload, and backend. Vector diagnostics focus on resource pressure, throughput, and P95 changes without generation-only KV-cache, context, or decoding advice.
+8. The generation baseline considers the latest 200 loaded sessions. Only earlier, completed runs matching the model path, configuration, engine and backend qualify. Without a match, no change is shown. Vector task P95 comes from the session distribution and is separate from the live mean task time.
 
 AMD 指标优先使用 ADLX，NVIDIA 使用 NVML，无法取得 GPU 指标时会回退到系统指标。页面没有实例时不会保留上一个实例的过期实时数据。
 
@@ -650,13 +654,13 @@ On first use, v2.9.60 upgrades the telemetry database for Prefill measurements. 
 
 ### Prefill / Decode 双指标 / Dual Throughput
 
-实时概览 → 解码速度 → 预填充速度提供三种口径。
+在实时概览里选择「预填充速度」可切换三种口径。
 
 - **按请求**按完成时间画点。五分钟加权均速等于实际处理的输入 Token 总数除以这些请求的 Prefill 耗时之和。超过 300 笔时按秒合并，所有有效计时都计入。Gufo 的 HTTP 完成日志提供实际处理量和舍入速度，使用这些值反推的耗时标为 ≈。
 - **实例实时**使用同一引擎进程的相邻计数器。llama.cpp 按新增输入 Token 与新增预填充计算秒数的比值显示。支持实时计数的 Gufo 每个预填充块完成后增加输入计数，管理器约每秒读取一次，按实际采样间隔计算实例吞吐。窗口覆盖该实例的所有请求，缓存复用量单列。
 - **任务实时**使用 INFO 日志或槽位连续计数。短请求完成后可以在「按请求」中查看。断连、进程更换或计数器回退后重新建立基线。
 
-In Live overview, open Decode speed, then Prefill speed. **By request** plots completed engine work, weighted by processed tokens and phase duration across the five-minute window. Busy windows group more than 300 records by second. **Live instance** uses consecutive engine counters. llama.cpp uses the change in prefill compute seconds. Gufo counts new tokens per chunk and uses elapsed polling time across all requests, normally about one second. **Live tasks** uses consecutive log or slot observations. A ≈ marks a duration inferred from a rounded completion rate. A new process, broken sample chain or counter reset establishes a new baseline.
+Select Prefill speed in Live overview. **By request** plots completed engine work, weighted by processed tokens and phase duration across the five-minute window. Busy windows group more than 300 records by second. **Live instance** uses consecutive engine counters. llama.cpp uses the change in prefill compute seconds. Gufo counts new tokens per chunk and uses elapsed polling time across all requests, normally about one second. **Live tasks** uses consecutive log or slot observations. A ≈ marks a duration inferred from a rounded completion rate. A new process, broken sample chain or counter reset establishes a new baseline.
 
 「硬件与诊断」的推理详情用短柱表示任务 Prefill，用折线表示 Decode。孤立样本显示为点，两图与请求活动带共用时间轴。大屏的主图显示最近五分钟的汇总吞吐，旁边列出本机 GPU 读数。
 
@@ -681,13 +685,17 @@ Monitoring Wall condenses instances, throughput, request pressure, downloads, lo
 ![监控大屏的服务健康、吞吐、压力和活动 / Monitoring wall with health, throughput, pressure, and activity](public/docs/guide/10-monitoring-wall.png)
 
 - 顶部显示时钟和在线实例数，可进入全屏或返回监控。
-- 主图展示最近五分钟的总解码速度或向量吞吐，旁边显示本机 GPU 温度、功率和显存。展开「运行详情」可查看请求压力、告警、下载和日志。
+- 上方按实例汇总生成速度、预填充、活跃和排队请求。生成与向量任务并存时，向量与重排吞吐单列，单位为条/s。解码活跃均值和峰值来自完整上报的活跃采样点。部分上报标为小计，缺少实时帧时不将缺失的队列计成零。
+- 右侧仪表展示本机 GPU 负载和显存使用率。温度、功率、CPU 和内存也来自主机采样。底部 24 小时统计分别表示该时段内启动的会话数和遥测样本中的显存峰值。
+- 点击实例名可直接进入该实例的性能监控。实例较多时可手动翻页、展开全部或开启每 12 秒自动翻页。指向表格主体、聚焦实例链接或手动翻页会停止轮播。展开「运行详情」可查看告警、下载和日志。
 - 实例吞吐按实例聚合，避免把同一请求或排队数重复计算。
 - 下载和日志区域用于发现近期失败，不替代下载页或日志页的详细操作。
 - 数据不可用时显示真实空状态或降级信息，不填充模拟指标。
 
 - The header shows the clock and online instance count, with controls for fullscreen and returning to monitoring.
-- The main chart shows five minutes of fleet decode speed or vector throughput alongside host GPU temperature, power and memory. Open Operational details for request pressure, alerts, downloads and logs.
+- The chart aligns decode with prefill. Vector and reranking traffic uses its own items/s subtotal. The active mean and peak use only complete active samples. Incomplete rates are labeled as subtotals, and an unknown queue stays unknown.
+- GPU load and memory gauges, temperature, power, CPU and RAM reflect the host. The 24-hour totals count sessions started during the period and peak observed GPU memory.
+- Select an instance name to open its monitor. For longer lists, page manually, show all or enable 12-second rotation. Pointing into the table body, focusing an instance link or paging manually stops rotation. Operational details includes alerts, downloads and logs.
 - Throughput is aggregated per instance without double-counting request or queue data.
 - Download and log summaries surface recent failures but do not replace detailed pages.
 - Unavailable data remains an honest empty or degraded state.
@@ -708,16 +716,16 @@ Drag across multiple console screens to select and copy logs. Displayed entries 
 
 ### 使用方法 / Usage
 
-- 按实例筛选，或查看全部实例。
+- 选择实例或全部实例。点击顶部的错误、警告或信息计数可叠加级别筛选，再次点击可恢复全部级别。文本搜索只在选中的范围内显示匹配项。
 - 自动跟随开启时保持在最新日志；向上滚动会暂停跟随，返回底部后可恢复。
 - 错误、警告、就绪和性能关键词使用不同颜色。
-- 清空日志只清理当前视图对应内容，操作前确认筛选范围。
+- 清空日志会清理所选实例的完整日志。选中全部实例时会清理全部日志。级别和文本筛选只影响显示。
 - 启动失败先查完整命令，再查紧随其后的 stderr。
 
-- Filter by one instance or view all.
+- Select one instance or all. Select an error, warning or info count to filter that level, and select again to clear it. Text search narrows the selection.
 - Tail follow stays on the newest line; scrolling up pauses it until returning to the bottom.
 - Errors, warnings, readiness, and performance terms use distinct colors.
-- Clear applies to the selected log scope.
+- Clear removes all entries for the selected instance, or every instance when All is selected. Level and text filters only change what is shown.
 - For startup failures, inspect the full command and the following stderr lines.
 
 常见信号：`address already in use` 表示端口冲突；模型文件打开失败表示路径或权限问题；GPU 分配失败通常需要降低 GPU 层数、上下文或批大小；健康接口暂时返回错误但模型接口可用时，连接测试会使用兼容回退判断。

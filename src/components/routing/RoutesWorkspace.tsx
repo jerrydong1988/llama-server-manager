@@ -62,14 +62,14 @@ export default function RoutesWorkspace({
           </Button>
         )}
       </header>
-      <div className="mb-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      <dl className="route-summary workbench-totals">
         {metrics.map(([label, value]) => (
-          <div key={label} className="flex items-baseline gap-2">
-            <p className="router-muted">{label}</p>
-            <p className="font-medium tabular-nums">{value}</p>
+          <div key={label} className="console-metric">
+            <dt>{label}</dt>
+            <dd title={String(value)}>{value}</dd>
           </div>
         ))}
-      </div>
+      </dl>
       <div className="router-filters mb-3" role="group" aria-label={w.routes}>
         <button type="button" aria-pressed={list === 'routes'} onClick={() => setList('routes')}>
           {l.routeTable}

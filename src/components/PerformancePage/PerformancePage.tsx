@@ -18,13 +18,14 @@ import type {
   TelemetrySessionSummary,
 } from '../../store/types'
 import { Badge, Button, SelectInput } from '../ui'
+import { HistorySummary } from './HistorySummary'
 import { ActiveRequestRow, ComparisonTable, MonitorPanel, SignalMeter, StatusTile, TrendChart } from '../monitoring/MonitoringPrimitives'
-import { formatDuration, formatMemory, formatMs, formatRate, formatTime } from '../monitoring/monitoringFormat'
-import { DualThroughput, DualThroughputTrends, InferenceTasks } from '../monitoring/InferencePanels'
+import { formatDuration, formatMemory, formatMs, formatRate } from '../monitoring/monitoringFormat'
+import { DualThroughput, DualThroughputTrends, InferenceTasks, useMonitoringClock } from '../monitoring/InferencePanels'
 import { SessionRecords } from '../monitoring/MonitorRecords'
 import { LiveOverview } from './LiveOverview'
 import { getMonitorWorkspaceCopy } from '../../i18n/monitorWorkspace'
-import { currentHost, numberText } from '../monitoring/MonitorReadings'
+import { currentHost, measuredFrame, numberText } from '../monitoring/readingModel'
 import '../monitoring/workspace.css'
 import { inferenceTrend } from '../monitoring/inferenceThroughput'
 import {
@@ -46,13 +47,11 @@ import {
 
 type SessionBenchmark = {
   historyCount: number
-  scope: 'sameConfig' | 'allHistory' | 'none'
   avg: {
     tokensPerSec: number | null
     peakVramMb: number | null
     durationSecs: number | null
   }
-  best: TelemetrySessionSummary | null
 }
 
 const emptyOverview: TelemetryOverview = {
@@ -70,6 +69,7 @@ const TELEMETRY_DETAIL_REFRESH_MS = 5000
 export default function PerformancePage() {
   const { lang } = useI18n()
   const copy = getMonitorWorkspaceCopy(lang)
+  const now = useMonitoringClock()
   const [tab, setTab] = useState<'live' | 'history' | 'diagnostics'>('live')
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const setActiveTab = useAppStore(state => state.setActiveTab)
@@ -94,7 +94,9 @@ export default function PerformancePage() {
   const [loadedDiagnostics, setDiagnostics] = useState<DiagnosticFinding[]>([])
   const [detailSessionId, setDetailSessionId] = useState('')
   const [loading, setLoading] = useState(false)
-  const [telemetryError, setTelemetryError] = useState<string | null>(null)
+  const [overviewError, setOverviewError] = useState<string | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const telemetryError = overviewError || detailError
   const [trendRange, setTrendRange] = useState<'1m' | '5m' | '15m' | '1h'>('5m')
   const [vectorTrendMetric, setVectorTrendMetric] = useState<'input' | 'items'>('input')
   const selectedSessionIdRef = useRef('')
@@ -110,26 +112,24 @@ export default function PerformancePage() {
   const diagnostics = detailReady ? loadedDiagnostics : []
 
   const selectedSession = sessions.find(session => session.id === selectedSessionId)
-  const selectedInstance = selectedSession
-    ? instances.find(instance => instance.id === selectedSession.instance_id) || null
-    : instances.find(instance => instance.id === selectedInstanceId) || null
-  const liveTargetInstance = selectedSession
-    ? selectedSession.stopped_at
-      ? null
-      : running.find(instance => instance.id === selectedSession.instance_id) || null
-    : running.find(instance => instance.id === selectedInstanceId) || null
+  const selectedInstance = instances.find(instance => instance.id === selectedInstanceId) ?? null
+  const liveTargetInstance = tab !== 'live' && selectedSession?.stopped_at
+    ? null : running.find(instance => instance.id === selectedInstanceId)
   const liveTargetId = liveTargetInstance?.id
   const activeTasks = useAppStore(state => liveTargetId ? state.runningTasksByInstance[liveTargetId] : undefined) || []
   const lastCompletedTask = useAppStore(state => liveTargetId ? state.lastCompletedTaskByInstance[liveTargetId] : undefined) || null
-  const currentFrame = useAppStore(state => liveTargetId ? state.monitoringCurrentByInstance[liveTargetId] : undefined) || null
+  const latestFrame = useAppStore(state => liveTargetId ? state.monitoringCurrentByInstance[liveTargetId] : undefined)
+  const matchesLiveSession = !liveTargetId || (!selectedSession?.stopped_at &&
+    (!latestFrame?.sessionId || latestFrame.sessionId === selectedSession?.id))
+  const currentFrame = matchesLiveSession ? measuredFrame(latestFrame, now) : null
   const selectedInstanceFrames = useAppStore(state => liveTargetId ? state.monitoringFramesByInstance[liveTargetId] : undefined)
   const liveFrames = useMemo(
     () => liveTargetInstance
       ? (selectedInstanceFrames || []).filter(frame => (
-          !selectedSession || frame.sessionId === selectedSession.id
+          tab === 'live' || !selectedSession || frame.sessionId === selectedSession.id
         ))
       : [],
-    [liveTargetInstance, selectedInstanceFrames, selectedSession],
+    [liveTargetInstance, selectedInstanceFrames, selectedSession, tab],
   )
 
   const refreshTelemetry = useCallback(async (options: { silent?: boolean } = {}) => {
@@ -144,15 +144,15 @@ export default function PerformancePage() {
       setOverview(nextOverview)
       setSessions(nextSessions)
       const targetId = useAppStore.getState().monitoringInstanceId
-      const matching = targetId ? nextSessions.filter(session => session.instance_id === targetId) : nextSessions
+      const matching = targetId ? nextSessions.filter(session => session.instance_id === targetId) : []
       if (!matching.some(session => session.id === selectedSessionIdRef.current)) {
         const next = (matching.find(session => !session.stopped_at) ?? matching[0])?.id ?? ''
         selectedSessionIdRef.current = next
         setSelectedSessionId(next)
       }
-      setTelemetryError(null)
+      setOverviewError(null)
     } catch (error) {
-      setTelemetryError(error instanceof Error ? error.message : String(error))
+      setOverviewError(error instanceof Error ? error.message : String(error))
     } finally {
       telemetryInFlightRef.current = false
       if (!options.silent) setLoading(false)
@@ -177,10 +177,10 @@ export default function PerformancePage() {
       setAnalysis(detail.analysis)
       setDiagnostics(detail.diagnostics)
       setDetailSessionId(sessionId)
-      setTelemetryError(null)
+      setDetailError(null)
     } catch (error) {
       if (selectedSessionIdRef.current === sessionId) {
-        setTelemetryError(error instanceof Error ? error.message : String(error))
+        setDetailError(error instanceof Error ? error.message : String(error))
       }
     } finally {
       detailInFlightRef.current.delete(sessionId)
@@ -195,7 +195,7 @@ export default function PerformancePage() {
 
   useEffect(() => {
     if (instances.length === 0) {
-      if (selectedInstanceId && !sessions.some(s => s.instance_id === selectedInstanceId)) setSelectedInstanceId('')
+      if (!sessions.some(s => s.instance_id === selectedInstanceId)) setSelectedInstanceId(sessions[0]?.instance_id ?? '')
       return
     }
     if (!selectedInstanceId || (!instances.some(instance => instance.id === selectedInstanceId) && !sessions.some(session => session.instance_id === selectedInstanceId))) {
@@ -206,6 +206,7 @@ export default function PerformancePage() {
   useEffect(() => {
     selectedSessionIdRef.current = selectedSessionId
     setDetailSessionId('')
+    setDetailError(null)
     setSamples([])
     setRequests([])
     setPrefillWindow(undefined)
@@ -226,10 +227,17 @@ export default function PerformancePage() {
   }, [selectedSessionId, selectedSession?.stopped_at, refreshSelectedSessionDetails])
 
   useEffect(() => {
-    if (selectedSession) setSelectedInstanceId(selectedSession.instance_id)
-  }, [selectedSession, setSelectedInstanceId])
+    if (tab !== 'live' || !selectedInstanceId) return
+    // Follow a restart on the live tab only. Browsing an older session must stay pinned.
+    const latest = sessions.find(s => s.instance_id === selectedInstanceId && !s.stopped_at)
+      ?? sessions.find(s => s.instance_id === selectedInstanceId)
+    if (latest && latest.id !== selectedSessionId) {
+      selectedSessionIdRef.current = latest.id
+      setSelectedSessionId(latest.id)
+    }
+  }, [sessions, tab, selectedInstanceId, selectedSessionId])
 
-  const historicalAnchor = selectedSession?.stopped_at || Date.now()
+  const historicalAnchor = selectedSession?.stopped_at || now
   const selectedOverviewSamples = useMemo(
     () => overview.latest_samples
       .filter(sample => selectedSession
@@ -249,13 +257,14 @@ export default function PerformancePage() {
   const latestSample = trendSamples[trendSamples.length - 1]
     || selectedOverviewSamples[selectedOverviewSamples.length - 1]
     || null
+  const sysSnapshot = currentHost(sysMetrics, systemMetricsHistory, now)
   const resourceSignals = useMemo(
     () => buildResourceSignals({
-      system: sysMetrics,
+      system: sysSnapshot,
       history: systemMetricsHistory,
       labels,
     }),
-    [sysMetrics, systemMetricsHistory, labels],
+    [sysSnapshot, systemMetricsHistory, labels],
   )
   const fallbackWorkload: ModelWorkload = selectedInstance?.config.reranking
     ? 'reranker'
@@ -278,13 +287,12 @@ export default function PerformancePage() {
         }]
       : [],
   })
-  const selectedRunning = selectedSession
-    ? selectedSession.stopped_at == null
-    : selectedInstance?.status === 'running'
-  const trendEnd = selectedSession?.stopped_at || Date.now()
+  const selectedRunning = Boolean(liveTargetId) && matchesLiveSession
+  const trendEnd = historicalAnchor
   const trendStart = trendEnd - trendRangeToMs(trendRange)
-  const prefillTrend = inferenceTrend(liveFrames, trendSamples, 'prefill', trendStart)
-  const decodeTrend = inferenceTrend(liveFrames, trendSamples, 'decode', trendStart)
+  const prefillTrend = diagnosticsOpen ? inferenceTrend(liveFrames, trendSamples, 'prefill', trendStart) : []
+  const decodeTrend = diagnosticsOpen ? inferenceTrend(liveFrames, trendSamples, 'decode', trendStart) : []
+  const hasPressure = Boolean(currentFrame || (selectedSession?.stopped_at && latestSample?.requests_processing != null))
   const pressure = buildRequestPressure(
     currentFrame?.activeRequests ?? latestSample?.requests_processing,
     currentFrame?.queuedRequests ?? latestSample?.requests_deferred,
@@ -319,8 +327,8 @@ export default function PerformancePage() {
             available: currentFrame.itemsPerSecond != null,
           },
           {
-            key: 'p95' as const,
-            label: labels.taskP95,
+            key: 'latency' as const,
+            label: copy.taskLatency,
             value: formatMs(currentFrame.averageLatencyMs),
             available: currentFrame.averageLatencyMs != null,
           },
@@ -328,9 +336,9 @@ export default function PerformancePage() {
       : []
   const displayedVectorKpis = vectorKpis.map(kpi => {
     if (!selectedRunning || !currentFrame) return kpi
-    if (kpi.key === 'input') return { ...kpi, value: formatRate(currentFrame.inputTokensPerSecond, 'tok/s'), available: currentFrame.inputTokensPerSecond != null }
-    if (kpi.key === 'items') return { ...kpi, value: formatRate(currentFrame.itemsPerSecond, labels.itemsPerSecondShort), available: currentFrame.itemsPerSecond != null }
-    return { ...kpi, value: formatMs(currentFrame.averageLatencyMs), available: currentFrame.averageLatencyMs != null }
+    if (kpi.key === 'input') return { ...kpi, value: currentFrame.inputTokensPerSecond === 0 ? '0 tok/s' : formatRate(currentFrame.inputTokensPerSecond, 'tok/s'), available: currentFrame.inputTokensPerSecond != null }
+    if (kpi.key === 'items') return { ...kpi, value: currentFrame.itemsPerSecond === 0 ? '0 ' + labels.itemsPerSecondShort : formatRate(currentFrame.itemsPerSecond, labels.itemsPerSecondShort), available: currentFrame.itemsPerSecond != null }
+    return kpi
   })
   const vectorHistoricalTrend = performanceMode.kind === 'vector' && performanceMode.analysis
     ? buildVectorTrendSeries(performanceMode.analysis, vectorTrendMetric)
@@ -339,7 +347,8 @@ export default function PerformancePage() {
     .filter(frame => frame.workload !== 'inference' && frame.ts >= trendStart)
     .map(frame => ({
       ts: frame.ts,
-      value: vectorTrendMetric === 'input' ? frame.inputTokensPerSecond : frame.itemsPerSecond,
+      value: !measuredFrame(frame, frame.ts) ? null
+        : vectorTrendMetric === 'input' ? frame.inputTokensPerSecond : frame.itemsPerSecond,
     }))
   const vectorTrend = selectedRunning && vectorLiveTrend.length > 1
     ? vectorLiveTrend
@@ -355,34 +364,48 @@ export default function PerformancePage() {
   const workloadDiagnostics = performanceMode.kind === 'vector'
     ? diagnostics.filter(finding => !inferenceOnlyDiagnosticIds.has(finding.id))
     : diagnostics
-  const visibleDiagnostics = workloadDiagnostics.slice(0, 3)
   const chooseInstance = (id: string) => {
     setSelectedInstanceId(id)
     const target = sessions.find(s => s.instance_id === id && !s.stopped_at) ?? sessions.find(s => s.instance_id === id)
     selectedSessionIdRef.current = target?.id || ''
     setSelectedSessionId(selectedSessionIdRef.current)
   }
-  const currentSystem = currentHost(sysMetrics, systemMetricsHistory, Date.now())
+  const liveMode = latestFrame?.workload ?? (matchesLiveSession ? performanceMode.workload : fallbackWorkload)
+  const refreshView = async () => {
+    await refreshTelemetry()
+    if (selectedSessionIdRef.current) await refreshSelectedSessionDetails(selectedSessionIdRef.current)
+  }
+  const baselineLabel = performanceMode.kind === 'vector'
+    ? analysis?.vector_baseline && analysis.vector_baseline.sessionCount > 0
+      ? labels.vectorHistory(analysis.vector_baseline.sessionCount)
+      : labels.noVectorHistory
+    : sessionBenchmark.historyCount ? copy.baselineNote(sessionBenchmark.historyCount) : copy.noBaseline
   const names = new Map(instances.map(i => [i.id, i.name]))
   for (const session of sessions) if (!names.has(session.instance_id)) names.set(session.instance_id, session.instance_name)
   return (
     <section className="monitor-workspace" data-monitor-view={tab}>
-      <div className="monitor-heading"><h2>{copy.monitor}</h2><div className="monitor-actions">
-        <label data-guide="perf-select">{labels.monitoringInstance}
-          <SelectInput value={selectedInstanceId} onChange={event => chooseInstance(event.target.value)}>
-            {!names.size && <option value="">{labels.noInstances}</option>}
-            {[...names].map(([id,name]) => <option key={id} value={id}>{name}</option>)}
-          </SelectInput>
-        </label>
-        <Button size="sm" icon={<Maximize2 size={14}/>} onClick={() => setActiveTab('bigscreen')}>{copy.wall}</Button>
-        <Button size="sm" aria-label={labels.refresh} title={labels.refresh} disabled={loading} onClick={() => void refreshTelemetry()} icon={<RefreshCw size={14}/>}/>
-      </div></div>
-      <nav className="monitor-tabs" aria-label={copy.monitor}>
-        {(['live','history','diagnostics'] as const).map(id => <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => {
-          if (id === 'live') chooseInstance(selectedInstanceId)
-          setTab(id)
-        }}>{copy[id]}</button>)}
-      </nav>
+      <div className="monitor-heading">
+        <nav className="monitor-tabs" aria-label={copy.monitor}>
+          {(['live', 'history', 'diagnostics'] as const).map(id => (
+            <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => {
+              if (id === 'live') chooseInstance(selectedInstanceId)
+              setTab(id)
+            }}>{copy[id]}</button>
+          ))}
+        </nav>
+        <div className="monitor-actions">
+          <label data-guide="perf-select">{labels.monitoringInstance}
+            <SelectInput value={selectedInstanceId} title={names.get(selectedInstanceId)}
+              onChange={event => chooseInstance(event.target.value)}>
+              {!names.size && <option value="">{labels.noInstances}</option>}
+              {[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </SelectInput>
+          </label>
+          <Button size="sm" icon={<Maximize2 size={14} />} onClick={() => setActiveTab('bigscreen')}>{copy.wall}</Button>
+          <Button size="sm" aria-label={labels.refresh} title={labels.refresh} disabled={loading}
+            onClick={() => void refreshView()} icon={<RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />} />
+        </div>
+      </div>
         {telemetryError ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100">
             <div className="font-semibold">{labels.telemetryError}</div>
@@ -400,27 +423,57 @@ export default function PerformancePage() {
           </div>
         ) : null}
 
-      {tab === 'live' && <LiveOverview key={selectedInstanceId} lang={lang} instance={selectedInstance} workload={performanceMode.workload}
-        frame={liveTargetId ? currentFrame : null} frames={liveFrames} samples={samples} system={sysMetrics} history={systemMetricsHistory}
-        requests={requests} prefillWindow={detailReady ? prefillWindow : undefined} batches={detailReady ? vectorRecords ?? [] : []} context={detailReady ? slotUsage : null}/>}
+      {tab === 'live' && (
+        <LiveOverview key={selectedInstanceId} lang={lang} instance={selectedInstance} workload={liveMode}
+          now={now} frame={latestFrame ?? null} frames={liveFrames} samples={matchesLiveSession ? samples : []}
+          system={sysMetrics} history={systemMetricsHistory} requests={matchesLiveSession ? requests : []}
+          analysis={matchesLiveSession ? analysis : null}
+          prefillWindow={matchesLiveSession && detailReady ? prefillWindow : undefined}
+          batches={matchesLiveSession && detailReady ? vectorRecords ?? [] : []}
+          context={matchesLiveSession && detailReady ? slotUsage : null} />
+      )}
       {tab === 'history' && <SessionRecords copy={copy} sessions={sessions.filter(s => s.instance_id === selectedInstanceId)}
         selected={selectedSession} analysis={analysis} choose={s => { selectedSessionIdRef.current = s.id; setSelectedSessionId(s.id) }}>
-        {selectedSession && <div className="console-surface monitor-detail"><h3>{formatTime(selectedSession.started_at)} · {selectedSession.model_name || selectedSession.instance_name}</h3>
-          <p className="monitor-note">{performanceMode.kind === 'vector' ? (performanceMode.itemName === 'document' ? labels.completedDocuments : labels.completedVectors) : labels.requests}　{numberText(performanceMode.kind === 'vector' ? analysis?.vector_analysis?.completedItems : analysis?.request_count, 0)}　·　{copy.maxMemory}　{formatMemory(selectedSession.peak_vram_mb)}</p>
-          <ComparisonTable rows={comparisonRows}/></div>}
+        {selectedSession && <HistorySummary key={selectedSession.id} copy={copy} session={selectedSession}
+          now={now} analysis={analysis} requests={requests} batches={detailReady ? vectorRecords ?? [] : []}
+          baselineLabel={baselineLabel} rows={comparisonRows} />}
       </SessionRecords>}
       {tab === 'diagnostics' && <>
+        <div className="diagnostic-overview">
         <section className="console-surface monitor-detail"><header><h3>{copy.hardware}</h3><span className="monitor-note">{sysMetrics?.gpu_name}</span></header>
           <dl className="monitor-readouts">
-            {[[copy.gpuLoad, currentSystem?.gpu_percent, '%'],[copy.temperature, currentSystem?.gpu_temperature_c, '°C'],
-              [copy.power, currentSystem?.gpu_power_w, 'W'],[copy.board, currentSystem?.gpu_board_power_w, 'W'],
-              [copy.cpu, currentSystem?.system_cpu_percent, '%']].map(([label,value,unit]) =>
+            {[[copy.gpuLoad, sysSnapshot?.gpu_percent, '%'],[copy.temperature, sysSnapshot?.gpu_temperature_c, '°C'],
+              [copy.power, sysSnapshot?.gpu_power_w, 'W'],[copy.board, sysSnapshot?.gpu_board_power_w, 'W'],
+              [copy.cpu, sysSnapshot?.system_cpu_percent, '%']].map(([label,value,unit]) =>
               <div key={String(label)}><dt>{label}</dt><dd>{typeof value === 'number' ? numberText(value) + ' ' + unit : '—'}</dd></div>)}
-            <div><dt>{copy.ram}</dt><dd>{formatMemory(currentSystem?.system_memory_used_mb)} / {formatMemory(currentSystem?.system_memory_total_mb)}</dd></div>
+            <div><dt>{copy.ram}</dt><dd>{formatMemory(sysSnapshot?.system_memory_used_mb)} / {formatMemory(sysSnapshot?.system_memory_total_mb)}</dd></div>
           </dl>
-          <p className="monitor-note">{currentSystem?.gpu_vendor === 'NVIDIA' ? copy.nvmlMax + ' · ' + copy.nvmlPower
-            : currentSystem?.gpu_vendor === 'AMD' ? 'AMD ADLX · GPUTemperature / GPUPower / GPUTotalBoardPower' : copy.missing}</p>
+          <p className="monitor-note">{sysSnapshot?.gpu_vendor === 'NVIDIA' ? copy.nvmlMax + ' · ' + copy.nvmlPower
+            : sysSnapshot?.gpu_vendor === 'AMD' ? 'AMD ADLX · GPUTemperature / GPUPower / GPUTotalBoardPower' : copy.missing}</p>
         </section>
+        <MonitorPanel title={labels.diagnosis} icon={<AlertTriangle className="h-5 w-5" />} action={<Badge tone={workloadDiagnostics.length > 0 ? 'amber' : 'emerald'}>{workloadDiagnostics.length}</Badge>}>
+          {workloadDiagnostics.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-ui-line px-3 py-8 text-center text-sm text-ui-muted">
+              {labels.noDiagnostics}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {workloadDiagnostics.map(finding => (
+                <div key={finding.id} className={`rounded-lg border p-3 ${diagnosticPanelClass(finding.severity)}`}>
+                  <div className="mb-2 flex items-start justify-between gap-3">
+                    <div className="min-w-0 font-semibold text-ui-ink">{finding.title}</div>
+                    <Badge tone={diagnosticTone(finding.severity)}>{diagnosticSeverityLabel(finding.severity, labels)}</Badge>
+                  </div>
+                  <p className="text-xs leading-5 text-ui-muted">{finding.summary}</p>
+                  {finding.recommendation[0] ? (
+                    <div className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-300">{finding.recommendation[0]}</div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </MonitorPanel>
+        </div>
         <details className="monitor-disclosure" data-monitor-diagnostics open={diagnosticsOpen} onToggle={event => setDiagnosticsOpen(event.currentTarget.open)}><summary>{copy.inferenceDetails}</summary>
           {diagnosticsOpen && <div className="grid min-w-0 gap-3 pt-3 xl:grid-cols-[minmax(0,1.8fr)_minmax(260px,1fr)]">
           <div className="min-w-0 space-y-4">
@@ -455,8 +508,8 @@ export default function PerformancePage() {
                     label={kpi.label}
                     value={kpi.value}
                     detail={kpi.available ? labels.fromTaskLog : performanceMode.source.summary}
-                    icon={kpi.key === 'p95' ? <Clock className="h-5 w-5" /> : kpi.key === 'items' ? <Activity className="h-5 w-5" /> : <Gauge className="h-5 w-5" />}
-                    tone={kpi.key === 'p95' ? 'amber' : kpi.key === 'items' ? 'violet' : 'blue'}
+                    icon={kpi.key === 'p95' || kpi.key === 'latency' ? <Clock className="h-5 w-5" /> : kpi.key === 'items' ? <Activity className="h-5 w-5" /> : <Gauge className="h-5 w-5" />}
+                    tone={kpi.key === 'p95' || kpi.key === 'latency' ? 'amber' : kpi.key === 'items' ? 'violet' : 'blue'}
                     className="py-3"
                   />
                 )) : (
@@ -464,8 +517,8 @@ export default function PerformancePage() {
                 )}
                 <StatusTile
                   label={labels.queuePressure}
-                  value={pressure.percent == null ? '--' : `${pressure.percent}%`}
-                  detail={formatRequestPressureDetail(pressure, labels)}
+                  value={!hasPressure || pressure.percent == null ? '--' : `${pressure.percent}%`}
+                  detail={hasPressure ? formatRequestPressureDetail(pressure, labels) : copy.noData}
                   icon={<Zap className="h-5 w-5" />}
                   tone={pressure.level === 'high' ? 'amber' : pressure.level === 'medium' ? 'cyan' : pressure.level === 'unknown' ? 'blue' : 'emerald'}
                   className="py-3"
@@ -588,12 +641,12 @@ export default function PerformancePage() {
                   <div data-speculative-analysis className="grid gap-4 md:grid-cols-[minmax(210px,0.9fr)_minmax(0,1.5fr)] md:items-center">
                     <div className="min-w-0 md:border-r md:border-ui-line md:pr-5">
                       <div className="text-xs font-medium text-ui-muted">{speculativeLabels.acceptanceRate}</div>
-                      <div className="mt-2 text-4xl font-semibold text-violet-700 dark:text-violet-300">
+                      <div className="mt-2 text-4xl font-semibold text-ui-ink">
                         {formatRatio(speculativeSummary.acceptanceRate)}
                       </div>
                       <div className="mt-3 h-2 overflow-hidden rounded-full bg-ui-line">
                         <div
-                          className="h-full rounded-full bg-violet-500 transition-[width] duration-500"
+                          className="h-full rounded-full bg-ui-accent transition-[width] duration-500"
                           style={{ width: `${Math.round((speculativeSummary.acceptanceRate || 0) * 100)}%` }}
                         />
                       </div>
@@ -621,39 +674,9 @@ export default function PerformancePage() {
           </div>
 
           <aside className="min-w-0 space-y-4">
-            <MonitorPanel title={labels.diagnosis} icon={<AlertTriangle className="h-5 w-5" />} action={<Badge tone={workloadDiagnostics.length > 0 ? 'amber' : 'emerald'}>{workloadDiagnostics.length}</Badge>}>
-              {visibleDiagnostics.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-ui-line px-3 py-8 text-center text-sm text-ui-muted">
-                  {labels.noDiagnostics}
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {visibleDiagnostics.map(finding => (
-                    <div key={finding.id} className={`rounded-lg border p-3 ${diagnosticPanelClass(finding.severity)}`}>
-                      <div className="mb-2 flex items-start justify-between gap-3">
-                        <div className="min-w-0 font-semibold text-ui-ink">{finding.title}</div>
-                        <Badge tone={diagnosticTone(finding.severity)}>{diagnosticSeverityLabel(finding.severity, labels)}</Badge>
-                      </div>
-                      <p className="text-xs leading-5 text-ui-muted">{finding.summary}</p>
-                      {finding.recommendation[0] ? (
-                        <div className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-300">{finding.recommendation[0]}</div>
-                      ) : null}
-                    </div>
-                  ))}
-                  {workloadDiagnostics.length > visibleDiagnostics.length ? (
-                    <div className="text-center text-xs text-ui-muted">{labels.moreDiagnostics(workloadDiagnostics.length - visibleDiagnostics.length)}</div>
-                  ) : null}
-                </div>
-              )}
-            </MonitorPanel>
-
             <MonitorPanel title={labels.historyBaseline} icon={<Clock className="h-5 w-5" />}>
               <div className="mb-3 text-xs leading-5 text-ui-muted">
-                {performanceMode.kind === 'vector'
-                  ? analysis?.vector_baseline && analysis.vector_baseline.sessionCount > 0
-                    ? labels.vectorHistory(analysis.vector_baseline.sessionCount)
-                    : labels.noVectorHistory
-                  : sessionComparisonScopeLabel(sessionBenchmark, labels)}
+                {baselineLabel}
               </div>
               <ComparisonTable rows={comparisonRows} />
             </MonitorPanel>
@@ -729,10 +752,8 @@ function filterSamplesByRange(
   anchor: number,
 ) {
   if (samples.length === 0) return []
-  const end = Math.max(...samples.map(sample => sample.ts || 0), anchor)
   const rangeMs = trendRangeToMs(range)
-  const filtered = samples.filter(sample => end - sample.ts <= rangeMs)
-  return filtered.length >= 2 ? filtered : samples.slice(-80)
+  return samples.filter(sample => sample.ts >= anchor - rangeMs && sample.ts <= anchor)
 }
 
 function trendRangeToMs(range: '1m' | '5m' | '15m' | '1h') {
@@ -747,40 +768,25 @@ function buildSessionBenchmark(selectedSession: TelemetrySessionSummary | undefi
   const history = sessions.filter(session =>
     session.workload === selectedSession.workload &&
     session.id !== selectedSession.id &&
-    session.stopped_at &&
-    session.sample_count > 0
+    session.stopped_at != null && session.stopped_at <= selectedSession.started_at &&
+    session.sample_count > 0 &&
+    !!session.config_hash && session.config_hash === selectedSession.config_hash &&
+    !!session.model_path && pathsEqual(session.model_path, selectedSession.model_path) &&
+    !!session.engine_id && pathsEqual(session.engine_id, selectedSession.engine_id) &&
+    !!session.backend && session.backend === selectedSession.backend
   )
-  const sameConfig = history.filter(session =>
-    session.config_hash === selectedSession.config_hash &&
-    pathsEqual(session.model_path, selectedSession.model_path) &&
-    pathsEqual(session.engine_id, selectedSession.engine_id) &&
-    session.backend === selectedSession.backend &&
-    session.workload === selectedSession.workload
-  )
-  const basis = sameConfig.length > 0 ? sameConfig : history
-  if (basis.length === 0) return emptySessionBenchmark()
   return {
-    historyCount: basis.length,
-    scope: sameConfig.length > 0 ? 'sameConfig' : 'allHistory',
+    historyCount: history.length,
     avg: {
-      tokensPerSec: average(basis.map(session => session.avg_tokens_per_sec)),
-      peakVramMb: average(basis.map(session => session.peak_vram_mb)),
-      durationSecs: average(basis.map(session => session.duration_secs)),
+      tokensPerSec: average(history.map(session => session.avg_tokens_per_sec > 0 ? session.avg_tokens_per_sec : null)),
+      peakVramMb: average(history.map(session => session.peak_vram_mb > 0 ? session.peak_vram_mb : null)),
+      durationSecs: average(history.map(session => session.duration_secs)),
     },
-    best: basis.reduce<TelemetrySessionSummary | null>((best, session) => {
-      if (!best) return session
-      return (session.avg_tokens_per_sec || 0) > (best.avg_tokens_per_sec || 0) ? session : best
-    }, null),
   }
 }
 
 function emptySessionBenchmark(): SessionBenchmark {
-  return {
-    historyCount: 0,
-    scope: 'none',
-    avg: { tokensPerSec: null, peakVramMb: null, durationSecs: null },
-    best: null,
-  }
+  return { historyCount: 0, avg: { tokensPerSec: null, peakVramMb: null, durationSecs: null } }
 }
 
 function average(values: Array<number | null | undefined>) {
@@ -796,17 +802,17 @@ function buildComparisonRows(selectedSession: TelemetrySessionSummary | undefine
       metric: labels.avgTps,
       current: formatRate(selectedSession.avg_tokens_per_sec),
       baseline: formatRate(benchmark.avg.tokensPerSec),
-      ...formatDelta(selectedSession.avg_tokens_per_sec, benchmark.avg.tokensPerSec, true),
+      ...formatDelta(selectedSession.avg_tokens_per_sec || null, benchmark.avg.tokensPerSec, true),
     },
     {
       metric: labels.peakVram,
       current: formatMemory(selectedSession.peak_vram_mb),
       baseline: formatMemory(benchmark.avg.peakVramMb),
-      ...formatDelta(selectedSession.peak_vram_mb, benchmark.avg.peakVramMb, false),
+      ...formatDelta(selectedSession.peak_vram_mb || null, benchmark.avg.peakVramMb, false),
     },
     {
       metric: labels.duration,
-      current: formatDuration(selectedSession.duration_secs),
+      current: formatDuration(selectedSession.duration_secs ?? ((selectedSession.stopped_at ?? Date.now()) - selectedSession.started_at) / 1000),
       baseline: formatDuration(benchmark.avg.durationSecs),
     },
   ]
@@ -823,12 +829,6 @@ function formatDelta(current?: number | null, baseline?: number | null, higherIs
     delta: `${percent > 0 ? '+' : ''}${percent.toFixed(0)}%`,
     tone: better ? 'emerald' as const : 'amber' as const,
   }
-}
-
-function sessionComparisonScopeLabel(benchmark: SessionBenchmark, labels: ReturnType<typeof getPerformanceLabels>) {
-  if (benchmark.scope === 'sameConfig') return labels.sameConfigHistory
-  if (benchmark.scope === 'allHistory') return labels.allHistoryFallback
-  return labels.noHistoryBaseline
 }
 
 function diagnosticTone(severity: DiagnosticFinding['severity']) {

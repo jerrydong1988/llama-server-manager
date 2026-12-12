@@ -287,6 +287,8 @@ export function getLogsLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
     subtitle: zh ? '查看实时进程输出，过滤噪声日志，并在调试时保持尾部跟随。' : 'Inspect live process output, filter noisy streams, and keep the tail pinned when you are actively debugging.',
+    filterLevel: zh ? '按日志级别筛选' : 'Filter logs by level',
+    allLevels: zh ? '全部日志' : 'All logs',
     visible: zh ? '当前可见' : 'Visible', errors: zh ? '错误' : 'Errors', warnings: zh ? '警告' : 'Warnings',
     info: zh ? '信息' : 'Info', logScope: zh ? '日志范围' : 'Log Scope',
     logScopeDesc: zh ? '在单实例日志流与全局合并时间线之间切换。' : 'Switch between a single instance stream and the combined server timeline.',
@@ -302,6 +304,8 @@ export function getGuideLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
     guide: zh ? '使用说明' : 'Guide',
+    searchChapters: zh ? '搜索章节' : 'Find a chapter',
+    noChapters: zh ? '没有匹配的章节' : 'No matching chapters',
     subtitle: zh ? '快速查阅文档，或直接进入交互式引导。' : 'Read the guide or jump straight into an interactive walkthrough.',
     startTour: zh ? '开始交互式引导' : 'Start Interactive Tour', contents: zh ? '目录' : 'Contents',
     done: zh ? '完成' : 'Done', next: zh ? '下一步' : 'Next', checklistTitle: zh ? '启用检查' : 'Setup Checklist',

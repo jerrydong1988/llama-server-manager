@@ -702,6 +702,7 @@ export interface AppState {
   modelDirs: string[]
   engineDirs: string[]
   instanceListView: {
+    createRequested?: boolean
     selectedId: string | null
     search: string
     statusFilter: 'all' | 'running' | 'stopped'

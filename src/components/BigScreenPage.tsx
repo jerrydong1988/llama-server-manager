@@ -32,6 +32,7 @@ import { Badge, joinClassNames } from './ui'
 import { MiniSparkline, TrendChart } from './monitoring/MonitoringPrimitives'
 import { formatBytes, formatBytesPerSecond, formatDuration, formatMs, formatRate, formatTime } from './monitoring/monitoringFormat'
 import { DualThroughput, DualThroughputTrends, InferenceTasks, useMonitoringClock } from './monitoring/InferencePanels'
+import { currentHost, measuredFrame } from './monitoring/readingModel'
 import { WallOverview } from './monitoring/WallOverview'
 import './monitoring/workspace.css'
 import { fleetInferenceTrend } from './monitoring/inferenceThroughput'
@@ -82,6 +83,7 @@ export default function BigScreenPage() {
   const runningTasksByInstance = useAppStore(state => state.runningTasksByInstance)
   const lastCompletedTaskByInstance = useAppStore(state => state.lastCompletedTaskByInstance)
 
+  const [hasOverview, setHasOverview] = useState(false)
   const [overview, setOverview] = useState<TelemetryOverview>(emptyOverview)
   const [sessions, setSessions] = useState<TelemetrySessionSummary[]>([])
   const [requests, setRequests] = useState<InferenceRequestSummary[]>([])
@@ -100,6 +102,7 @@ export default function BigScreenPage() {
         invoke<TelemetrySessionSummary[]>('list_telemetry_sessions', { limit: 12 }),
       ])
       setOverview(nextOverview)
+      setHasOverview(true)
       setSessions(nextSessions)
 
       const inferenceSessionId = nextSessions.find(session => session.workload === 'inference')?.id
@@ -165,7 +168,7 @@ export default function BigScreenPage() {
   const trendValues = trendPoints
     .map(point => point.value)
     .filter((value): value is number => value != null && Number.isFinite(value))
-  const currentTps = fleetThroughput.current ?? 0
+  const currentTps = fleetThroughput.current
   const vectorActivityDetail = fleetThroughput.vectorItemsPerSecond > 0
     ? `${labels.vectorActivity} ${formatRate(fleetThroughput.vectorItemsPerSecond, labels.itemsPerSecondShort)}`
     : ''
@@ -178,16 +181,17 @@ export default function BigScreenPage() {
         : runningInstanceIds.some(instanceId => monitoringCurrentByInstance[instanceId]?.source === 'llama')
           ? labels.fromLlamaMetrics
           : labels.idleThroughput
-  const peakTps = Math.max(...trendValues, currentTps, 0)
+  const peakTps = Math.max(...trendValues, currentTps ?? 0, 0)
   const avgTps = averageThroughput(trendValues)
   const currentFrames = useMemo(
     () => runningInstanceIds
-      .map(instanceId => monitoringCurrentByInstance[instanceId])
+      .map(instanceId => measuredFrame(monitoringCurrentByInstance[instanceId], trendEnd))
       .filter((frame): frame is MonitoringFrame => Boolean(frame)),
-    [monitoringCurrentByInstance, runningInstanceIds],
+    [monitoringCurrentByInstance, runningInstanceIds, trendEnd],
   )
   const inferenceFrames = currentFrames.filter(frame => frame.workload === 'inference')
   const pressureFrames = inferenceFrames.length > 0 ? inferenceFrames : currentFrames
+  const allReporting = currentFrames.length === runningInstanceIds.length && currentFrames.length > 0
   const pressure = buildRequestPressure(
     pressureFrames.reduce((total, frame) => total + frame.activeRequests, 0),
     pressureFrames.reduce((total, frame) => total + frame.queuedRequests, 0),
@@ -195,7 +199,7 @@ export default function BigScreenPage() {
       ? inferenceFrames.reduce((total, frame) => total + (frame.slotCapacity || 0), 0)
       : null,
   )
-  const activeRequestCount = currentFrames.reduce((total, frame) => total + frame.activeRequests, 0)
+  const activeRequestCount = allReporting ? currentFrames.reduce((total, frame) => total + frame.activeRequests, 0) : '—'
   const latestMonitoringTs = Math.max(0, ...currentFrames.map(frame => frame.ts))
   const latestSystemMetricsTs = systemMetricsHistory[systemMetricsHistory.length - 1]?.ts || 0
 
@@ -313,13 +317,14 @@ export default function BigScreenPage() {
       .slice(0, 3)
   }, [allDownloads])
 
+  const sysSnapshot = currentHost(sysMetrics, systemMetricsHistory, trendEnd)
   const resourceSignals = useMemo(
     () => buildResourceSignals({
-      system: sysMetrics,
+      system: sysSnapshot,
       history: systemMetricsHistory,
       labels,
     }),
-    [sysMetrics, systemMetricsHistory, labels],
+    [sysSnapshot, systemMetricsHistory, labels],
   )
 
   const activityFeed = useMemo(
@@ -352,14 +357,15 @@ export default function BigScreenPage() {
 
   return (
     <WallOverview instances={instances} frames={monitoringCurrentByInstance} system={sysMetrics} history={systemMetricsHistory}
-      now={trendEnd} inferenceIds={inferenceIds} decode={decodeTrend} fleet={fleetThroughput}>
+      now={trendEnd} inferenceIds={inferenceIds} decode={decodeTrend} prefill={prefillTrend} fleet={fleetThroughput}
+      issue={!!telemetryIssue} overview={hasOverview && !telemetryError ? overview : null}>
       <div className="space-y-3 pt-3">
       <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         <WallKpi label={labels.serviceStatus} value={statusLabel} detail={`${healthLabels.healthChecks} · ${healthy}/${runningInstances.length}`} tone={statusTone} icon={failed ? <AlertTriangle className="h-8 w-8" /> : <Server className="h-8 w-8" />} />
         <WallKpi label={labels.runningInstances} value={`${runningInstances.length} / ${instances.length}`} detail={`${labels.stopped} ${stoppedCount}`} tone="blue" icon={<Server className="h-8 w-8" />} />
         {hasInference ? <div className="rounded-2xl border border-ui-line bg-ui-surface p-4"><DualThroughput frames={dualFrames} lang={lang} compact wall /></div>
           : <WallKpi label={labels.currentThroughput} value={formatRate(currentTps, fleetThroughput.unit)} detail={`${currentThroughputDetail} · ${labels.peak} ${formatRate(peakTps, fleetThroughput.unit)}`} tone="cyan" icon={<Gauge className="h-8 w-8" />} />}
-        <WallKpi label={labels.requestPressure} value={pressure.percent == null ? '--' : `${pressure.percent}%`} detail={formatRequestPressureDetail(pressure, labels)} tone={pressure.level === 'high' ? 'amber' : pressure.level === 'medium' ? 'cyan' : pressure.level === 'unknown' ? 'blue' : 'emerald'} icon={<Zap className="h-8 w-8" />} />
+        <WallKpi label={labels.requestPressure} value={!allReporting || pressure.percent == null ? '--' : `${pressure.percent}%`} detail={allReporting ? formatRequestPressureDetail(pressure, labels) : healthLabels.unknown} tone={pressure.level === 'high' ? 'amber' : pressure.level === 'medium' ? 'cyan' : pressure.level === 'unknown' ? 'blue' : 'emerald'} icon={<Zap className="h-8 w-8" />} />
         <WallKpi label={labels.alerts} value={serviceStatus.alertCount} detail={`${labels.error} ${errorCount} · ${labels.failed} ${downloadStats.failed}`} tone={serviceStatus.alertCount > 0 ? 'red' : 'emerald'} icon={<AlertTriangle className="h-8 w-8" />} />
       </section>
 
@@ -383,7 +389,7 @@ export default function BigScreenPage() {
           <div className="mt-4 rounded-lg border border-ui-line bg-ui-surface p-3">
             <div className="mb-2 flex items-center justify-between gap-3">
               <div className="text-sm font-semibold text-ui-ink">{labels.activeRequests}</div>
-              <Badge tone={activeRequestCount > 0 ? 'emerald' : 'slate'}>{activeRequestCount}</Badge>
+              <Badge tone={typeof activeRequestCount === 'number' && activeRequestCount > 0 ? 'emerald' : 'slate'}>{activeRequestCount}</Badge>
             </div>
             {hasInference ? <InferenceTasks entries={inferenceIds.map(id => ({ frame: monitoringCurrentByInstance[id], name: instances.find(instance => instance.id === id)?.name }))} lang={lang} /> : null}
             {!hasInference && activeRequestTasks.length === 0 ? (
@@ -575,7 +581,7 @@ function WallSpeculativeSummary({
     <div data-wall-speculative-analysis className="mt-4 border-t border-ui-line pt-4">
       <div className="mb-3 flex min-w-0 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ui-ink">
-          <FastForward className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300" />
+          <FastForward className="h-4 w-4 shrink-0 text-ui-accent" />
           <span className="truncate">{labels.title}</span>
         </div>
         <Badge tone={summary.hasData ? 'violet' : 'slate'}>{sourceLabel}</Badge>
@@ -584,9 +590,9 @@ function WallSpeculativeSummary({
         <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-[150px_repeat(3,minmax(0,1fr))] xl:items-end">
           <div className="min-w-0 xl:border-r xl:border-ui-line xl:pr-4">
             <div className="text-xs text-ui-muted">{labels.acceptanceRate}</div>
-            <div className="mt-1 text-3xl font-semibold text-violet-700 dark:text-violet-300">{formatPercent(summary.acceptanceRate)}</div>
+            <div className="mt-1 text-3xl font-semibold text-ui-ink">{formatPercent(summary.acceptanceRate)}</div>
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ui-line">
-              <div className="h-full rounded-full bg-violet-500" style={{ width: `${Math.round((summary.acceptanceRate || 0) * 100)}%` }} />
+              <div className="h-full rounded-full bg-ui-accent" style={{ width: `${Math.round((summary.acceptanceRate || 0) * 100)}%` }} />
             </div>
           </div>
           <WallInlineStat label={labels.acceptedTokens} value={summary.acceptedTokens.toLocaleString()} />

@@ -257,27 +257,12 @@ const EngineManager = () => {
   )
 
   return (
-    <div className="space-y-5">
-      <div className="mb-6 flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-        <div className="space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="rounded-2xl border border-violet-500/20 bg-violet-500/10 p-3 text-violet-700 dark:text-violet-300">
-              <Cpu className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-3xl font-semibold tracking-tight text-ui-ink">{t.nav.engine}</h1>
-                <span className="rounded-full border border-ui-line bg-ui-surface px-2.5 py-1 text-xs text-ui-muted">
-                  {formatMessage(labels.engineCount, { count: engines.length })}
-                </span>
-              </div>
-              <p className="text-sm text-ui-muted">
-                {labels.subtitle}
-              </p>
-            </div>
-          </div>
+    <div className="workbench-page">
+      <div className="workbench-toolbar">
+        <div className="workbench-intro">
+          <strong>{formatMessage(labels.engineCount, { count: engines.length })}</strong>
+          <p>{labels.subtitle}</p>
         </div>
-
         <div className="flex flex-wrap items-center gap-3" data-guide="engine-scan">
           {engines.length > 1 && (
             <Button
@@ -356,18 +341,18 @@ const EngineManager = () => {
       {defaultEngineId && !validDefault && engines.length > 0 && <p role="status" className="mb-3 text-sm text-ui-warn">
         {labels.missingDefault}
       </p>}
-      <div className="mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="workbench-totals">
         {[
-          { label: labels.registered, value: engines.length, icon: Cpu, tone: 'text-ui-info bg-sky-500/10 border-sky-500/20' },
-          { label: labels.default, value: validDefault ? 1 : 0, icon: Star, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
-          { label: labels.backends, value: backendCounts.size, icon: RefreshCw, tone: 'text-violet-700 dark:text-violet-300 bg-violet-500/10 border-violet-500/20' },
-          { label: labels.scanRoots, value: engineDirs.length, icon: FolderOpen, tone: 'text-ui-positive bg-emerald-500/10 border-emerald-500/20' },
+          { label: labels.registered, value: engines.length, icon: Cpu, tone: 'text-ui-info' },
+          { label: labels.default, value: validDefault ? 1 : 0, icon: Star, tone: 'text-ui-warn' },
+          { label: labels.backends, value: backendCounts.size, icon: RefreshCw, tone: 'text-violet-700 dark:text-violet-300' },
+          { label: labels.scanRoots, value: engineDirs.length, icon: FolderOpen, tone: 'text-ui-positive' },
         ].map(card => (
           <MetricCard key={card.label} label={card.label} value={card.value} icon={<card.icon className="h-5 w-5" />} tone={card.tone} />
         ))}
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[280px,minmax(0,1.45fr),280px]">
+      <div className="library-grid engine-grid">
         <Surface as="aside" className="p-5">
           <div className="mb-4">
             <h2 className="text-lg font-semibold text-ui-ink">{labels.scanRoots}</h2>
@@ -419,15 +404,15 @@ const EngineManager = () => {
           )}
         </Surface>
 
-        <Surface as="section" className="min-h-[620px] p-5">
-          <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <Surface as="section" className="min-w-0 p-4 engine-inventory">
+          <div className="inventory-title mb-4">
             <div>
               <h2 className="text-lg font-semibold text-ui-ink">{labels.inventory}</h2>
               <p className="mt-1 text-sm text-ui-muted">
                 {labels.inventoryDescription}
               </p>
             </div>
-            <div className="flex w-full flex-col gap-3 lg:max-w-xl lg:flex-row">
+            <div className="engine-search">
               <TextInput
                 value={searchQuery}
                 onChange={event => setSearchQuery(event.target.value)}
@@ -459,7 +444,7 @@ const EngineManager = () => {
             </div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-ui-line">
-              <div className="grid grid-cols-[minmax(0,2.1fr)_120px_140px_180px] gap-4 border-b border-ui-line bg-ui-inset px-4 py-3 text-xs uppercase tracking-[0.14em] text-ui-muted">
+              <div className="engine-grid-header engine-grid-row">
                 <span>{labels.engine}</span>
                 <span>{labels.backend}</span>
                 <span>{labels.version}</span>
@@ -473,7 +458,7 @@ const EngineManager = () => {
                     <div
                       key={engine.id}
                       data-selected={isSelected}
-                      className="console-list-row grid cursor-pointer grid-cols-[minmax(0,2.1fr)_120px_140px_180px] gap-4 px-4 py-4"
+                      className="console-list-row engine-grid-row cursor-pointer"
                       onClick={() => setSelectedEngineId(engine.id)}
                     >
                       <div className="min-w-0">

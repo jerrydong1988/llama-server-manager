@@ -1,0 +1,170 @@
+.monitor-wall {
+  min-height: 100%; background: var(--ui-canvas);
+  padding: 1.7vh 1.8vw 1vh;
+}
+.monitor-wall:fullscreen { height: 100%; width: 100%; overflow: auto; }
+.monitor-wall-head { margin-bottom: 2vh; }
+.monitor-wall-head .monitor-wall-brand { gap: 8px 16px; }
+.monitor-wall-head .monitor-wall-brand h1 { margin-left: -6px; }
+@media (max-height: 760px) {
+  .monitor-wall { padding-block: 10px 5px; }
+  .monitor-wall-head { margin-bottom: 10px; }
+}
+.monitor-wall-head .monitor-actions .console-btn { height: 36px; }
+.monitor-wall-head .monitor-actions .console-btn:not([data-variant]) { width: 36px; }
+.monitor-wall-head time { margin-inline-end: 9px; font-weight: 550; font-size: 1.25rem; }
+.monitor-wall-brand { flex-wrap: wrap; gap: 8px 15px; }
+.monitor-wall-brand > svg { color: var(--plot-decode); width: 25px; height: 25px; }
+.monitor-wall-brand h1 { font-size: 1.25rem; font-weight: 640; }
+.monitor-wall-brand .console-status, .wall-coverage { font-size: .9375rem; }
+.wall-coverage { color: var(--ui-muted); }
+.wall-coverage[data-warning=true], .wall-kpis [data-queued=true] strong, .monitor-fleet td[data-queued=true] { color: var(--ui-warn); }
+.monitor-wall-grid {
+  display: grid; grid-template-columns: minmax(0, 1.94fr) minmax(306px, 1fr);
+  gap: 1.25vw; margin-bottom: 1.65vh;
+}
+.wall-performance, .wall-host { min-width: 0; padding: 2vh 1.48vw; display: flex; flex-direction: column; justify-content: space-between; }
+.wall-kpis { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr) auto auto; gap: 1.85vw; }
+.wall-kpis > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.wall-kpis .wall-main-rate h2, .wall-kpis > div > span { color: var(--ui-body); font-size: 1rem; font-weight: 530; }
+.wall-kpis strong {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; overflow-wrap: anywhere;
+  font-size: 2.35rem; font-weight: 600; line-height: 1.15; letter-spacing: -.022em;
+}
+.wall-kpis strong small, .wall-thermal strong small { font-size: 1rem; font-weight: 500; color: var(--ui-muted); letter-spacing: 0; }
+.wall-main-rate strong { font-size: 3.4rem; line-height: 1.02; color: var(--plot-decode); }
+[data-workload=vector] .wall-main-rate strong { color: var(--plot-vector); }
+.wall-kpis [data-wall-input] { color: var(--plot-prefill); }
+.wall-kpis .monitor-warning { font-size: .8125rem; color: var(--ui-warn); }
+.wall-performance .timeline { --trace-height: 15vh; }
+.wall-performance .trace-empty { flex: 1; min-height: 16vh; font-size: 1.1rem; }
+.wall-performance .trace-empty:only-child { font-size: 1.35rem; font-weight: 540; color: var(--ui-body); }
+.monitor-fleet .monitor-link { min-height: 28px; }
+.wall-performance .trace-key { margin-block: 1.35vh 2vh; }
+.wall-performance .trace-bars { height: 4.5vh; }
+.wall-stats, .wall-footnotes { display: flex; align-items: center; gap: 7px 1.7vw; flex-wrap: wrap; font-size: .875rem; color: var(--ui-muted); }
+.wall-stats { border-top: 1px solid var(--ui-line); margin-top: 1.5vh; padding-top: 1.45vh; }
+.wall-stats b, .wall-footnotes b { color: var(--ui-ink); font-weight: 580; }
+.wall-stats span { display: inline-flex; align-items: baseline; gap: 6px; }
+.wall-stats svg { align-self: center; }
+.wall-host { gap: 1.55vh; }
+.wall-host > header { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.wall-host > header svg { flex: none; color: var(--ui-muted); }
+.wall-host h2 { white-space: nowrap; }
+.wall-host header span { margin-inline-start: auto; text-overflow: ellipsis; overflow: hidden; color: var(--ui-muted); font-size: .875rem; white-space: nowrap; }
+.wall-dials, .wall-thermal { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2vw; }
+.wall-dials { align-items: start; }
+.host-dial { display: flex; flex-direction: column; align-items: center; position: relative; color: var(--plot-power); }
+.host-dial + .host-dial { color: var(--plot-memory); }
+.host-dial svg { width: min(100%, 23vh); display: block; }
+.host-dial path { fill: none; stroke: currentColor; stroke-width: 9; stroke-linecap: round; }
+.host-dial .dial-track { stroke: var(--ui-line); }
+.host-dial line { stroke: var(--ui-control); stroke-width: 1; }
+.host-dial strong {
+  position: absolute; top: min(26%, 4vh); font-size: 2.1rem; font-weight: 610;
+  line-height: 1.1; letter-spacing: -.02em; color: var(--ui-ink);
+}
+.host-dial strong small { font-size: .5em; margin-left: 2px; }
+.host-dial > span { color: var(--ui-body); font-size: .9rem; margin-top: -5px; }
+.host-dial > small { color: var(--ui-muted); font-size: .8125rem; }
+.wall-thermal { border-block: 1px solid var(--ui-line); padding-block: 1.55vh; }
+.wall-thermal > div { display: grid; justify-items: center; gap: .5vh; }
+.wall-thermal span { display: flex; align-items: center; gap: 5px; color: var(--ui-body); font-size: .875rem; }
+.wall-thermal svg { color: var(--plot-prefill); }
+.wall-thermal [data-wall-sensor=power] svg { color: var(--plot-power); }
+.wall-thermal strong { font-size: 1.8rem; font-weight: 600; line-height: 1.16; text-align: center; }
+.wall-thermal strong small { margin-left: 5px; }
+.wall-host-bars { display: grid; gap: 1.2vh; color: var(--ui-body); font-size: .875rem; }
+.wall-host-bars > div { display: grid; grid-template-columns: minmax(80px, 26%) 1fr auto; align-items: center; gap: 1vw; }
+.wall-host-bars > div:last-child { --meter: var(--plot-memory); }
+.wall-host-bars strong { min-width: 5ch; text-align: right; font-weight: 580; }
+.monitor-wall .wall-host-bars progress, .wall-host-bars .meter-missing { margin: 0; }
+.monitor-fleet { overflow: hidden; }
+.monitor-fleet > header { padding: .95vh 1.5vw; min-height: 43px; }
+.monitor-fleet h2 span, .monitor-fleet h2 svg { color: var(--ui-muted); }
+.monitor-fleet h2 span { font-size: .875em; font-weight: 500; }
+.monitor-fleet .monitor-actions { color: var(--ui-body); font-size: .875rem; }
+.monitor-fleet .monitor-actions .console-btn { padding: 5px; border-radius: 6px; }
+.monitor-fleet table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 1rem; }
+.monitor-fleet :is(th,td) { width: 10%; text-align: end; padding: .85vh 1.5vw; border-top: 1px solid var(--ui-line); }
+.monitor-fleet :is(th,td):first-child { width: 25%; text-align: start; }
+.monitor-fleet :is(th,td):nth-child(2) { width: 15%; text-align: start; }
+.monitor-fleet :is(th,td):nth-child(3) { width: 19%; text-align: start; }
+.monitor-fleet :is(th,td):nth-child(4), .monitor-fleet :is(th,td):nth-child(5) { width: 14%; }
+.monitor-fleet thead th { font-size: .875em; color: var(--ui-muted); background: var(--ui-inset); font-weight: 500; }
+.monitor-fleet tbody th { font-weight: 500; }
+.monitor-fleet tbody tr:hover { background: var(--ui-hover); }
+.monitor-fleet [data-state=stopped] td { color: var(--ui-muted); }
+.monitor-fleet .console-status { font-size: .9em; white-space: normal; }
+.monitor-fleet .console-status::before { flex: none; }
+.monitor-fleet small { color: var(--ui-muted); font-size: .8em; }
+.monitor-fleet th small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-fleet td { font-weight: 560; }
+.monitor-fleet td small { margin-left: 5px; display: inline-block; font-weight: 430; }
+.monitor-fleet td .monitor-warning { display: block; color: var(--ui-warn); }
+.fleet-link { display: flex; align-items: center; max-width: 100%; gap: 4px; font-weight: 620; }
+.fleet-link svg { flex: none; color: var(--ui-muted); }
+.fleet-link span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fleet-link:hover { color: var(--ui-accent); }
+.wall-footer { position: relative; margin-top: 1vh; }
+.wall-footer .monitor-disclosure { margin-top: 0; }
+.wall-footnotes { position: absolute; top: 5px; right: 0; }
+@container (min-width: 1460px) {
+  .monitor-wall-head time { font-size: 1.65rem; }
+  .monitor-wall-brand h1 { font-size: 1.55rem; }
+  .monitor-wall-brand .console-status, .monitor-wall-brand .wall-coverage, .wall-kpis .wall-main-rate h2, .wall-kpis > div > span,
+  .wall-host > header h2, .monitor-fleet h2, .wall-thermal span, .wall-host-bars, .host-dial > span { font-size: 1.15rem; }
+  .wall-kpis strong { font-size: 3rem; }
+  .wall-main-rate strong { font-size: 4.6rem; }
+  .wall-kpis strong small, .wall-thermal strong small { font-size: 1.2rem; }
+  .wall-performance .timeline { --trace-height: 17vh; --tick: .97rem; --axis: 54px; }
+  .wall-performance .trace-drawing polyline { stroke-width: 2.6px; }
+  .wall-performance .trace-bars > i { width: 7px; }
+  .host-dial strong { font-size: 2.8rem; }
+  .host-dial > small, .wall-host header span, .wall-footnotes { font-size: 1rem; }
+  .wall-thermal strong { font-size: 2.6rem; }
+  .wall-stats, .wall-footer .monitor-disclosure > summary { font-size: 1.05rem; }
+  .monitor-fleet table { font-size: 1.15rem; }
+}
+@container (min-width: 2200px) {
+  .monitor-wall-head time, .monitor-wall-brand h1 { font-size: 2rem; }
+  .monitor-wall-brand .console-status, .monitor-wall-brand .wall-coverage, .wall-kpis .wall-main-rate h2, .wall-kpis > div > span,
+  .wall-host > header h2, .monitor-fleet h2, .wall-thermal span, .wall-host-bars, .host-dial > span { font-size: 1.5rem; }
+  .wall-kpis strong { font-size: 4rem; }
+  .wall-main-rate strong { font-size: 6rem; }
+  .wall-performance .timeline { --tick: 1.25rem; --axis: 70px; }
+  .wall-performance .trace-drawing polyline { stroke-width: 3.2px; }
+  .wall-performance .trace-bars > i { width: 10px; }
+  .host-dial strong, .wall-thermal strong { font-size: 3.3rem; }
+  .wall-stats, .wall-footnotes, .host-dial > small, .wall-host header span, .wall-footer .monitor-disclosure > summary { font-size: 1.3rem; }
+  .monitor-fleet table { font-size: 1.6rem; }
+}
+@container (max-width: 1060px) {
+  .wall-performance, .wall-host { padding: 13px 14px; }
+  .wall-kpis { gap: 13px; }
+  .wall-kpis h2, .wall-kpis > div > span { font-size: .875rem; }
+  .wall-kpis strong { font-size: 1.9rem; }
+  .wall-main-rate strong { font-size: 2.7rem; }
+  .host-dial strong { font-size: 1.7rem; }
+  .wall-stats, .wall-footnotes, .wall-host header span, .wall-thermal strong small { font-size: .8125rem; }
+  .monitor-fleet :is(th,td) { padding-inline: 12px; }
+  .monitor-fleet table { font-size: .9rem; }
+}
+@container (max-width: 820px) {
+  .monitor-wall-grid { grid-template-columns: minmax(0,1fr); }
+  .wall-performance, .wall-host { padding: 15px; }
+  .wall-host { display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
+  .wall-host > header, .wall-host-bars { grid-column: 1 / -1; }
+  .wall-thermal { border: 0; }
+  .wall-footnotes { position: static; }
+  .fleet-trend { display: none; }
+  .monitor-fleet table { min-width: 630px; }
+}
+@container (max-width: 560px) {
+  .wall-kpis, .wall-host { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .wall-host { display: flex; align-items: stretch; }
+  .wall-thermal { border-block: 1px solid var(--ui-line); }
+  .monitor-wall-brand { gap: 8px; }
+  .monitor-wall-head .monitor-actions { flex: 1; }
+  .monitor-wall-head time { margin-right: auto; }
+}

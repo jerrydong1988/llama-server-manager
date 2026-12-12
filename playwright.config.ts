@@ -7,7 +7,11 @@ export default defineConfig({
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'line',
-  outputDir: 'test-results/browser',
+  // Playwright clears its output directory before a run. Keep any caller's
+  // scratch root intact and always write into a dedicated child directory.
+  outputDir: process.env.LSM_BROWSER_TEST_SCRATCH
+    ? `${process.env.LSM_BROWSER_TEST_SCRATCH}/lsm-browser-results`
+    : 'test-results/browser',
   use: {
     baseURL: 'http://127.0.0.1:4173',
     screenshot: 'only-on-failure',

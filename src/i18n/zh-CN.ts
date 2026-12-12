@@ -43,6 +43,7 @@
     modelDirs: '\u5DF2\u6DFB\u52A0\u7684\u6A21\u578B\u76EE\u5F55\uFF1A', remove: '\u79FB\u9664', removeDirConfirm: '\u786E\u5B9A\u8981\u5C06\u6B64\u76EE\u5F55\u4ECE\u626B\u63CF\u5217\u8868\u4E2D\u79FB\u9664\u5417\uFF1F\u6587\u4EF6\u4E0D\u4F1A\u88AB\u5220\u9664\u3002',
     modelDirEmpty: '\u4E2D\u672A\u627E\u5230 .gguf \u6A21\u578B\u6587\u4EF6',
     msTitle: '\u4E0B\u8F7D\u6A21\u578B',
+    typeImatrixShort: '权重矩阵',
     typeModel: '\uD83D\uDCC4\u4E3B\u6A21\u578B', typeMmproj: '\uD83D\uDCF7\u591A\u6A21\u6001\u6295\u5F71\u5668', typeImatrix: '\uD83D\uDCCA\u6743\u91CD\u77E9\u9635',
     typeAttachment: 'GGUF 附件', typeEngram: 'Engram 表',
     typeModelShort: '\u6A21\u578B', typeMmprojShort: '\u6295\u5F71\u5668',

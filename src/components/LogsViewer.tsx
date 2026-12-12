@@ -6,11 +6,15 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { getLogsLabels } from '../i18n/pageLabels'
 import { useLogSelection } from '../hooks/useLogSelection'
-import { Button, InsetSurface, MetricCard, SelectInput, Surface, TextInput } from './ui'
+import { Button, InsetSurface, SelectInput, Surface, TextInput } from './ui'
 
 const ERROR_LOG_PATTERN = /error|fail|panic|fatal|\u9519\u8bef|\u5931\u8d25|\u5f02\u5e38|\u81f4\u547d/i
 const WARNING_LOG_PATTERN = /warn|warning|\u8b66\u544a|\u8b66\u793a/i
 const EMPTY_LOGS: never[] = []
+
+function logLevel(text: string) {
+  return ERROR_LOG_PATTERN.test(text) ? 'error' : WARNING_LOG_PATTERN.test(text) ? 'warn' : 'info'
+}
 
 const LogsViewer = () => {
   const [selectedInstanceId, setSelectedInstanceId] = useState<string>('')
@@ -25,6 +29,7 @@ const LogsViewer = () => {
   const { t, lang } = useI18n()
   const [autoScroll, setAutoScroll] = useState(true)
   const [filterText, setFilterText] = useState('')
+  const [level, setLevel] = useState<'all' | ReturnType<typeof logLevel>>('all')
   const scrollRef = useRef<HTMLDivElement>(null)
   const labels = useMemo(() => getLogsLabels(lang), [lang])
 
@@ -36,17 +41,17 @@ const LogsViewer = () => {
 
   const filteredLogs = useMemo(() => {
     const query = filterText.trim().toLowerCase()
-    if (!query) {
-      return sourceLogs
-    }
+    if (!query && level === 'all') return sourceLogs
     return sourceLogs.filter(entry => {
+      if (level !== 'all' && logLevel(entry.text) !== level) return false
+      if (!query) return true
       const instanceName = instanceNames.get(entry.instanceId) || entry.instanceId
       return (
         entry.text.toLowerCase().includes(query) ||
         instanceName.toLowerCase().includes(query)
       )
     })
-  }, [filterText, instanceNames, sourceLogs])
+  }, [filterText, instanceNames, sourceLogs, level])
 
   const {
     selectedLogs: displayLogs, selectionActive, beginSelection, clearSelection, rangeExtractor,
@@ -72,15 +77,7 @@ const LogsViewer = () => {
 
   const stats = useMemo(() => {
     const counts = { error: 0, warn: 0, info: 0 }
-    for (const entry of sourceLogs) {
-      if (ERROR_LOG_PATTERN.test(entry.text)) {
-        counts.error += 1
-      } else if (WARNING_LOG_PATTERN.test(entry.text)) {
-        counts.warn += 1
-      } else {
-        counts.info += 1
-      }
-    }
+    for (const entry of sourceLogs) counts[logLevel(entry.text)] += 1
     return counts
   }, [sourceLogs])
 
@@ -149,25 +146,12 @@ const LogsViewer = () => {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-        <div className="space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg border border-sky-500/20 bg-sky-500/10 p-3 text-ui-info">
-              <Activity className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-semibold tracking-tight text-ui-ink">{t.logs.title}</h1>
-                <span className="rounded-full border border-ui-line bg-ui-surface px-2.5 py-1 text-xs text-ui-muted">
-                  {sourceLogs.length} {t.logs.entries}
-                </span>
-              </div>
-              <p className="mt-1 max-w-3xl text-sm text-ui-muted">{labels.subtitle}</p>
-            </div>
-          </div>
+    <div className="workbench-page">
+      <div className="workbench-toolbar">
+        <div className="workbench-intro">
+          <strong>{sourceLogs.length + ' ' + t.logs.entries}</strong>
+          <p>{labels.subtitle}</p>
         </div>
-
         <div className="flex flex-wrap items-center gap-3" data-guide="logs-clear">
           <Button
             onClick={toggleAutoScroll}
@@ -186,18 +170,20 @@ const LogsViewer = () => {
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {[
-          { label: labels.visible, value: displayLogs.length, tone: 'text-ui-info bg-sky-500/10 border-sky-500/20' },
-          { label: labels.errors, value: stats.error, tone: 'text-ui-danger bg-red-500/10 border-red-500/20' },
-          { label: labels.warnings, value: stats.warn, tone: 'text-ui-warn bg-amber-500/10 border-amber-500/20' },
-          { label: labels.info, value: stats.info, tone: 'text-ui-positive bg-emerald-500/10 border-emerald-500/20' },
-        ].map(card => (
-          <MetricCard key={card.label} label={card.label} value={card.value} tone={card.tone} />
+      <div className="workbench-totals log-filters" role="group" aria-label={labels.filterLevel}>
+        {(['all', 'error', 'warn', 'info'] as const).map(key => (
+          <button key={key} type="button" className="console-metric" data-log-filter={key}
+            aria-pressed={level === key} onClick={() => {
+              clearSelection()
+              setLevel(level === key ? 'all' : key)
+            }}>
+            <span>{{ all: labels.allLevels, error: labels.errors, warn: labels.warnings, info: labels.info }[key]}</span>
+            <strong>{key === 'all' ? sourceLogs.length : stats[key]}</strong>
+          </button>
         ))}
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[320px,minmax(0,1fr)]">
+      <div className="log-workspace">
         <Surface as="aside" className="h-fit p-5">
           <div className="mb-4">
             <h2 className="text-lg font-semibold text-ui-ink">{labels.logScope}</h2>
@@ -248,7 +234,9 @@ const LogsViewer = () => {
         <Surface as="section" className="overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-ui-line bg-ui-inset px-5 py-3">
             <div className="min-w-0 flex-1">
-              <h2 className="text-lg font-semibold text-ui-ink">{labels.liveConsole}</h2>
+              <h2 className="text-lg font-semibold text-ui-ink">{labels.liveConsole}
+                <small className="ml-3 text-xs font-normal text-ui-muted">{labels.visible} {displayLogs.length}</small>
+              </h2>
               <p className="mt-1 truncate text-sm text-ui-muted" title={selectionActive ? t.logs.selectionHint : undefined}>
                 {selectionActive ? t.logs.selectionHint : selectedInstanceId ? labels.focusedStream : labels.mergedTimeline}
               </p>
@@ -270,7 +258,7 @@ const LogsViewer = () => {
             data-log-console
             onScroll={handleScroll}
             onMouseDownCapture={event => { if (beginSelection(event)) setAutoScroll(false) }}
-            className="relative h-[560px] overflow-y-auto bg-ui-inset text-ui-body px-5 py-4 font-mono text-sm leading-7"
+            className="relative h-[max(340px,calc(100vh-330px))] overflow-y-auto bg-ui-inset text-ui-body px-5 py-4 font-mono text-sm leading-7"
           >
             {!hasLogs ? (
               <div className="flex h-full flex-col items-center justify-center text-center">

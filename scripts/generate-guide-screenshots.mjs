@@ -360,10 +360,8 @@ try {
       await page.locator('[data-guide="model-search"]').getByText('Qwen3 VL 7B · Q5_K_M', { exact: true }).click()
     }
     if (shot.id === 'perf') {
-      await page.locator('[data-reading="speed"] .monitor-value small').waitFor()
-      await page.locator('[data-reading="speed"]').click()
-      await page.getByRole('button', { name: '预填充速度', exact: true }).click()
-      await page.locator('[data-prefill-summary]').waitFor({ state: 'visible' })
+      await page.locator('.live-plot [data-trace="speed"] .trace-drawing').waitFor()
+      await page.locator('.monitor-records tbody tr').first().waitFor()
     }
     if (shot.id === 'bigscreen') await page.locator('[data-wall-rate="live"]').waitFor()
     await waitForStableLayout(page)

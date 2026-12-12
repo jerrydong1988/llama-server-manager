@@ -255,7 +255,7 @@ test('a failed Gufo save does not roll back a newer instance update', async ({ p
   await expect(page.getByLabel('思考预算（Token 数）', { exact: true })).toHaveValue('4096')
 })
 
-test('Gufo config exposes supported fields, persists the draft, and separates cache policy', async ({ page }) => {
+test('Gufo config exposes supported fields, persists the draft, and separates cache policy', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     localStorage.setItem('lang', 'zh-CN')
     localStorage.setItem('lastTab', 'instances')
@@ -285,7 +285,7 @@ test('Gufo config exposes supported fields, persists the draft, and separates ca
   await expect(page.getByLabel('思考预算（Token 数）', { exact: true })).toHaveValue('4096')
   await page.setViewportSize({ width: 900, height: 900 })
   await expect(page.getByLabel('主模型 GGUF（第一分片）', { exact: true })).toBeVisible()
-  await page.screenshot({ path: 'test-results/gufo-config.png', fullPage: true })
+  await page.screenshot({ path: testInfo.outputPath('gufo-config.png'), fullPage: true })
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-unhandled', '[]')
 })
 

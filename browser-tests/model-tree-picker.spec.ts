@@ -73,7 +73,7 @@ for (const dark of [false, true]) {
     await open.click()
     const selected = row(dialog, mainFile)
     await expect(selected).toHaveAttribute('aria-pressed', 'true')
-    await expect(selected).toHaveCSS('background-color', dark ? 'rgb(26, 48, 40)' : 'rgb(236, 250, 243)')
+    await expect(selected).toHaveCSS('background-color', dark ? 'rgb(26, 48, 79)' : 'rgb(237, 244, 255)')
     await page.setViewportSize({ width: 390, height: 780 })
     await expect(selected).toBeVisible()
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

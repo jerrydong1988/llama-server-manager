@@ -5,7 +5,7 @@ export const unavailableRate = (): InferenceRate => ({
 })
 
 export function currentInferenceRate(frame: MonitoringFrame | undefined, phase: 'prefill' | 'decode', now: number): InferenceRate {
-  if (!frame || frame.workload !== 'inference' || frame.ts > now + 1000 || now - frame.ts > 8000) return unavailableRate()
+  if (!frame || frame.workload !== 'inference' || frame.state === 'unavailable' || frame.state === 'warming' || frame.ts > now + 1000 || now - frame.ts > 8000) return unavailableRate()
   return freshInferenceRate(frame.inference?.[phase], now)
 }
 
@@ -61,7 +61,7 @@ export function inferenceTrend(
     points.set(ts, { ...rate, ts, active })
   }
   for (const sample of samples) add(sample.ts, sample.inference)
-  for (const frame of frames) add(frame.ts, frame.inference)
+  for (const frame of frames) add(frame.ts, frame.state === 'unavailable' || frame.state === 'warming' ? null : frame.inference)
   return withSamplingGaps([...points.values()].sort((a, b) => a.ts - b.ts))
 }
 
@@ -74,7 +74,7 @@ export function fleetInferenceTrend(
       if (frame.ts < start) continue
       const ts = Math.max(start, Math.floor(frame.ts / 1000) * 1000)
       const bucket = buckets.get(ts) || new Map<string, ReturnType<typeof phaseReading>>()
-      bucket.set(id, phaseReading(frame.inference, phase, frame.ts))
+      bucket.set(id, phaseReading(frame.state === 'unavailable' || frame.state === 'warming' ? null : frame.inference, phase, frame.ts))
       buckets.set(ts, bucket)
     }
   }
