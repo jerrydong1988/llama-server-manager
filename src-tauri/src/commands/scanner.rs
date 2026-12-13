@@ -956,20 +956,32 @@ fn index_cached_models_by_parent(
     by_parent
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ModelScanAccumulators<'a> {
+    models: &'a mut Vec<ModelInfo>,
+    seen_display_paths: &'a mut HashSet<String>,
+    seen_inventory_paths: &'a mut HashSet<String>,
+    seen_directory_keys: &'a mut HashSet<String>,
+    inventory_meta: &'a mut HashMap<usize, (String, String, u64)>,
+    fresh_files: &'a mut Vec<(usize, PathBuf)>,
+    directory_records: &'a mut Vec<InventoryDirectoryRecord>,
+}
+
+struct EngineScanAccumulators<'a> {
+    seen_directory_keys: &'a mut HashSet<String>,
+    directory_records: &'a mut Vec<InventoryDirectoryRecord>,
+    seen_inventory_ids: &'a mut HashSet<String>,
+    engines: &'a mut Vec<EngineInfo>,
+    engine_records: &'a mut Vec<InventoryEngineRecord>,
+}
+
 fn reuse_cached_models_for_tree(
     tree: &ModelDirectoryInspection,
     scan_root_key: &str,
     cached_by_parent: &HashMap<String, Vec<InventoryModelRecord>>,
-    models: &mut Vec<ModelInfo>,
-    seen_display_paths: &mut HashSet<String>,
-    seen_inventory_paths: &mut HashSet<String>,
-    seen_directory_keys: &mut HashSet<String>,
-    inventory_meta: &mut HashMap<usize, (String, String, u64)>,
-    directory_records: &mut Vec<InventoryDirectoryRecord>,
+    acc: &mut ModelScanAccumulators<'_>,
 ) -> usize {
-    seen_directory_keys.insert(tree.key.clone());
-    directory_records.push(InventoryDirectoryRecord::new(
+    acc.seen_directory_keys.insert(tree.key.clone());
+    acc.directory_records.push(InventoryDirectoryRecord::new(
         "model",
         tree.key.clone(),
         scan_root_key.to_string(),
@@ -980,14 +992,17 @@ fn reuse_cached_models_for_tree(
     if let Some(records) = cached_by_parent.get(&tree.key) {
         for record in records {
             let mut model = record.to_model_info();
-            if !seen_display_paths.insert(path_identity_key(Path::new(&model.path))) {
+            if !acc
+                .seen_display_paths
+                .insert(path_identity_key(Path::new(&model.path)))
+            {
                 continue;
             }
             model.is_shard = false;
-            let idx = models.len();
-            seen_inventory_paths.insert(record.path.clone());
-            models.push(model);
-            inventory_meta.insert(
+            let idx = acc.models.len();
+            acc.seen_inventory_paths.insert(record.path.clone());
+            acc.models.push(model);
+            acc.inventory_meta.insert(
                 idx,
                 (record.path.clone(), scan_root_key.to_string(), record.mtime),
             );
@@ -995,17 +1010,7 @@ fn reuse_cached_models_for_tree(
         }
     }
     for child in &tree.children {
-        reused += reuse_cached_models_for_tree(
-            child,
-            scan_root_key,
-            cached_by_parent,
-            models,
-            seen_display_paths,
-            seen_inventory_paths,
-            seen_directory_keys,
-            inventory_meta,
-            directory_records,
-        );
+        reused += reuse_cached_models_for_tree(child, scan_root_key, cached_by_parent, acc);
     }
     reused
 }
@@ -1037,20 +1042,15 @@ fn reuse_cached_engines_for_root(
     reused
 }
 
-#[allow(clippy::too_many_arguments)]
 fn try_reuse_engine_root(
     scan_root_key: &str,
     signature: &str,
     inventory: &HashMap<String, InventoryEngineRecord>,
     directory_inventory: &HashMap<String, InventoryDirectoryRecord>,
-    seen_directory_keys: &mut HashSet<String>,
-    directory_records: &mut Vec<InventoryDirectoryRecord>,
-    seen_inventory_ids: &mut HashSet<String>,
-    engines: &mut Vec<EngineInfo>,
-    engine_records: &mut Vec<InventoryEngineRecord>,
+    acc: &mut EngineScanAccumulators<'_>,
 ) -> Result<bool, String> {
-    seen_directory_keys.insert(scan_root_key.to_string());
-    directory_records.push(InventoryDirectoryRecord::new(
+    acc.seen_directory_keys.insert(scan_root_key.to_string());
+    acc.directory_records.push(InventoryDirectoryRecord::new(
         "engine",
         scan_root_key.to_string(),
         scan_root_key.to_string(),
@@ -1065,9 +1065,9 @@ fn try_reuse_engine_root(
         reuse_cached_engines_for_root(
             scan_root_key,
             inventory,
-            seen_inventory_ids,
-            engines,
-            engine_records,
+            acc.seen_inventory_ids,
+            acc.engines,
+            acc.engine_records,
         );
     }
     Ok(reusable)
@@ -1139,40 +1139,23 @@ fn merge_scanned_engine_capabilities(scanned: &mut [EngineInfo], current: &[Engi
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_model_directory_incremental(
     tree: &ModelDirectoryInspection,
     scan_root_key: &str,
     inventory: &HashMap<String, InventoryModelRecord>,
     cached_by_parent: &HashMap<String, Vec<InventoryModelRecord>>,
     directory_inventory: &HashMap<String, InventoryDirectoryRecord>,
-    models: &mut Vec<ModelInfo>,
-    seen_display_paths: &mut HashSet<String>,
-    seen_inventory_paths: &mut HashSet<String>,
-    seen_directory_keys: &mut HashSet<String>,
-    inventory_meta: &mut HashMap<usize, (String, String, u64)>,
-    fresh_files: &mut Vec<(usize, PathBuf)>,
-    directory_records: &mut Vec<InventoryDirectoryRecord>,
+    acc: &mut ModelScanAccumulators<'_>,
 ) -> usize {
     if directory_inventory
         .get(&tree.key)
         .map(|record| record.signature == tree.signature)
         .unwrap_or(false)
     {
-        return reuse_cached_models_for_tree(
-            tree,
-            scan_root_key,
-            cached_by_parent,
-            models,
-            seen_display_paths,
-            seen_inventory_paths,
-            seen_directory_keys,
-            inventory_meta,
-            directory_records,
-        );
+        return reuse_cached_models_for_tree(tree, scan_root_key, cached_by_parent, acc);
     }
 
-    seen_directory_keys.insert(tree.key.clone());
+    acc.seen_directory_keys.insert(tree.key.clone());
     let mut file_count = 0;
     for entry in &tree.entries {
         if entry.is_symlink || entry.is_dir || !entry.is_file {
@@ -1184,30 +1167,34 @@ fn scan_model_directory_incremental(
         }
 
         let file_path = entry.path.to_string_lossy().to_string();
-        if !seen_display_paths.insert(path_identity_key(Path::new(&file_path))) {
+        if !acc
+            .seen_display_paths
+            .insert(path_identity_key(Path::new(&file_path)))
+        {
             continue;
         }
 
         let cache_key = canonical_key(&entry.path);
-        seen_inventory_paths.insert(cache_key.clone());
+        acc.seen_inventory_paths.insert(cache_key.clone());
         file_count += 1;
 
         if let Some(record) = inventory.get(&cache_key) {
             if record.mtime == entry.mtime && record.size == entry.size {
-                let idx = models.len();
+                let idx = acc.models.len();
                 let mut model = record.to_model_info();
                 model.name = entry.name.clone();
                 model.path = file_path;
                 model.size = entry.size;
                 model.is_shard = false;
-                models.push(model);
-                inventory_meta.insert(idx, (cache_key, scan_root_key.to_string(), entry.mtime));
+                acc.models.push(model);
+                acc.inventory_meta
+                    .insert(idx, (cache_key, scan_root_key.to_string(), entry.mtime));
                 continue;
             }
         }
 
-        let idx = models.len();
-        models.push(ModelInfo {
+        let idx = acc.models.len();
+        acc.models.push(ModelInfo {
             id: uuid::Uuid::new_v4().to_string(),
             name: entry.name.clone(),
             path: file_path,
@@ -1220,8 +1207,9 @@ fn scan_model_directory_incremental(
             file_type: utils::classify_gguf_file(&entry.path).to_string(),
             is_shard: false,
         });
-        inventory_meta.insert(idx, (cache_key, scan_root_key.to_string(), entry.mtime));
-        fresh_files.push((idx, entry.path.clone()));
+        acc.inventory_meta
+            .insert(idx, (cache_key, scan_root_key.to_string(), entry.mtime));
+        acc.fresh_files.push((idx, entry.path.clone()));
     }
 
     for child in &tree.children {
@@ -1231,17 +1219,11 @@ fn scan_model_directory_incremental(
             inventory,
             cached_by_parent,
             directory_inventory,
-            models,
-            seen_display_paths,
-            seen_inventory_paths,
-            seen_directory_keys,
-            inventory_meta,
-            fresh_files,
-            directory_records,
+            acc,
         );
     }
 
-    directory_records.push(InventoryDirectoryRecord::new(
+    acc.directory_records.push(InventoryDirectoryRecord::new(
         "model",
         tree.key.clone(),
         scan_root_key.to_string(),
@@ -1549,19 +1531,22 @@ pub async fn scan_models(
                     continue;
                 }
             };
+            let mut acc = ModelScanAccumulators {
+                models: &mut models,
+                seen_display_paths: &mut seen_display_paths,
+                seen_inventory_paths: &mut seen_inventory_paths,
+                seen_directory_keys: &mut seen_directory_keys,
+                inventory_meta: &mut inventory_meta,
+                fresh_files: &mut fresh_files,
+                directory_records: &mut directory_records,
+            };
             let file_count = scan_model_directory_incremental(
                 &tree,
                 &scan_root_key,
                 &inventory,
                 &cached_by_parent,
                 &directory_inventory,
-                &mut models,
-                &mut seen_display_paths,
-                &mut seen_inventory_paths,
-                &mut seen_directory_keys,
-                &mut inventory_meta,
-                &mut fresh_files,
-                &mut directory_records,
+                &mut acc,
             );
 
             if file_count == 0 {
@@ -1913,16 +1898,19 @@ pub async fn scan_engines(
             let scan_root_key = canonical_key(&engines_dir);
             scan_root_keys.insert(scan_root_key.clone());
             let inspection = inspect_engine_tree(&engines_dir, MAX_ENGINE_SCAN_DEPTH)?;
+            let mut acc = EngineScanAccumulators {
+                seen_directory_keys: &mut seen_directory_keys,
+                directory_records: &mut directory_records,
+                seen_inventory_ids: &mut seen_inventory_ids,
+                engines: &mut engines,
+                engine_records: &mut engine_records,
+            };
             if try_reuse_engine_root(
                 &scan_root_key,
                 &inspection.signature,
                 &inventory,
                 &directory_inventory,
-                &mut seen_directory_keys,
-                &mut directory_records,
-                &mut seen_inventory_ids,
-                &mut engines,
-                &mut engine_records,
+                &mut acc,
             )? {
                 // Cached entries for this unchanged root have already been appended.
             } else {
@@ -1951,16 +1939,19 @@ pub async fn scan_engines(
             let scan_root_key = canonical_key(&root);
             scan_root_keys.insert(scan_root_key.clone());
             let inspection = inspect_engine_tree(&root, MAX_ENGINE_SCAN_DEPTH)?;
+            let mut acc = EngineScanAccumulators {
+                seen_directory_keys: &mut seen_directory_keys,
+                directory_records: &mut directory_records,
+                seen_inventory_ids: &mut seen_inventory_ids,
+                engines: &mut engines,
+                engine_records: &mut engine_records,
+            };
             if try_reuse_engine_root(
                 &scan_root_key,
                 &inspection.signature,
                 &inventory,
                 &directory_inventory,
-                &mut seen_directory_keys,
-                &mut directory_records,
-                &mut seen_inventory_ids,
-                &mut engines,
-                &mut engine_records,
+                &mut acc,
             )? {
                 continue;
             }
@@ -2430,11 +2421,13 @@ mod incremental_scan_tests {
             &signature,
             &HashMap::new(),
             &HashMap::new(),
-            &mut seen_directory_keys,
-            &mut directory_records,
-            &mut seen_inventory_ids,
-            &mut engines,
-            &mut engine_records,
+            &mut EngineScanAccumulators {
+                seen_directory_keys: &mut seen_directory_keys,
+                directory_records: &mut directory_records,
+                seen_inventory_ids: &mut seen_inventory_ids,
+                engines: &mut engines,
+                engine_records: &mut engine_records,
+            },
         )
         .unwrap());
         for (dir, exe) in inspection.executables {
@@ -2471,11 +2464,13 @@ mod incremental_scan_tests {
             &signature,
             &inventory,
             &directory_inventory,
-            &mut seen_directory_keys,
-            &mut directory_records,
-            &mut seen_inventory_ids,
-            &mut engines,
-            &mut engine_records,
+            &mut EngineScanAccumulators {
+                seen_directory_keys: &mut seen_directory_keys,
+                directory_records: &mut directory_records,
+                seen_inventory_ids: &mut seen_inventory_ids,
+                engines: &mut engines,
+                engine_records: &mut engine_records,
+            },
         )
         .unwrap());
         assert_eq!(engines.len(), 1);
@@ -2540,13 +2535,15 @@ mod incremental_scan_tests {
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            &mut models,
-            &mut seen_display_paths,
-            &mut seen_inventory_paths,
-            &mut seen_directory_keys,
-            &mut inventory_meta,
-            &mut fresh_files,
-            &mut directory_records,
+            &mut ModelScanAccumulators {
+                models: &mut models,
+                seen_display_paths: &mut seen_display_paths,
+                seen_inventory_paths: &mut seen_inventory_paths,
+                seen_directory_keys: &mut seen_directory_keys,
+                inventory_meta: &mut inventory_meta,
+                fresh_files: &mut fresh_files,
+                directory_records: &mut directory_records,
+            },
         );
         assert_eq!(fresh_files.len(), 1);
         let (cache_key, stored_root, mtime) = inventory_meta.get(&0).unwrap().clone();
@@ -2573,13 +2570,15 @@ mod incremental_scan_tests {
             &inventory,
             &cached_by_parent,
             &directory_inventory,
-            &mut models,
-            &mut seen_display_paths,
-            &mut seen_inventory_paths,
-            &mut seen_directory_keys,
-            &mut inventory_meta,
-            &mut fresh_files,
-            &mut directory_records,
+            &mut ModelScanAccumulators {
+                models: &mut models,
+                seen_display_paths: &mut seen_display_paths,
+                seen_inventory_paths: &mut seen_inventory_paths,
+                seen_directory_keys: &mut seen_directory_keys,
+                inventory_meta: &mut inventory_meta,
+                fresh_files: &mut fresh_files,
+                directory_records: &mut directory_records,
+            },
         );
 
         assert_eq!(reused_count, 1);

@@ -872,24 +872,79 @@ struct DownloadTaskContext {
     remote_path: String,
 }
 
-impl DownloadTaskContext {
-    fn emit(&self, app: &tauri::AppHandle, event: &str, extra: serde_json::Value) {
-        // Early failures (ownership, path validation) must be durable even when no GUI
-        // is listening. Keep the queue state authoritative before publishing the event.
-        if event == "download-error" {
-            update_manager_file_state(
-                &app.state::<AppState>(),
-                &self.task_id,
-                FileStatePatch {
-                    version: Some(self.version),
-                    status: Some("error".into()),
-                    error: Some(Some(
-                        extra["error"].as_str().unwrap_or("Download failed").into(),
-                    )),
-                    ..Default::default()
-                },
-            );
+// The file event and the queue scheduler have different retry contracts.
+// A busy partial file or a failed final rename can be retried after batch backoff,
+// even though the UI should not immediately retry that individual file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetryPolicy {
+    FileAndBatch,
+    BatchOnly,
+    Never,
+}
+
+#[derive(Default)]
+struct BatchFailures {
+    failed: AtomicBool,
+    stop_retries: AtomicBool,
+}
+
+impl BatchFailures {
+    fn record(&self, policy: RetryPolicy) {
+        self.failed.store(true, Ordering::SeqCst);
+        if policy == RetryPolicy::Never {
+            self.stop_retries.store(true, Ordering::SeqCst);
         }
+    }
+
+    fn result(&self) -> Result<(), String> {
+        if self.stop_retries.load(Ordering::SeqCst) {
+            Err("Non-retryable download error".into())
+        } else if self.failed.load(Ordering::SeqCst) {
+            Err("Download completed with errors".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl DownloadTaskContext {
+    // Persist exactly once before notifying the UI, including failures before
+    // opening a transfer. A missing progress update must preserve prior bytes.
+    fn failure_payload(
+        &self,
+        message: String,
+        retryable: bool,
+        progress: FileStatePatch,
+        persist: impl FnOnce(FileStatePatch),
+    ) -> serde_json::Value {
+        persist(FileStatePatch {
+            version: Some(self.version),
+            status: Some("error".into()),
+            error: Some(Some(message.clone())),
+            ..progress
+        });
+        serde_json::json!({ "error": message, "retryable": retryable })
+    }
+
+    fn report_failure(
+        &self,
+        app: &tauri::AppHandle,
+        message: String,
+        retryable: bool,
+        progress: FileStatePatch,
+    ) {
+        let payload = self.failure_payload(message, retryable, progress, |patch| {
+            update_manager_file_state(&app.state::<AppState>(), &self.task_id, patch);
+        });
+        self.emit(app, "download-error", payload);
+    }
+
+    fn reject(&self, app: &tauri::AppHandle, failures: &BatchFailures, message: String) {
+        failures.record(RetryPolicy::Never);
+        self.report_failure(app, message, false, FileStatePatch::default());
+    }
+
+    fn emit(&self, app: &tauri::AppHandle, event: &str, extra: serde_json::Value) {
         let mut payload = serde_json::Map::new();
         payload.insert(
             "taskId".into(),
@@ -991,28 +1046,574 @@ fn is_retryable_error(status_code: Option<u16>) -> bool {
 }
 
 /// Shared logic for downloading a single file.
+struct SingleFileTransfer<'a> {
+    ctx: &'a DownloadTaskContext,
+    app: &'a tauri::AppHandle,
+    shared: &'a AppState,
+    save_path: &'a DownloadDirectory,
+    final_path: PathBuf,
+    temp_path: PathBuf,
+    file_size: u64,
+    failures: &'a BatchFailures,
+    save_etag: Option<String>,
+    save_lm: Option<String>,
+}
+
+impl<'a> SingleFileTransfer<'a> {
+    fn build_artifact_state(&self, expected_size: u64, downloaded_size: u64) -> DownloadArtifactState {
+        DownloadArtifactState {
+            task_id: self.ctx.task_id.clone(),
+            run_id: self.ctx.run_id.clone(),
+            repo_id: self.ctx.repo_id.clone(),
+            source: self.ctx.source.clone(),
+            remote_path: self.ctx.remote_path.clone(),
+            final_path: self.final_path.to_string_lossy().to_string(),
+            temp_path: self.temp_path.to_string_lossy().to_string(),
+            expected_size,
+            downloaded_size,
+            etag: self.save_etag.clone(),
+            last_modified: self.save_lm.clone(),
+            updated_at: now_secs(),
+        }
+    }
+
+    async fn save_artifact(&self, expected_size: u64, downloaded_size: u64) {
+        let state = self.build_artifact_state(expected_size, downloaded_size);
+        save_artifact_state(self.shared, self.save_path, &state, &self.temp_path).await;
+    }
+
+    fn cleanup_artifact(&self) {
+        cleanup_artifact_state(
+            self.shared,
+            &self.ctx.task_id,
+            self.save_path,
+            &self.temp_path,
+        );
+    }
+
+    fn patch_state(&self, patch: FileStatePatch) {
+        update_manager_file_state(self.shared, &self.ctx.task_id, patch);
+    }
+
+    fn record_failure(
+        &self,
+        downloaded: u64,
+        size: Option<u64>,
+        message: impl Into<String>,
+        policy: RetryPolicy,
+    ) {
+        self.failures.record(policy);
+        self.ctx.report_failure(
+            self.app,
+            message.into(),
+            policy == RetryPolicy::FileAndBatch,
+            FileStatePatch {
+                downloaded: Some(downloaded),
+                size,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn complete(&self, total: u64) {
+        self.cleanup_artifact();
+        self.patch_state(FileStatePatch {
+            downloaded: Some(total),
+            size: Some(total),
+            version: Some(self.ctx.version),
+            status: Some("completed".into()),
+            error: Some(None),
+            ..Default::default()
+        });
+        self.ctx.emit(
+            self.app,
+            "download-complete",
+            serde_json::json!({ "path": self.final_path.to_string_lossy() }),
+        );
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.shared
+            .cancel_flags
+            .lock()
+            .unwrap()
+            .get(&self.ctx.run_id)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    async fn handle_cancel_or_pause(
+        &self,
+        downloaded: u64,
+        total: Option<u64>,
+        pre_request: bool,
+    ) {
+        let paused = self
+            .shared
+            .pause_flags
+            .lock()
+            .unwrap()
+            .get(&self.ctx.run_id)
+            .copied()
+            .unwrap_or(false);
+        if !paused {
+            if pre_request {
+                self.cleanup_artifact();
+                self.save_artifact(self.file_size, downloaded).await;
+            }
+            self.cleanup_artifact();
+            self.patch_state(FileStatePatch {
+                downloaded: Some(downloaded),
+                size: total,
+                version: Some(self.ctx.version),
+                status: Some("cancelled".into()),
+                ..Default::default()
+            });
+            self.ctx
+                .emit(self.app, "download-cancelled", serde_json::json!({}));
+        } else {
+            let reported_total = total.unwrap_or(self.file_size);
+            if !pre_request {
+                self.save_artifact(reported_total, downloaded).await;
+            }
+            self.patch_state(FileStatePatch {
+                downloaded: Some(downloaded),
+                size: Some(reported_total),
+                version: Some(self.ctx.version),
+                status: Some("paused".into()),
+                ..Default::default()
+            });
+            self.ctx.emit(
+                self.app,
+                "download-paused",
+                serde_json::json!({ "downloaded": downloaded, "total": reported_total }),
+            );
+        }
+    }
+}
+
+async fn send_download_request(
+    transfer: &SingleFileTransfer<'_>,
+    url: &str,
+    artifact: Option<&DownloadArtifactState>,
+    resume_from: u64,
+) -> Option<reqwest::Response> {
+    let mut req = HTTP_CLIENT.get(url).header("User-Agent", "Mozilla/5.0");
+    if resume_from > 0 {
+        req = req.header("Range", format!("bytes={}-", resume_from));
+        let if_range = artifact.and_then(|state| {
+            state
+                .etag
+                .as_deref()
+                .filter(|etag| !etag.trim_start().starts_with("W/"))
+                .or(state.last_modified.as_deref())
+        });
+        if let Some(validator) = if_range {
+            req = req.header(IF_RANGE, validator);
+        }
+    }
+
+    match tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, req.send()).await {
+        Ok(Ok(response)) => Some(response),
+        Ok(Err(error)) => {
+            transfer
+                .save_artifact(transfer.file_size, resume_from)
+                .await;
+            transfer.record_failure(
+                resume_from,
+                None,
+                error.to_string(),
+                RetryPolicy::FileAndBatch,
+            );
+            None
+        }
+        Err(_) => {
+            transfer.record_failure(
+                resume_from,
+                None,
+                "Timed out waiting for download response headers",
+                RetryPolicy::FileAndBatch,
+            );
+            None
+        }
+    }
+}
+
+async fn handle_unsatisfied_range_response(
+    transfer: &SingleFileTransfer<'_>,
+    resp: &reqwest::Response,
+) {
+    let part_size = transfer
+        .save_path
+        .metadata(&transfer.temp_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let remote_size = response_content_range(resp.headers()).and_then(|range| range.total);
+    if unsatisfied_range_is_complete(part_size, transfer.file_size, remote_size) {
+        if let Err(error) = replace_download_artifact(
+            transfer.shared,
+            &transfer.ctx.task_id,
+            transfer.save_path,
+            &transfer.temp_path,
+            &transfer.final_path,
+        ) {
+            transfer.record_failure(part_size, None, error, RetryPolicy::FileAndBatch);
+            return;
+        }
+        transfer.complete(transfer.file_size);
+        return;
+    }
+
+    let remote_changed = remote_size
+        .map(|remote| remote != transfer.file_size)
+        .unwrap_or(false);
+    if part_size > transfer.file_size || remote_changed {
+        let _ = transfer.save_path.remove(&transfer.temp_path);
+        transfer.cleanup_artifact();
+        let message = if let Some(remote) = remote_size.filter(|remote| *remote != transfer.file_size)
+        {
+            format!(
+                "Remote object size changed from {} to {remote} bytes",
+                transfer.file_size
+            )
+        } else {
+            "Download corrupted: part file is larger than expected".to_string()
+        };
+        transfer.record_failure(0, None, message, RetryPolicy::FileAndBatch);
+        return;
+    }
+
+    transfer.save_artifact(transfer.file_size, 0).await;
+    transfer.record_failure(
+        0,
+        None,
+        "Resume offset is outside the remote object; restart the download",
+        RetryPolicy::FileAndBatch,
+    );
+}
+
+async fn validate_download_response(
+    transfer: &SingleFileTransfer<'_>,
+    resp: &reqwest::Response,
+    artifact: Option<&DownloadArtifactState>,
+    resp_etag: &Option<String>,
+    resp_last_modified: &Option<String>,
+    resume_from: u64,
+) -> Option<(bool, u64)> {
+    // A 416 is only a completion signal when local and remote sizes agree exactly.
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        handle_unsatisfied_range_response(transfer, resp).await;
+        return None;
+    }
+
+    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        let status_code = resp.status().as_u16();
+        let msg = match status_code {
+            404 => "文件不存在 / File not found",
+            403 => "访问被拒绝 / Access denied",
+            429 => "请求过于频繁，请稍后重试 / Too many requests, please retry later",
+            code => &format!("HTTP {}", code),
+        };
+        let policy = if is_retryable_error(Some(status_code)) {
+            RetryPolicy::FileAndBatch
+        } else {
+            RetryPolicy::Never
+        };
+        transfer
+            .save_artifact(transfer.file_size, resume_from)
+            .await;
+        transfer.record_failure(resume_from, None, msg, policy);
+        return None;
+    }
+
+    let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if is_partial {
+        if let Err(error) = validate_partial_response(resp.headers(), resume_from, transfer.file_size)
+        {
+            let _ = transfer.save_path.remove(&transfer.temp_path);
+            transfer.cleanup_artifact();
+            transfer.record_failure(0, None, error, RetryPolicy::FileAndBatch);
+            return None;
+        }
+    }
+    let mut effective_resume = if is_partial { resume_from } else { 0 };
+
+    // A1-05: 200 OK with .part file means server ignored Range header, so restart.
+    if !is_partial && transfer.save_path.metadata(&transfer.temp_path).is_ok() {
+        transfer.patch_state(FileStatePatch {
+            downloaded: Some(0),
+            version: Some(transfer.ctx.version),
+            status: Some("active".into()),
+            error: Some(None),
+            ..Default::default()
+        });
+        transfer
+            .ctx
+            .emit(transfer.app, "download-restarted", serde_json::json!({}));
+        effective_resume = 0;
+    }
+
+    // A1-06: Check if remote file changed (ETag/Last-Modified mismatch on resume)
+    if let Some(old_state) = artifact {
+        let etag_changed =
+            resp_etag.is_some() && old_state.etag.is_some() && *resp_etag != old_state.etag;
+        let lm_changed = resp_last_modified.is_some()
+            && old_state.last_modified.is_some()
+            && *resp_last_modified != old_state.last_modified;
+        if (etag_changed || lm_changed) && transfer.save_path.metadata(&transfer.temp_path).is_ok()
+        {
+            transfer.patch_state(FileStatePatch {
+                downloaded: Some(0),
+                version: Some(transfer.ctx.version),
+                status: Some("active".into()),
+                error: Some(None),
+                ..Default::default()
+            });
+            transfer.ctx.emit(
+                transfer.app,
+                "download-remote-changed",
+                serde_json::json!({}),
+            );
+            transfer.cleanup_artifact();
+            transfer.record_failure(
+                0,
+                None,
+                "Remote object changed during resume; restarting from byte zero",
+                RetryPolicy::FileAndBatch,
+            );
+            return None;
+        }
+    }
+
+    Some((is_partial, effective_resume))
+}
+
+async fn open_partial_download_file(
+    transfer: &SingleFileTransfer<'_>,
+    is_partial: bool,
+    downloaded: u64,
+    total: u64,
+) -> Option<tokio::fs::File> {
+    let open_save_path = transfer.save_path.clone();
+    let open_app = transfer.app.clone();
+    let open_task_id = transfer.ctx.task_id.clone();
+    let open_temp_path = transfer.temp_path.clone();
+
+    match tokio::task::spawn_blocking(move || {
+        ownership::open_partial(
+            &open_app.state::<AppState>(),
+            &open_task_id,
+            &open_save_path,
+            &open_temp_path,
+            is_partial,
+        )
+    })
+    .await
+    .map_err(|error| format!("download file open worker failed: {error}"))
+    .and_then(|result| result)
+    {
+        Ok(file) => Some(tokio::fs::File::from_std(file)),
+        Err(error) => {
+            transfer.save_artifact(total, downloaded).await;
+            transfer.record_failure(downloaded, Some(total), error, RetryPolicy::BatchOnly);
+            None
+        }
+    }
+}
+
+async fn stream_download_body(
+    transfer: &SingleFileTransfer<'_>,
+    resp: reqwest::Response,
+    mut file: tokio::fs::File,
+    initial_downloaded: u64,
+    total: u64,
+) -> Option<u64> {
+    let mut downloaded = initial_downloaded;
+    let mut win_start = std::time::Instant::now();
+    let mut win_bytes: u64 = 0;
+    // Emit immediately the first time.
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let mut last_artifact_save = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    let mut stream = resp.bytes_stream();
+    let mut last_received = std::time::Instant::now();
+
+    loop {
+        if transfer.is_cancelled() {
+            // Release the partial file handle before cleanup or status events on Windows.
+            drop(file);
+            transfer
+                .handle_cancel_or_pause(downloaded, Some(total), false)
+                .await;
+            return None;
+        }
+        let chunk = match tokio::time::timeout(std::time::Duration::from_millis(500), stream.next())
+            .await
+        {
+            Ok(Some(chunk)) => {
+                last_received = std::time::Instant::now();
+                chunk
+            }
+            Ok(None) => break,
+            Err(_) if last_received.elapsed() < DOWNLOAD_IDLE_TIMEOUT => continue,
+            Err(_) => {
+                drop(file);
+                transfer.record_failure(
+                    downloaded,
+                    Some(total),
+                    "Download connection was idle for 60 seconds",
+                    RetryPolicy::FileAndBatch,
+                );
+                return None;
+            }
+        };
+        match chunk {
+            Ok(bytes) => {
+                let len = bytes.len() as u64;
+                if !throttle_download_bytes(transfer.shared, len, &transfer.ctx.run_id).await {
+                    // Re-enter the cancellation branch before writing this chunk.
+                    continue;
+                }
+                if let Err(error) = file.write_all(&bytes).await {
+                    drop(file);
+                    let persisted_downloaded = transfer
+                        .save_path
+                        .metadata(&transfer.temp_path)
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(downloaded);
+                    transfer.save_artifact(total, persisted_downloaded).await;
+                    transfer.record_failure(
+                        persisted_downloaded,
+                        Some(total),
+                        format!("File create/write failed: {error}"),
+                        RetryPolicy::Never,
+                    );
+                    return None;
+                }
+                downloaded += len;
+                let now = std::time::Instant::now();
+                win_bytes += len;
+                let win_elapsed = now.duration_since(win_start).as_secs_f64();
+                let speed = if win_elapsed >= 1.0 {
+                    let s = win_bytes as f64 / win_elapsed;
+                    win_start = now;
+                    win_bytes = 0;
+                    s
+                } else if win_elapsed > 0.0 {
+                    win_bytes as f64 / win_elapsed
+                } else {
+                    0.0
+                };
+                if last_emit.elapsed().as_millis() >= 500 {
+                    last_emit = now;
+                    transfer.patch_state(FileStatePatch {
+                        run_id: Some(transfer.ctx.run_id.clone()),
+                        downloaded: Some(downloaded),
+                        size: Some(total),
+                        version: Some(transfer.ctx.version),
+                        status: Some("active".into()),
+                        error: Some(None),
+                    });
+                    transfer.ctx.emit(
+                        transfer.app,
+                        "download-progress",
+                        serde_json::json!({
+                            "downloaded": downloaded,
+                            "total": total,
+                            "speed": speed,
+                        }),
+                    );
+                    if last_artifact_save.elapsed() >= std::time::Duration::from_secs(2) {
+                        last_artifact_save = now;
+                        transfer.save_artifact(total, downloaded).await;
+                    }
+                }
+            }
+            Err(error) => {
+                drop(file);
+                transfer.save_artifact(total, downloaded).await;
+                transfer.record_failure(
+                    downloaded,
+                    Some(total),
+                    error.to_string(),
+                    RetryPolicy::FileAndBatch,
+                );
+                return None;
+            }
+        }
+    }
+
+    if let Err(error) = async {
+        file.flush().await?;
+        file.sync_all().await
+    }
+    .await
+    {
+        drop(file);
+        transfer.record_failure(
+            downloaded,
+            Some(total),
+            format!("Failed to flush completed download: {error}"),
+            RetryPolicy::FileAndBatch,
+        );
+        return None;
+    }
+    drop(file);
+    Some(downloaded)
+}
+
+async fn finalize_download_file(transfer: &SingleFileTransfer<'_>, downloaded: u64, total: u64) {
+    let actual_size = transfer
+        .save_path
+        .metadata(&transfer.temp_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    // Response metadata describes the object that was actually transferred. The catalog size is
+    // only a fallback because a repository may replace a file after it was browsed.
+    let authoritative_size = authoritative_download_size(total, transfer.file_size);
+    if authoritative_size > 0 && actual_size != authoritative_size {
+        let message =
+            format!("Download ended at {actual_size} bytes, expected {authoritative_size} bytes");
+        transfer.save_artifact(authoritative_size, actual_size).await;
+        transfer.record_failure(
+            actual_size,
+            Some(authoritative_size),
+            message,
+            RetryPolicy::FileAndBatch,
+        );
+        return;
+    }
+
+    if let Err(error) = replace_download_artifact(
+        transfer.shared,
+        &transfer.ctx.task_id,
+        transfer.save_path,
+        &transfer.temp_path,
+        &transfer.final_path,
+    ) {
+        transfer.save_artifact(total, downloaded).await;
+        transfer.record_failure(
+            downloaded,
+            Some(total),
+            format!("Failed to finalize download: {error}"),
+            RetryPolicy::BatchOnly,
+        );
+        return;
+    }
+    transfer.complete(total);
+}
+
 async fn download_single_file(
     ctx: DownloadTaskContext,
     url: String,
     save_path: DownloadDirectory,
     file_size: u64,
     app: tauri::AppHandle,
-    has_error: Arc<AtomicBool>,
-    has_non_retryable_error: Arc<AtomicBool>,
+    failures: Arc<BatchFailures>,
 ) {
     let file_name = match sanitize_file_name(&ctx.file_name) {
         Ok(n) => n,
         Err(e) => {
-            has_error.store(true, Ordering::SeqCst);
-            has_non_retryable_error.store(true, Ordering::SeqCst);
-            ctx.emit(
-                &app,
-                "download-error",
-                serde_json::json!({
-                    "error": e,
-                    "retryable": false,
-                }),
-            );
+            ctx.reject(&app, &failures, e);
             return;
         }
     };
@@ -1024,15 +1625,11 @@ async fn download_single_file(
     {
         let mut active_paths = shared.active_download_paths.lock().unwrap();
         if !active_paths.insert(path_key.clone()) {
-            has_error.store(true, Ordering::SeqCst);
-            has_non_retryable_error.store(true, Ordering::SeqCst);
-            ctx.emit(
+            drop(active_paths);
+            ctx.reject(
                 &app,
-                "download-error",
-                serde_json::json!({
-                    "error": "Another download is already writing this destination",
-                    "retryable": false,
-                }),
+                &failures,
+                "Another download is already writing this destination".into(),
             );
             return;
         }
@@ -1055,24 +1652,11 @@ async fn download_single_file(
         &temp_path,
         &metadata_path,
     ) {
-        has_error.store(true, Ordering::SeqCst);
-        has_non_retryable_error.store(true, Ordering::SeqCst);
-        ctx.emit(
-            &app,
-            "download-error",
-            serde_json::json!({ "error": error, "retryable": false }),
-        );
+        ctx.reject(&app, &failures, error);
         return;
     }
-    let task_id = ctx.task_id.clone();
-    let run_id = ctx.run_id.clone();
-    let repo_id = ctx.repo_id.clone();
-    let source = ctx.source.clone();
-    let remote_path = ctx.remote_path.clone();
 
     let artifact = load_artifact_state_async(&save_path, &temp_path).await;
-    let mut save_etag = artifact.as_ref().and_then(|a| a.etag.clone());
-    let mut save_lm = artifact.as_ref().and_then(|a| a.last_modified.clone());
     // The partial file is the source of truth. A process crash or a failed `write_all` can leave
     // more (or fewer) bytes on disk than the last artifact checkpoint recorded. Resuming from the
     // checkpoint while appending to the real file would otherwise create a gap or duplicate data.
@@ -1080,160 +1664,30 @@ async fn download_single_file(
         .metadata(&temp_path)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
+    let mut transfer = SingleFileTransfer {
+        ctx: &ctx,
+        app: &app,
+        shared: shared.inner(),
+        save_path: &save_path,
+        final_path,
+        temp_path,
+        file_size,
+        failures: &failures,
+        save_etag: artifact.as_ref().and_then(|a| a.etag.clone()),
+        save_lm: artifact.as_ref().and_then(|a| a.last_modified.clone()),
+    };
 
-    if shared
-        .cancel_flags
-        .lock()
-        .unwrap()
-        .get(&run_id)
-        .copied()
-        .unwrap_or(false)
-    {
-        let paused = shared
-            .pause_flags
-            .lock()
-            .unwrap()
-            .get(&run_id)
-            .copied()
-            .unwrap_or(false);
-        if !paused {
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            save_artifact_state(
-                &shared,
-                &save_path,
-                &DownloadArtifactState {
-                    task_id: task_id.clone(),
-                    run_id: run_id.clone(),
-                    repo_id: repo_id.clone(),
-                    source: source.clone(),
-                    remote_path: remote_path.clone(),
-                    final_path: final_path.to_string_lossy().to_string(),
-                    temp_path: temp_path.to_string_lossy().to_string(),
-                    expected_size: file_size,
-                    downloaded_size: resume_from,
-                    etag: save_etag.clone(),
-                    last_modified: save_lm.clone(),
-                    updated_at: now_secs(),
-                },
-                &temp_path,
-            )
-            .await;
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(resume_from),
-                    version: Some(ctx.version),
-                    status: Some("cancelled".into()),
-                    ..Default::default()
-                },
-            );
-            let _ = app.emit("download-cancelled", serde_json::json!({
-                    "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-                    "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                }));
-        } else {
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(resume_from),
-                    size: Some(file_size),
-                    version: Some(ctx.version),
-                    status: Some("paused".into()),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-paused",
-                serde_json::json!({ "downloaded": resume_from, "total": file_size }),
-            );
-        }
+    if transfer.is_cancelled() {
+        transfer.handle_cancel_or_pause(resume_from, None, true).await;
         return;
     }
 
-    let mut req = HTTP_CLIENT.get(&url).header("User-Agent", "Mozilla/5.0");
-    if resume_from > 0 {
-        req = req.header("Range", format!("bytes={}-", resume_from));
-        let if_range = artifact.as_ref().and_then(|state| {
-            state
-                .etag
-                .as_deref()
-                .filter(|etag| !etag.trim_start().starts_with("W/"))
-                .or(state.last_modified.as_deref())
-        });
-        if let Some(validator) = if_range {
-            req = req.header(IF_RANGE, validator);
-        }
-    }
-
-    let resp = match tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, req.send()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            save_artifact_state(
-                &shared,
-                &save_path,
-                &DownloadArtifactState {
-                    task_id: task_id.clone(),
-                    run_id: run_id.clone(),
-                    repo_id: repo_id.clone(),
-                    source: source.clone(),
-                    remote_path: remote_path.clone(),
-                    final_path: final_path.to_string_lossy().to_string(),
-                    temp_path: temp_path.to_string_lossy().to_string(),
-                    expected_size: file_size,
-                    downloaded_size: resume_from,
-                    etag: save_etag.clone(),
-                    last_modified: save_lm.clone(),
-                    updated_at: now_secs(),
-                },
-                &temp_path,
-            )
-            .await;
-            has_error.store(true, Ordering::SeqCst);
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(resume_from),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(e.to_string())),
-                    ..Default::default()
-                },
-            );
-            let _ = app.emit("download-error", serde_json::json!({
-                "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "error": e.to_string(),
-                "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                "retryable": true,
-            }));
-            return;
-        }
-        Err(_) => {
-            has_error.store(true, Ordering::SeqCst);
-            let message = "Timed out waiting for download response headers".to_string();
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(resume_from),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(message.clone())),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-error",
-                serde_json::json!({ "error": message, "retryable": true }),
-            );
-            return;
-        }
+    let Some(resp) = send_download_request(&transfer, &url, artifact.as_ref(), resume_from).await
+    else {
+        return;
     };
-    // A1-06: Read ETag and Last-Modified from response headers
+
+    // A1-06: Read ETag and Last-Modified from response headers and persist immediately.
     let resp_etag = resp
         .headers()
         .get("etag")
@@ -1244,772 +1698,33 @@ async fn download_single_file(
         .get("last-modified")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    save_etag = resp_etag.clone();
-    save_lm = resp_last_modified.clone();
-    // A1-06: Persist updated artifact state immediately after reading headers
-    save_artifact_state(
-        &shared,
-        &save_path,
-        &DownloadArtifactState {
-            task_id: task_id.clone(),
-            run_id: run_id.clone(),
-            repo_id: repo_id.clone(),
-            source: source.clone(),
-            remote_path: remote_path.clone(),
-            final_path: final_path.to_string_lossy().to_string(),
-            temp_path: temp_path.to_string_lossy().to_string(),
-            expected_size: file_size,
-            downloaded_size: resume_from,
-            etag: save_etag.clone(),
-            last_modified: save_lm.clone(),
-            updated_at: now_secs(),
-        },
-        &temp_path,
+    transfer.save_etag = resp_etag.clone();
+    transfer.save_lm = resp_last_modified.clone();
+    transfer.save_artifact(transfer.file_size, resume_from).await;
+
+    let Some((is_partial, resume_from)) = validate_download_response(
+        &transfer,
+        &resp,
+        artifact.as_ref(),
+        &resp_etag,
+        &resp_last_modified,
+        resume_from,
     )
-    .await;
-
-    // A 416 is only a completion signal when local and remote sizes agree exactly.
-    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        let part_size = save_path.metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
-        let remote_size = response_content_range(resp.headers()).and_then(|range| range.total);
-        let exact_size = unsatisfied_range_is_complete(part_size, file_size, remote_size);
-        if exact_size {
-            if let Err(error) = replace_download_artifact(
-                &shared,
-                &ctx.task_id,
-                &save_path,
-                &temp_path,
-                &final_path,
-            ) {
-                has_error.store(true, Ordering::SeqCst);
-                update_manager_file_state(
-                    &shared,
-                    &task_id,
-                    FileStatePatch {
-                        downloaded: Some(part_size),
-                        version: Some(ctx.version),
-                        status: Some("error".into()),
-                        error: Some(Some(error.clone())),
-                        ..Default::default()
-                    },
-                );
-                ctx.emit(
-                    &app,
-                    "download-error",
-                    serde_json::json!({ "error": error, "retryable": true }),
-                );
-                return;
-            }
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(file_size),
-                    size: Some(file_size),
-                    version: Some(ctx.version),
-                    status: Some("completed".into()),
-                    error: Some(None),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-complete",
-                serde_json::json!({ "path": final_path.to_string_lossy() }),
-            );
-            return;
-        }
-
-        let remote_changed = remote_size
-            .map(|remote| remote != file_size)
-            .unwrap_or(false);
-        if part_size > file_size || remote_changed {
-            let _ = save_path.remove(&temp_path);
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            has_error.store(true, Ordering::SeqCst);
-            let message = if let Some(remote) = remote_size.filter(|remote| *remote != file_size) {
-                format!("Remote object size changed from {file_size} to {remote} bytes")
-            } else {
-                "Download corrupted: part file is larger than expected".to_string()
-            };
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(0),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(message.clone())),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-error",
-                serde_json::json!({ "error": message, "retryable": true }),
-            );
-            return;
-        }
-        save_artifact_state(
-            &shared,
-            &save_path,
-            &DownloadArtifactState {
-                task_id: task_id.clone(),
-                run_id: run_id.clone(),
-                repo_id: repo_id.clone(),
-                source: source.clone(),
-                remote_path: remote_path.clone(),
-                final_path: final_path.to_string_lossy().to_string(),
-                temp_path: temp_path.to_string_lossy().to_string(),
-                expected_size: file_size,
-                downloaded_size: 0,
-                etag: save_etag.clone(),
-                last_modified: save_lm.clone(),
-                updated_at: now_secs(),
-            },
-            &temp_path,
-        )
-        .await;
-        has_error.store(true, Ordering::SeqCst);
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(0),
-                version: Some(ctx.version),
-                status: Some("error".into()),
-                error: Some(Some(
-                    "Server does not support resume, please restart download".into(),
-                )),
-                ..Default::default()
-            },
-        );
-        let _ = app.emit("download-error", serde_json::json!({
-            "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-            "error": "Resume offset is outside the remote object; restart the download",
-            "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-            "retryable": true,
-        }));
-        return;
-    }
-
-    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        let status_code = resp.status().as_u16();
-        let msg = match status_code {
-            404 => "文件不存在 / File not found",
-            403 => "访问被拒绝 / Access denied",
-            429 => "请求过于频繁，请稍后重试 / Too many requests, please retry later",
-            code => &format!("HTTP {}", code),
-        };
-        let retryable = is_retryable_error(Some(status_code));
-        if !retryable {
-            has_non_retryable_error.store(true, Ordering::SeqCst);
-        }
-        save_artifact_state(
-            &shared,
-            &save_path,
-            &DownloadArtifactState {
-                task_id: task_id.clone(),
-                run_id: run_id.clone(),
-                repo_id: repo_id.clone(),
-                source: source.clone(),
-                remote_path: remote_path.clone(),
-                final_path: final_path.to_string_lossy().to_string(),
-                temp_path: temp_path.to_string_lossy().to_string(),
-                expected_size: file_size,
-                downloaded_size: resume_from,
-                etag: save_etag.clone(),
-                last_modified: save_lm.clone(),
-                updated_at: now_secs(),
-            },
-            &temp_path,
-        )
-        .await;
-        has_error.store(true, Ordering::SeqCst);
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(resume_from),
-                version: Some(ctx.version),
-                status: Some("error".into()),
-                error: Some(Some(msg.to_string())),
-                ..Default::default()
-            },
-        );
-        let _ = app.emit("download-error", serde_json::json!({
-            "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "error": msg,
-            "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-            "retryable": retryable,
-        }));
-        return;
-    }
-
-    let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    if is_partial {
-        if let Err(error) = validate_partial_response(resp.headers(), resume_from, file_size) {
-            let _ = save_path.remove(&temp_path);
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            has_error.store(true, Ordering::SeqCst);
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(0),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(error.clone())),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-error",
-                serde_json::json!({ "error": error, "retryable": true }),
-            );
-            return;
-        }
-    }
-    let mut resume_from = if is_partial { resume_from } else { 0 };
-
-    // A1-05: 200 OK with .part file means server ignored Range header, so restart.
-    if !is_partial && save_path.metadata(&temp_path).is_ok() {
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(0),
-                version: Some(ctx.version),
-                status: Some("active".into()),
-                error: Some(None),
-                ..Default::default()
-            },
-        );
-        let _ = app.emit("download-restarted", serde_json::json!({
-            "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-            "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-        }));
-        resume_from = 0;
-    }
-
-    // A1-06: Check if remote file changed (ETag/Last-Modified mismatch on resume)
-    if let Some(ref old_state) = artifact {
-        let etag_changed =
-            resp_etag.is_some() && old_state.etag.is_some() && resp_etag != old_state.etag;
-        let lm_changed = resp_last_modified.is_some()
-            && old_state.last_modified.is_some()
-            && resp_last_modified != old_state.last_modified;
-        if (etag_changed || lm_changed) && save_path.metadata(&temp_path).is_ok() {
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(0),
-                    version: Some(ctx.version),
-                    status: Some("active".into()),
-                    error: Some(None),
-                    ..Default::default()
-                },
-            );
-            let _ = app.emit("download-remote-changed", serde_json::json!({
-                "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-                "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-            }));
-            cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-            has_error.store(true, Ordering::SeqCst);
-            let error = "Remote object changed during resume; restarting from byte zero";
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(0),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(error.into())),
-                    ..Default::default()
-                },
-            );
-            ctx.emit(
-                &app,
-                "download-error",
-                serde_json::json!({ "error": error, "retryable": true }),
-            );
-            return;
-        }
-    }
-    let total = response_total_size(resp.headers(), resume_from, file_size);
-    let mut downloaded = resume_from;
-    let mut win_start = std::time::Instant::now();
-    let mut win_bytes: u64 = 0;
-    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1); // Emit immediately the first time.
-    let mut last_artifact_save = std::time::Instant::now() - std::time::Duration::from_secs(2);
-
-    let open_save_path = save_path.clone();
-    let open_app = app.clone();
-    let open_task_id = task_id.clone();
-    let open_temp_path = temp_path.clone();
-
-    let file = match tokio::task::spawn_blocking(move || {
-        ownership::open_partial(
-            &open_app.state::<AppState>(),
-            &open_task_id,
-            &open_save_path,
-            &open_temp_path,
-            is_partial,
-        )
-    })
     .await
-    .map_err(|error| format!("download file open worker failed: {error}"))
-    .and_then(|result| result)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            save_artifact_state(
-                &shared,
-                &save_path,
-                &DownloadArtifactState {
-                    task_id: task_id.clone(),
-                    run_id: run_id.clone(),
-                    repo_id: repo_id.clone(),
-                    source: source.clone(),
-                    remote_path: remote_path.clone(),
-                    final_path: final_path.to_string_lossy().to_string(),
-                    temp_path: temp_path.to_string_lossy().to_string(),
-                    expected_size: total,
-                    downloaded_size: downloaded,
-                    etag: save_etag.clone(),
-                    last_modified: save_lm.clone(),
-                    updated_at: now_secs(),
-                },
-                &temp_path,
-            )
-            .await;
-            update_manager_file_state(
-                &shared,
-                &task_id,
-                FileStatePatch {
-                    downloaded: Some(downloaded),
-                    size: Some(total),
-                    version: Some(ctx.version),
-                    status: Some("error".into()),
-                    error: Some(Some(e.clone())),
-                    ..Default::default()
-                },
-            );
-            has_error.store(true, Ordering::SeqCst);
-            let _ = app.emit("download-error", serde_json::json!({
-                "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "error": e,
-                "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                "retryable": false,
-            }));
-            return;
-        }
+    else {
+        return;
     };
-    let mut file = tokio::fs::File::from_std(file);
 
-    let mut stream = resp.bytes_stream();
-    let mut last_received = std::time::Instant::now();
-    loop {
-        if shared
-            .cancel_flags
-            .lock()
-            .unwrap()
-            .get(&run_id)
-            .copied()
-            .unwrap_or(false)
-        {
-            if !shared
-                .pause_flags
-                .lock()
-                .unwrap()
-                .get(&run_id)
-                .copied()
-                .unwrap_or(false)
-            {
-                drop(file);
-                cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-                update_manager_file_state(
-                    &shared,
-                    &task_id,
-                    FileStatePatch {
-                        downloaded: Some(downloaded),
-                        size: Some(total),
-                        version: Some(ctx.version),
-                        status: Some("cancelled".into()),
-                        ..Default::default()
-                    },
-                );
-                let _ = app.emit("download-cancelled", serde_json::json!({
-                    "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-                    "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                }));
-            } else {
-                save_artifact_state(
-                    &shared,
-                    &save_path,
-                    &DownloadArtifactState {
-                        task_id: task_id.clone(),
-                        run_id: run_id.clone(),
-                        repo_id: repo_id.clone(),
-                        source: source.clone(),
-                        remote_path: remote_path.clone(),
-                        final_path: final_path.to_string_lossy().to_string(),
-                        temp_path: temp_path.to_string_lossy().to_string(),
-                        expected_size: total,
-                        downloaded_size: downloaded,
-                        etag: save_etag.clone(),
-                        last_modified: save_lm.clone(),
-                        updated_at: now_secs(),
-                    },
-                    &temp_path,
-                )
-                .await;
-                update_manager_file_state(
-                    &shared,
-                    &task_id,
-                    FileStatePatch {
-                        downloaded: Some(downloaded),
-                        size: Some(total),
-                        version: Some(ctx.version),
-                        status: Some("paused".into()),
-                        ..Default::default()
-                    },
-                );
-                let _ = app.emit("download-paused", serde_json::json!({
-                    "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-                    "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                    "downloaded": downloaded, "total": total,
-                }));
-            }
-            return;
-        }
-        let chunk = match tokio::time::timeout(std::time::Duration::from_millis(500), stream.next())
-            .await
-        {
-            Ok(Some(chunk)) => {
-                last_received = std::time::Instant::now();
-                chunk
-            }
-            Ok(None) => break,
-            Err(_) if last_received.elapsed() < DOWNLOAD_IDLE_TIMEOUT => continue,
-            Err(_) => {
-                let message = "Download connection was idle for 60 seconds".to_string();
-                has_error.store(true, Ordering::SeqCst);
-                update_manager_file_state(
-                    &shared,
-                    &task_id,
-                    FileStatePatch {
-                        downloaded: Some(downloaded),
-                        size: Some(total),
-                        version: Some(ctx.version),
-                        status: Some("error".into()),
-                        error: Some(Some(message.clone())),
-                        ..Default::default()
-                    },
-                );
-                ctx.emit(
-                    &app,
-                    "download-error",
-                    serde_json::json!({ "error": message, "retryable": true }),
-                );
-                return;
-            }
-        };
-        match chunk {
-            Ok(bytes) => {
-                let len = bytes.len() as u64;
-                if !throttle_download_bytes(&shared, len, &run_id).await {
-                    // Re-enter the cancellation branch before writing this chunk.
-                    continue;
-                }
-                if let Err(e) = file.write_all(&bytes).await {
-                    let persisted_downloaded = save_path
-                        .metadata(&temp_path)
-                        .map(|metadata| metadata.len())
-                        .unwrap_or(downloaded);
-                    save_artifact_state(
-                        &shared,
-                        &save_path,
-                        &DownloadArtifactState {
-                            task_id: task_id.clone(),
-                            run_id: run_id.clone(),
-                            repo_id: repo_id.clone(),
-                            source: source.clone(),
-                            remote_path: remote_path.clone(),
-                            final_path: final_path.to_string_lossy().to_string(),
-                            temp_path: temp_path.to_string_lossy().to_string(),
-                            expected_size: total,
-                            downloaded_size: persisted_downloaded,
-                            etag: save_etag.clone(),
-                            last_modified: save_lm.clone(),
-                            updated_at: now_secs(),
-                        },
-                        &temp_path,
-                    )
-                    .await;
-                    update_manager_file_state(
-                        &shared,
-                        &task_id,
-                        FileStatePatch {
-                            downloaded: Some(persisted_downloaded),
-                            size: Some(total),
-                            version: Some(ctx.version),
-                            status: Some("error".into()),
-                            error: Some(Some(format!("File create/write failed: {}", e))),
-                            ..Default::default()
-                        },
-                    );
-                    has_error.store(true, Ordering::SeqCst);
-                    has_non_retryable_error.store(true, Ordering::SeqCst);
-                    let _ = app.emit("download-error", serde_json::json!({
-                            "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "error": format!("File create/write failed: {}", e),
-                "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                            "retryable": false,
-                        }));
-                    return;
-                }
-                downloaded += len;
-                let now = std::time::Instant::now();
-                win_bytes += len;
-                let win_elapsed = now.duration_since(win_start).as_secs_f64();
-                let speed = if win_elapsed >= 1.0 {
-                    let s = win_bytes as f64 / win_elapsed;
-                    win_start = now;
-                    win_bytes = 0;
-                    s
-                } else if win_elapsed > 0.0 {
-                    win_bytes as f64 / win_elapsed
-                } else {
-                    0.0
-                };
-                if last_emit.elapsed().as_millis() >= 500 {
-                    last_emit = now;
-                    update_manager_file_state(
-                        &shared,
-                        &task_id,
-                        FileStatePatch {
-                            run_id: Some(run_id.clone()),
-                            downloaded: Some(downloaded),
-                            size: Some(total),
-                            version: Some(ctx.version),
-                            status: Some("active".into()),
-                            error: Some(None),
-                        },
-                    );
-                    let _ = app.emit("download-progress", serde_json::json!({
-                        "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "downloaded": downloaded,
-                        "total": total, "speed": speed, "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                    }));
-                    if last_artifact_save.elapsed() >= std::time::Duration::from_secs(2) {
-                        last_artifact_save = now;
-                        save_artifact_state(
-                            &shared,
-                            &save_path,
-                            &DownloadArtifactState {
-                                task_id: task_id.clone(),
-                                run_id: run_id.clone(),
-                                repo_id: repo_id.clone(),
-                                source: source.clone(),
-                                remote_path: remote_path.clone(),
-                                final_path: final_path.to_string_lossy().to_string(),
-                                temp_path: temp_path.to_string_lossy().to_string(),
-                                expected_size: total,
-                                downloaded_size: downloaded,
-                                etag: save_etag.clone(),
-                                last_modified: save_lm.clone(),
-                                updated_at: now_secs(),
-                            },
-                            &temp_path,
-                        )
-                        .await;
-                    }
-                }
-            }
-            Err(e) => {
-                save_artifact_state(
-                    &shared,
-                    &save_path,
-                    &DownloadArtifactState {
-                        task_id: task_id.clone(),
-                        run_id: run_id.clone(),
-                        repo_id: repo_id.clone(),
-                        source: source.clone(),
-                        remote_path: remote_path.clone(),
-                        final_path: final_path.to_string_lossy().to_string(),
-                        temp_path: temp_path.to_string_lossy().to_string(),
-                        expected_size: total,
-                        downloaded_size: downloaded,
-                        etag: save_etag.clone(),
-                        last_modified: save_lm.clone(),
-                        updated_at: now_secs(),
-                    },
-                    &temp_path,
-                )
-                .await;
-                update_manager_file_state(
-                    &shared,
-                    &task_id,
-                    FileStatePatch {
-                        downloaded: Some(downloaded),
-                        size: Some(total),
-                        version: Some(ctx.version),
-                        status: Some("error".into()),
-                        error: Some(Some(e.to_string())),
-                        ..Default::default()
-                    },
-                );
-                has_error.store(true, Ordering::SeqCst);
-                let _ = app.emit("download-error", serde_json::json!({
-                    "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "error": e.to_string(),
-                    "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-                    "retryable": true,
-                }));
-                return;
-            }
-        }
-    }
-    if let Err(error) = async {
-        file.flush().await?;
-        file.sync_all().await
-    }
-    .await
-    {
-        let message = format!("Failed to flush completed download: {error}");
-        has_error.store(true, Ordering::SeqCst);
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(downloaded),
-                size: Some(total),
-                version: Some(ctx.version),
-                status: Some("error".into()),
-                error: Some(Some(message.clone())),
-                ..Default::default()
-            },
-        );
-        ctx.emit(
-            &app,
-            "download-error",
-            serde_json::json!({ "error": message, "retryable": true }),
-        );
+    let total = response_total_size(resp.headers(), resume_from, transfer.file_size);
+    let Some(file) = open_partial_download_file(&transfer, is_partial, resume_from, total).await
+    else {
         return;
-    }
-    drop(file);
-
-    let actual_size = save_path
-        .metadata(&temp_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    // Response metadata describes the object that was actually transferred. The catalog size is
-    // only a fallback because a repository may replace a file after it was browsed.
-    let authoritative_size = authoritative_download_size(total, file_size);
-    if authoritative_size > 0 && actual_size != authoritative_size {
-        let message =
-            format!("Download ended at {actual_size} bytes, expected {authoritative_size} bytes");
-        has_error.store(true, Ordering::SeqCst);
-        save_artifact_state(
-            &shared,
-            &save_path,
-            &DownloadArtifactState {
-                task_id: task_id.clone(),
-                run_id: run_id.clone(),
-                repo_id: repo_id.clone(),
-                source: source.clone(),
-                remote_path: remote_path.clone(),
-                final_path: final_path.to_string_lossy().to_string(),
-                temp_path: temp_path.to_string_lossy().to_string(),
-                expected_size: authoritative_size,
-                downloaded_size: actual_size,
-                etag: save_etag.clone(),
-                last_modified: save_lm.clone(),
-                updated_at: now_secs(),
-            },
-            &temp_path,
-        )
-        .await;
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(actual_size),
-                size: Some(authoritative_size),
-                version: Some(ctx.version),
-                status: Some("error".into()),
-                error: Some(Some(message.clone())),
-                ..Default::default()
-            },
-        );
-        ctx.emit(
-            &app,
-            "download-error",
-            serde_json::json!({ "error": message, "retryable": true }),
-        );
+    };
+    let Some(downloaded) = stream_download_body(&transfer, resp, file, resume_from, total).await
+    else {
         return;
-    }
-
-    if let Err(e) =
-        replace_download_artifact(&shared, &ctx.task_id, &save_path, &temp_path, &final_path)
-    {
-        save_artifact_state(
-            &shared,
-            &save_path,
-            &DownloadArtifactState {
-                task_id: task_id.clone(),
-                run_id: run_id.clone(),
-                repo_id: repo_id.clone(),
-                source: source.clone(),
-                remote_path: remote_path.clone(),
-                final_path: final_path.to_string_lossy().to_string(),
-                temp_path: temp_path.to_string_lossy().to_string(),
-                expected_size: total,
-                downloaded_size: downloaded,
-                etag: save_etag.clone(),
-                last_modified: save_lm.clone(),
-                updated_at: now_secs(),
-            },
-            &temp_path,
-        )
-        .await;
-        has_error.store(true, Ordering::SeqCst);
-        update_manager_file_state(
-            &shared,
-            &task_id,
-            FileStatePatch {
-                downloaded: Some(downloaded),
-                size: Some(total),
-                version: Some(ctx.version),
-                status: Some("error".into()),
-                error: Some(Some(format!("Failed to finalize download: {}", e))),
-                ..Default::default()
-            },
-        );
-        let _ = app.emit("download-error", serde_json::json!({
-            "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name,
-            "error": format!("Failed to finalize download: {}", e),
-            "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-            "retryable": false,
-        }));
-        return;
-    }
-    cleanup_artifact_state(&shared, &task_id, &save_path, &temp_path);
-    update_manager_file_state(
-        &shared,
-        &task_id,
-        FileStatePatch {
-            downloaded: Some(total),
-            size: Some(total),
-            version: Some(ctx.version),
-            status: Some("completed".into()),
-            error: Some(None),
-            ..Default::default()
-        },
-    );
-    let _ = app.emit("download-complete", serde_json::json!({
-        "taskId": &task_id, "runId": &run_id, "version": ctx.version, "fileName": &file_name, "path": final_path.to_string_lossy(),
-        "repoId": &repo_id, "source": &source, "remotePath": &remote_path,
-    }));
+    };
+    finalize_download_file(&transfer, downloaded, total).await;
 }
 
 // ModelScope browse.
@@ -2103,8 +1818,7 @@ pub async fn download_modelscope_files(
     let save_path = resolve_repo_save_path(&app, &save_dir, &repo_id)?;
 
     let mut handles = Vec::with_capacity(files.len());
-    let has_error = Arc::new(AtomicBool::new(false));
-    let has_non_retryable_error = Arc::new(AtomicBool::new(false));
+    let failures = Arc::new(BatchFailures::default());
 
     for file in files {
         validate_managed_file(&file)?;
@@ -2118,22 +1832,12 @@ pub async fn download_modelscope_files(
             .descend(&dest_dir, true)
             .map_err(|e| e.to_string())?;
         let ctx = build_task_context(&file, &repo_id, "modelscope");
-        let has_error = Arc::clone(&has_error);
-        let has_non_retryable_error = Arc::clone(&has_non_retryable_error);
+        let failures = Arc::clone(&failures);
         let handle = tokio::spawn({
             let app = app.clone();
             async move {
                 let _slot = acquire_global_download_slot(&app).await;
-                download_single_file(
-                    ctx,
-                    url,
-                    dest_dir,
-                    file.size,
-                    app,
-                    has_error,
-                    has_non_retryable_error,
-                )
-                .await;
+                download_single_file(ctx, url, dest_dir, file.size, app, failures).await;
             }
         });
         handles.push(handle);
@@ -2142,13 +1846,7 @@ pub async fn download_modelscope_files(
     for h in handles {
         let _ = h.await;
     }
-    if has_error.load(Ordering::SeqCst) {
-        if has_non_retryable_error.load(Ordering::SeqCst) {
-            return Err("Non-retryable download error".into());
-        }
-        return Err("Download completed with errors".into());
-    }
-    Ok(())
+    failures.result()
 }
 
 // Download controls.
@@ -2405,8 +2103,7 @@ pub async fn download_huggingface_files(
     let repo_id = sanitize_repo_id(&repo_id)?;
     let save_path = resolve_repo_save_path(&app, &save_dir, &repo_id)?;
 
-    let has_error = Arc::new(AtomicBool::new(false));
-    let has_non_retryable_error = Arc::new(AtomicBool::new(false));
+    let failures = Arc::new(BatchFailures::default());
     let mut handles = Vec::with_capacity(files.len());
 
     for file in files {
@@ -2421,22 +2118,12 @@ pub async fn download_huggingface_files(
             .descend(&dest_dir, true)
             .map_err(|e| e.to_string())?;
         let ctx = build_task_context(&file, &repo_id, "huggingface");
-        let has_error = Arc::clone(&has_error);
-        let has_non_retryable_error = Arc::clone(&has_non_retryable_error);
+        let failures = Arc::clone(&failures);
         let handle = tokio::spawn({
             let app = app.clone();
             async move {
                 let _slot = acquire_global_download_slot(&app).await;
-                download_single_file(
-                    ctx,
-                    url,
-                    dest_dir,
-                    file.size,
-                    app,
-                    has_error,
-                    has_non_retryable_error,
-                )
-                .await;
+                download_single_file(ctx, url, dest_dir, file.size, app, failures).await;
             }
         });
         handles.push(handle);
@@ -2445,13 +2132,7 @@ pub async fn download_huggingface_files(
     for h in handles {
         let _ = h.await;
     }
-    if has_error.load(Ordering::SeqCst) {
-        if has_non_retryable_error.load(Ordering::SeqCst) {
-            return Err("Non-retryable download error".into());
-        }
-        return Err("Download completed with errors".into());
-    }
-    Ok(())
+    failures.result()
 }
 
 /// Check if local file exists and return its size.
@@ -3197,6 +2878,10 @@ async fn run_persisted_entry(
     }
 }
 
+fn batch_can_retry(result: &Result<(), String>) -> bool {
+    matches!(result, Err(error) if !error.starts_with("Non-retryable"))
+}
+
 fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
     let state = app.state::<AppState>();
     if state.download_shutting_down.load(Ordering::SeqCst) {
@@ -3296,10 +2981,7 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
         let batch_id = entry.id.clone();
         let entry_for_retry = entry.clone();
         let result = run_persisted_entry(entry, app.clone()).await;
-        let retryable_result = result
-            .as_ref()
-            .err()
-            .is_some_and(|error| !error.starts_with("Non-retryable"));
+        let retryable_result = batch_can_retry(&result);
         if result.is_err() {
             let shutting_down = app
                 .state::<AppState>()
@@ -3402,10 +3084,11 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                     &mut entry,
                     result.as_ref().err().map(String::as_str),
                 ) {
-                    build_task_context(&file, &entry.repo_id, &entry.source).emit(
+                    build_task_context(&file, &entry.repo_id, &entry.source).report_failure(
                         &app,
-                        "download-error",
-                        serde_json::json!({"error": file.error, "retryable": retryable_result}),
+                        file.error.unwrap_or_else(|| "Download failed".into()),
+                        retryable_result,
+                        FileStatePatch::default(),
                     );
                 }
                 match persist_terminal_entry(&state, entry) {
@@ -4346,6 +4029,112 @@ pub fn flush_download_manager_state(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod audit_remediation_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn busy_partial_and_destination_recover_without_losing_downloaded_bytes() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("download-busy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&base).unwrap();
+        let dir = DownloadDirectory::open(&base, false).unwrap();
+        let partial = base.join("model.part");
+        let target = base.join("model.gguf");
+        dir.atomic_write(&partial, b"first").unwrap();
+        dir.atomic_write(&target, b"old").unwrap();
+        let expected = [dir.identity(&partial).unwrap()];
+        let lock = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+
+        let held = lock(&partial);
+        assert!(dir.open_owned_file(&partial, true, &expected).is_err());
+        drop(held);
+        {
+            let mut file = dir.open_owned_file(&partial, true, &expected).unwrap();
+            file.write_all(b" second").unwrap();
+            file.sync_all().unwrap();
+        }
+        let held = lock(&target);
+        assert!(dir.rename(&partial, &target).is_err());
+        drop(held);
+        assert_eq!(dir.read(&target).unwrap(), "old");
+        assert_eq!(dir.identity(&partial).unwrap(), expected[0]);
+        dir.rename(&partial, &target).unwrap();
+        assert_eq!(dir.read(&target).unwrap(), "first second");
+        assert_eq!(dir.identity(&target).unwrap(), expected[0]);
+        dir.remove_owned(&target, &expected).unwrap();
+        drop(dir);
+        std::fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn mixed_batch_remains_retryable_until_a_permanent_failure() {
+        let failures = BatchFailures::default();
+        assert!(!batch_can_retry(&failures.result()));
+        failures.record(RetryPolicy::BatchOnly);
+        assert!(batch_can_retry(&failures.result()));
+        failures.record(RetryPolicy::FileAndBatch);
+        assert!(batch_can_retry(&failures.result()));
+        failures.record(RetryPolicy::Never);
+        failures.record(RetryPolicy::BatchOnly);
+        failures.record(RetryPolicy::FileAndBatch);
+        assert!(!batch_can_retry(&failures.result()));
+        assert!(failures.result().is_err());
+    }
+
+    #[test]
+    fn failure_persists_one_matching_error_before_notification_even_without_a_listener() {
+        let mut file = MsFileEntry {
+            name: "model.gguf".into(),
+            path: "model.gguf".into(),
+            size: 100,
+            file_type: "file".into(),
+            downloaded: Some(40),
+            status: Some("active".into()),
+            error: None,
+            task_id: Some("task".into()),
+            run_id: Some("run".into()),
+            version: Some(7),
+        };
+        let ctx = build_task_context(&file, "test/models", "huggingface");
+        for (message, downloaded, retryable) in [
+            ("ownership rejected", None, false),
+            ("open failed", Some(40), false),
+            ("finalize failed", Some(100), false),
+            ("range unsatisfied", Some(0), true),
+        ] {
+            let expected_bytes = downloaded.or(file.downloaded);
+            let mut updates = 0;
+            let event = ctx.failure_payload(
+                message.into(),
+                retryable,
+                FileStatePatch {
+                    downloaded,
+                    ..Default::default()
+                },
+                |patch| {
+                    updates += 1;
+                    apply_file_patch(&mut file, &patch);
+                },
+            );
+            assert_eq!(updates, 1);
+            assert_eq!(file.status.as_deref(), Some("error"));
+            assert_eq!(file.version, Some(7));
+            assert_eq!(file.downloaded, expected_bytes);
+            assert_eq!(file.error.as_deref(), Some(message));
+            assert_eq!(event["error"], message);
+            assert_eq!(event["retryable"], retryable);
+        }
+    }
 
     #[test]
     fn bandwidth_limiter_keeps_partial_credit_until_chunk_is_ready() {

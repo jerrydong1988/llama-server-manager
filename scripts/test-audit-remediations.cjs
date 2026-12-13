@@ -89,6 +89,19 @@ testModule.filename = path.join(process.cwd(), 'audit-remediations.test.cjs')
 testModule.paths = Module._nodeModulePaths(process.cwd())
 testModule._compile(bundled.outputFiles[0].text, testModule.filename)
 
+const { checkCommands } = require('./check-ipc-boundary.cjs')
+const ipcFindings = []
+const ipcCounts = checkCommands([
+  '#[tauri::command] fn private_cmd() -> Result<(), String> {}',
+  '#[tauri::command(rename_all = "snake_case")] pub(crate) async fn scoped() -> Result <u32, String> {}',
+  '#[tauri::command] pub fn valid() -> crate::error::AppResult <()> {}',
+  '#[tauri::command] fn no_result() {}',
+].join('\n'), 'fixture.rs', ipcFindings)
+assert.deepEqual(ipcCounts, { commandCount: 4, fallibleCount: 3 })
+assert.equal(ipcFindings.length, 2)
+assert.match(ipcFindings[0], /private_cmd returns/)
+assert.match(ipcFindings[1], /scoped returns/)
+
 const root = path.join(__dirname, '..')
 const downloadSource = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'commands', 'download.rs'), 'utf8')
 const proxySource = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'commands', 'proxy.rs'), 'utf8')
@@ -119,7 +132,19 @@ assert.match(downloadSource, /read_bounded_json/, 'repository browse responses m
 assert.match(downloadSource, /tokio::fs::File::from_std/, 'download writes must use Tokio file IO')
 assert.match(downloadSource, /INFLIGHT_SNAPSHOT_WORKER\.schedule/, 'hot-path inflight snapshots must be delegated to the background writer')
 assert.match(downloadSource, /let resume_from = save_path\s*\.metadata\(&temp_path\)/, 'resume offsets must use the real partial file length')
-assert.match(downloadSource, /has_non_retryable_error\.store\(true, Ordering::SeqCst\);[\s\S]*"retryable": false/, 'disk write failures must not be retried')
+// Pin each failure policy to its own branch. A flag in an unrelated handler
+// must not make a changed retry policy pass this regression check.
+const transferStage = name => {
+  const start = downloadSource.indexOf('async fn ' + name + '(')
+  assert.notEqual(start, -1)
+  return downloadSource.slice(start, downloadSource.indexOf('\nasync fn ', start + 1))
+}
+assert.match(transferStage('open_partial_download_file'), /record_failure\([^;]*RetryPolicy::BatchOnly/)
+assert.match(transferStage('finalize_download_file'), /Failed to finalize download:[^;]*RetryPolicy::BatchOnly/)
+assert.match(transferStage('stream_download_body'), /File create\/write failed:[^;]*RetryPolicy::Never/, 'disk write failures must not be retried')
+const emitBody = downloadSource.slice(downloadSource.indexOf('fn emit(&self'), downloadSource.indexOf('let _ = app.emit(event,'))
+assert.ok(emitBody.length > 0)
+assert.doesNotMatch(emitBody, /update_manager_file_state|patch_state/, 'notification must not repeat failure persistence')
 assert.match(downloadSource, /let \(generation, inflight\)[\s\S]*download_active_entries\.lock[\s\S]*INFLIGHT_SNAPSHOT_GENERATION\.fetch_add/, 'inflight snapshot state and generation must be captured under one lock')
 assert.match(downloadBrowseSource, /'check_local_files'/, 'local file discovery must use one batched IPC request')
 assert.doesNotMatch(downloadBrowseSource, /'check_local_file'/, 'repository browse must not issue one IPC request per file')

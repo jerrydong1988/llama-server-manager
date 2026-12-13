@@ -410,9 +410,13 @@ pub fn ensure_existing_download_ancestors_within_root(
 pub async fn pick_authorized_directory(
     purpose: String,
     app: tauri::AppHandle,
-) -> Result<Option<String>, String> {
+) -> crate::error::AppResult<Option<String>> {
     if purpose != "engine" && purpose != "model" && purpose != "download" {
-        return Err("未知的目录授权用途".to_string());
+        return Err(crate::error::AppError::new(
+            "VALIDATION",
+            "未知的目录授权用途",
+            false,
+        ));
     }
     let title = match purpose.as_str() {
         "engine" => "选择 llama-server 引擎目录",
