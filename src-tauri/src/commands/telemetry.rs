@@ -10,7 +10,8 @@ use std::sync::{mpsc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VECTOR_SCHEMA_VERSION: i64 = 9;
-const SCHEMA_VERSION: i64 = 10;
+const PREFILL_SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const VECTOR_RATE_WINDOW_MS: i64 = 60_000;
 const TELEMETRY_WRITE_QUEUE_CAPACITY: usize = 4_096;
 const TELEMETRY_WRITE_BATCH_SIZE: usize = 128;
@@ -638,8 +639,13 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("无法创建推理请求来源索引: {}", e))?;
-    if stored_version < SCHEMA_VERSION {
+    if stored_version < PREFILL_SCHEMA_VERSION {
         migrate_prefill_schema(&tx)?;
+    }
+    // v10 shipped both with and without gufo_speculative_requests. Ensure the
+    // tables on every initialization, just like the core telemetry tables.
+    super::prefill::init_schema(&tx).map_err(|e| format!("无法初始化 Gufo 遥测表: {e}"))?;
+    if stored_version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("无法写入遥测 schema 版本: {e}"))?;
     }
@@ -767,7 +773,7 @@ fn migrate_prefill_schema(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("无法添加 Prefill 采样字段: {e}"))?;
     }
-    super::prefill::init_schema(conn).map_err(|e| format!("无法初始化 Gufo Prefill 记录: {e}"))
+    Ok(())
 }
 
 struct RunSessionStart<'a> {
@@ -4511,6 +4517,80 @@ mod tests {
             assert_eq!(sample.prompt_seconds_total, Some(2.5));
             assert_eq!(window.latest.unwrap().tokens, 16);
         }
+    }
+
+    #[test]
+    fn version_ten_repairs_missing_gufo_drafts_without_losing_history() {
+        use crate::commands::prefill::{insert_gufo, GufoCompletion};
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        init_schema(&conn).unwrap();
+        seed_vector_session(&conn, "s", "model.gguf", "cpu", ModelWorkload::Inference);
+        conn.execute_batch(
+            "PRAGMA user_version = 10;
+             DROP TABLE gufo_speculative_requests;
+             INSERT INTO inference_requests(session_id, task_id, slot_id, completed_at)
+                 VALUES ('s', 1, 0, 20);
+             INSERT INTO gufo_prefill_requests VALUES ('s', 2, 10, 8, 4.0, 2000);",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let analysis = query_session_analysis(&conn, "s").unwrap();
+        assert_eq!(analysis.request_count, 1);
+        assert!(analysis.speculative_analysis.is_none());
+        let window = crate::commands::prefill::request_window(&conn, "s", 25).unwrap();
+        assert_eq!(window.latest.unwrap().tokens, 8);
+
+        let event = GufoCompletion {
+            id: 3,
+            drafts: Some((10, 6)),
+            tokens: 0,
+            rate: 0.0,
+            measured_ms: None,
+        };
+        insert_gufo(&conn, "s", 30, &event).unwrap();
+        // Also cover installations that already recorded drafts under v10.
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+        assert!(query_speculative_analysis(&conn, "s").unwrap().is_some());
+        insert_gufo(&conn, "s", 40, &event).unwrap();
+        let drafts = query_speculative_analysis(&conn, "s").unwrap().unwrap();
+        assert_eq!(drafts.request_count, 1);
+        assert_eq!(drafts.generated_tokens, 10);
+        assert_eq!(drafts.accepted_tokens, 6);
+        conn.execute("DELETE FROM run_sessions WHERE id = 's'", [])
+            .unwrap();
+        assert!(query_speculative_analysis(&conn, "s").unwrap().is_none());
+    }
+
+    #[test]
+    fn current_schema_recreates_missing_gufo_tables_without_rescanning_workloads() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        seed_vector_session(&conn, "s", "model.gguf", "cpu", ModelWorkload::Embedding);
+        conn.execute_batch(
+            "DROP TABLE gufo_speculative_requests;
+             DROP TABLE gufo_prefill_requests;
+             CREATE TRIGGER no_rescan BEFORE UPDATE OF workload ON run_sessions
+                 BEGIN SELECT RAISE(ABORT, 'workload migration reran'); END;",
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        assert!(query_session_analysis(&conn, "s")
+            .unwrap()
+            .speculative_analysis
+            .is_none());
+        assert!(crate::commands::prefill::request_window(&conn, "s", 25)
+            .unwrap()
+            .points
+            .is_empty());
     }
 
     #[test]
