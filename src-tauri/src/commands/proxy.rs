@@ -2961,7 +2961,7 @@ async fn enforce_proxy_context_budget(
     upstream_body: &Bytes,
     context_window: u64,
     context_check: Option<ContextLimitViolation>,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let check = if context_check.is_some() {
         context_check
     } else {
@@ -2992,13 +2992,13 @@ async fn enforce_proxy_context_budget(
             violation.context_window
         );
         ctx.record_failure_telemetry(Some(StatusCode::BAD_REQUEST.as_u16()), error_text);
-        return Err(context_limit_error_response(
+        return Err(Box::new(context_limit_error_response(
             ctx.api_format,
             violation.error_param,
             violation.input_tokens,
             violation.requested_output_tokens,
             violation.context_window,
-        ));
+        )));
     }
     Ok(())
 }
@@ -3011,7 +3011,7 @@ async fn send_proxy_upstream_request(
     upstream_body: Bytes,
     request_streaming: bool,
     header_timeout: Duration,
-) -> Result<reqwest::Response, Response> {
+) -> Result<reqwest::Response, Box<Response>> {
     let mut request = ctx
         .client
         .request(reqwest_method, target_url(ctx.target, uri))
@@ -3058,11 +3058,11 @@ async fn send_proxy_upstream_request(
                 ctx.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
             );
             ctx.record_failure_telemetry(None, err.clone());
-            Err(error_response(
+            Err(Box::new(error_response(
                 ctx.api_format,
                 StatusCode::BAD_GATEWAY,
                 &format!("upstream request failed: {err}"),
-            ))
+            )))
         }
     }
 }
@@ -3499,7 +3499,7 @@ async fn proxy_upstream(
         )
         .await
         {
-            return response;
+            return *response;
         }
     }
 
@@ -3543,7 +3543,7 @@ async fn proxy_upstream(
     .await
     {
         Ok(response) => response,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
 
     let status =
