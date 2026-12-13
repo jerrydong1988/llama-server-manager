@@ -96,25 +96,7 @@ pub struct NvmlMetrics {
 
 /// Collect GPU metrics via NVML. Returns None if NVIDIA driver/GPU not available.
 pub fn collect_metrics() -> Option<NvmlMetrics> {
-    if !ensure_loaded() {
-        return None;
-    }
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { try_collect() }));
-    match result {
-        Ok(r) => r,
-        Err(e) => {
-            let msg = if let Some(s) = e.downcast_ref::<String>() {
-                s.clone()
-            } else if let Some(s) = e.downcast_ref::<&str>() {
-                s.to_string()
-            } else {
-                "?".into()
-            };
-            eprintln!("[nvml] PANIC: {}", msg);
-            None
-        }
-    }
+    super::collect_gpu_metrics_guarded("nvml", ensure_loaded, try_collect)
 }
 
 unsafe fn try_collect() -> Option<NvmlMetrics> {

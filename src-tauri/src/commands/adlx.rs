@@ -100,25 +100,7 @@ unsafe fn supported_reading(
 }
 
 pub fn collect_metrics() -> Option<AdlxMetrics> {
-    if !ensure_loaded() {
-        return None;
-    }
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { try_collect() }));
-    match result {
-        Ok(r) => r,
-        Err(e) => {
-            let msg = if let Some(s) = e.downcast_ref::<String>() {
-                s.clone()
-            } else if let Some(s) = e.downcast_ref::<&str>() {
-                s.to_string()
-            } else {
-                "?".to_string()
-            };
-            eprintln!("[adlx] PANIC: {}", msg);
-            None
-        }
-    }
+    super::collect_gpu_metrics_guarded("adlx", ensure_loaded, try_collect)
 }
 
 unsafe fn try_collect() -> Option<AdlxMetrics> {

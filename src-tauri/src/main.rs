@@ -316,8 +316,8 @@ fn get_startup_elapsed() -> u64 {
 }
 
 #[tauri::command]
-fn show_window(app: tauri::AppHandle) -> Result<(), String> {
-    restore_main_window(&app)
+fn show_window(app: tauri::AppHandle) -> crate::error::AppResult<()> {
+    Ok(restore_main_window(&app)?)
 }
 
 #[tauri::command]
@@ -328,26 +328,27 @@ fn hide_window(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-async fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
+async fn quit_app(app: tauri::AppHandle) -> crate::error::AppResult<()> {
     crate::commands::proxy::shutdown_proxy_for_app(&app).await?;
     crate::runtime_service::shutdown(true).await?;
     tokio::task::spawn_blocking(move || finalize_app_exit(&app, false))
-        .await.map_err(|error| format!("application exit task failed: {error}"))?;
+        .await
+        .map_err(|error| format!("application exit task failed: {error}"))?;
     Ok(())
 }
 
 #[tauri::command]
-async fn quit_keep_runtime(app: tauri::AppHandle) -> Result<(), String> {
-    prepare_background_exit(&app, false).await
+async fn quit_keep_runtime(app: tauri::AppHandle) -> crate::error::AppResult<()> {
+    Ok(prepare_background_exit(&app, false).await?)
 }
 
 #[tauri::command]
-async fn enable_background_and_quit(app: tauri::AppHandle) -> Result<(), String> {
-    prepare_background_exit(&app, true).await
+async fn enable_background_and_quit(app: tauri::AppHandle) -> crate::error::AppResult<()> {
+    Ok(prepare_background_exit(&app, true).await?)
 }
 
 #[tauri::command]
-async fn stop_background_runtime(app: tauri::AppHandle) -> Result<(), String> {
+async fn stop_background_runtime(app: tauri::AppHandle) -> crate::error::AppResult<()> {
     let state = app.state::<AppState>();
     let _transition = state.proxy_lifecycle_lock.lock().await;
     let mut next_config = state.proxy_config.lock().unwrap().clone();
@@ -398,10 +399,10 @@ async fn stop_background_runtime(app: tauri::AppHandle) -> Result<(), String> {
         crate::runtime_service::mark_config_sync_complete(sync_generation);
         Ok(())
     } else {
-        Err(format!(
+        Err(crate::error::AppError::from(format!(
             "后台运行设置已关闭，但部分停止步骤失败：{}",
             failures.join("; ")
-        ))
+        )))
     }
 }
 

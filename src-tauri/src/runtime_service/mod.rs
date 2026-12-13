@@ -499,15 +499,15 @@ async fn runtime_status_unchecked() -> Result<RuntimeServiceStatus, String> {
 }
 
 #[tauri::command]
-pub async fn get_runtime_service_status() -> Result<serde_json::Value, String> {
-    ensure_runtime_service()
+pub async fn get_runtime_service_status() -> crate::error::AppResult<serde_json::Value> {
+    Ok(ensure_runtime_service()
         .await
-        .map(|status| runtime_status_payload(&status, None))
+        .map(|status| runtime_status_payload(&status, None))?)
 }
 
 #[tauri::command]
-pub async fn clear_runtime_service_error() -> Result<(), String> {
-    clear_last_error().await
+pub async fn clear_runtime_service_error() -> crate::error::AppResult<()> {
+    Ok(clear_last_error().await?)
 }
 
 async fn ping_with_token(token: String) -> bool {

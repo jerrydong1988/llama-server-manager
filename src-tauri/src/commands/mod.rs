@@ -34,3 +34,28 @@ mod usage_quota;
 pub(crate) mod usage_requests;
 pub(crate) mod usage_store;
 pub mod vector_metrics;
+
+pub(crate) fn collect_gpu_metrics_guarded<T>(
+    tag: &str,
+    ensure_loaded: fn() -> bool,
+    try_collect: unsafe fn() -> Option<T>,
+) -> Option<T> {
+    if !ensure_loaded() {
+        return None;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { try_collect() }));
+    match result {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = if let Some(s) = e.downcast_ref::<String>() {
+                s.clone()
+            } else if let Some(s) = e.downcast_ref::<&str>() {
+                s.to_string()
+            } else {
+                "?".to_string()
+            };
+            eprintln!("[{tag}] PANIC: {msg}");
+            None
+        }
+    }
+}

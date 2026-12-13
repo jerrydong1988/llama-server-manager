@@ -91,10 +91,16 @@ async fn prepare_existing_host(
 pub async fn prepare_app_update(
     target_contract: Option<String>,
     allow_restart: Option<bool>,
-) -> Result<UpdatePreparation, String> {
+) -> crate::error::AppResult<UpdatePreparation> {
     let mut lease = tokio::time::timeout(Duration::from_secs(30), UPDATE_LEASE.write())
         .await
-        .map_err(|_| "timed out waiting for runtime operations before update".to_string())?;
+        .map_err(|_| {
+            crate::error::AppError::new(
+                "TIMEOUT",
+                "timed out waiting for runtime operations before update",
+                true,
+            )
+        })?;
     if lease.is_some() {
         return Ok(UpdatePreparation::Ready);
     }
@@ -113,7 +119,7 @@ pub async fn prepare_app_update(
 }
 
 #[tauri::command]
-pub async fn resume_app_after_update() -> Result<(), String> {
+pub async fn resume_app_after_update() -> crate::error::AppResult<()> {
     let mut lease = UPDATE_LEASE.write().await;
     let resumed = async {
         if let Some(UpdateLease::Live { service_pid }) = lease.as_ref() {
@@ -127,7 +133,7 @@ pub async fn resume_app_after_update() -> Result<(), String> {
     .await;
     lease.take();
     super::mark_config_sync_pending();
-    resumed
+    Ok(resumed?)
 }
 
 #[cfg(test)]

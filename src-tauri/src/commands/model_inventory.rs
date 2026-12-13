@@ -524,28 +524,66 @@ fn upsert_model_records_in_connection(
     Ok(())
 }
 
-fn prune_absent_models_in_connection(
+#[derive(Clone, Copy)]
+struct InventoryScanTarget<'a> {
+    label: &'a str,
+    table: &'a str,
+    key_column: &'a str,
+}
+
+fn prune_absent_inventory_in_connection(
     conn: &Connection,
+    target: InventoryScanTarget<'_>,
     scan_roots: &HashSet<String>,
-    seen_paths: &HashSet<String>,
+    seen_keys: &HashSet<String>,
 ) -> Result<(), String> {
+    let select_sql = format!("SELECT {}, scan_root FROM {}", target.key_column, target.table);
     let mut stmt = conn
-        .prepare("SELECT path, scan_root FROM model_inventory")
-        .map_err(|e| format!("failed to prepare model inventory prune query: {}", e))?;
+        .prepare(&select_sql)
+        .map_err(|e| format!("failed to prepare {} inventory prune query: {}", target.label, e))?;
     let rows = stmt
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|e| format!("failed to query model inventory for pruning: {}", e))?
+        .map_err(|e| format!("failed to query {} inventory for pruning: {}", target.label, e))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("failed to read model inventory prune row: {}", e))?;
+        .map_err(|e| format!("failed to read {} inventory prune row: {}", target.label, e))?;
 
-    for (path, scan_root) in rows {
-        if scan_roots.contains(&scan_root) && !seen_paths.contains(&path) {
-            let _ = conn.execute("DELETE FROM model_inventory WHERE path = ?1", params![path]);
+    let delete_sql = format!("DELETE FROM {} WHERE {} = ?1", target.table, target.key_column);
+    for (key, scan_root) in rows {
+        if scan_roots.contains(&scan_root) && !seen_keys.contains(&key) {
+            let _ = conn.execute(&delete_sql, params![key]);
         }
     }
     Ok(())
+}
+
+fn apply_inventory_scan<T>(
+    target: InventoryScanTarget<'_>,
+    records: &[T],
+    directory_records: &[InventoryDirectoryRecord],
+    scan_roots: &HashSet<String>,
+    seen_keys: &HashSet<String>,
+    seen_dirs: &HashSet<String>,
+    upsert_records: impl FnOnce(&Connection, &[T]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut conn = open_connection()?;
+    let transaction = conn
+        .transaction()
+        .map_err(|e| format!("failed to start {} scan inventory transaction: {e}", target.label))?;
+    if !records.is_empty() {
+        upsert_records(&transaction, records)?;
+    }
+    if !directory_records.is_empty() {
+        upsert_directory_records_in_connection(&transaction, directory_records)?;
+    }
+    if !scan_roots.is_empty() {
+        prune_absent_inventory_in_connection(&transaction, target, scan_roots, seen_keys)?;
+        prune_absent_directories_in_connection(&transaction, target.label, scan_roots, seen_dirs)?;
+    }
+    transaction
+        .commit()
+        .map_err(|e| format!("failed to commit {} scan inventory transaction: {e}", target.label))
 }
 
 pub fn apply_model_scan(
@@ -555,23 +593,19 @@ pub fn apply_model_scan(
     seen_paths: &HashSet<String>,
     seen_dirs: &HashSet<String>,
 ) -> Result<(), String> {
-    let mut conn = open_connection()?;
-    let transaction = conn
-        .transaction()
-        .map_err(|e| format!("failed to start model scan inventory transaction: {e}"))?;
-    if !records.is_empty() {
-        upsert_model_records_in_connection(&transaction, records)?;
-    }
-    if !directory_records.is_empty() {
-        upsert_directory_records_in_connection(&transaction, directory_records)?;
-    }
-    if !scan_roots.is_empty() {
-        prune_absent_models_in_connection(&transaction, scan_roots, seen_paths)?;
-        prune_absent_directories_in_connection(&transaction, "model", scan_roots, seen_dirs)?;
-    }
-    transaction
-        .commit()
-        .map_err(|e| format!("failed to commit model scan inventory transaction: {e}"))
+    apply_inventory_scan(
+        InventoryScanTarget {
+            label: "model",
+            table: "model_inventory",
+            key_column: "path",
+        },
+        records,
+        directory_records,
+        scan_roots,
+        seen_paths,
+        seen_dirs,
+        upsert_model_records_in_connection,
+    )
 }
 
 pub fn delete_model(path: &str) -> Result<(), String> {
@@ -694,30 +728,6 @@ pub fn update_engine_probe(engine: &EngineInfo) -> Result<(), String> {
     Ok(())
 }
 
-fn prune_absent_engines_in_connection(
-    conn: &Connection,
-    scan_roots: &HashSet<String>,
-    seen_ids: &HashSet<String>,
-) -> Result<(), String> {
-    let mut stmt = conn
-        .prepare("SELECT id, scan_root FROM engine_inventory")
-        .map_err(|e| format!("failed to prepare engine inventory prune query: {}", e))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|e| format!("failed to query engine inventory for pruning: {}", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("failed to read engine inventory prune row: {}", e))?;
-
-    for (id, scan_root) in rows {
-        if scan_roots.contains(&scan_root) && !seen_ids.contains(&id) {
-            let _ = conn.execute("DELETE FROM engine_inventory WHERE id = ?1", params![id]);
-        }
-    }
-    Ok(())
-}
-
 pub fn apply_engine_scan(
     records: &[InventoryEngineRecord],
     directory_records: &[InventoryDirectoryRecord],
@@ -725,23 +735,19 @@ pub fn apply_engine_scan(
     seen_ids: &HashSet<String>,
     seen_dirs: &HashSet<String>,
 ) -> Result<(), String> {
-    let mut conn = open_connection()?;
-    let transaction = conn
-        .transaction()
-        .map_err(|e| format!("failed to start engine scan inventory transaction: {e}"))?;
-    if !records.is_empty() {
-        upsert_engine_records_in_connection(&transaction, records)?;
-    }
-    if !directory_records.is_empty() {
-        upsert_directory_records_in_connection(&transaction, directory_records)?;
-    }
-    if !scan_roots.is_empty() {
-        prune_absent_engines_in_connection(&transaction, scan_roots, seen_ids)?;
-        prune_absent_directories_in_connection(&transaction, "engine", scan_roots, seen_dirs)?;
-    }
-    transaction
-        .commit()
-        .map_err(|e| format!("failed to commit engine scan inventory transaction: {e}"))
+    apply_inventory_scan(
+        InventoryScanTarget {
+            label: "engine",
+            table: "engine_inventory",
+            key_column: "id",
+        },
+        records,
+        directory_records,
+        scan_roots,
+        seen_ids,
+        seen_dirs,
+        upsert_engine_records_in_connection,
+    )
 }
 
 pub fn delete_engine(id: &str) -> Result<(), String> {

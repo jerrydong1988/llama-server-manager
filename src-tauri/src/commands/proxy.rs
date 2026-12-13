@@ -2809,6 +2809,531 @@ async fn proxy_method_not_allowed(uri: Uri, headers: HeaderMap) -> Response {
     )
 }
 
+fn finalize_proxy_response(
+    builder: axum::http::response::Builder,
+    api_format: ProxyApiFormat,
+    body: Body,
+) -> Response {
+    match builder.body(body) {
+        Ok(mut response) => {
+            add_format_header(&mut response, api_format);
+            response
+        }
+        Err(err) => error_response(
+            api_format,
+            StatusCode::BAD_GATEWAY,
+            &format!("proxy response error: {err}"),
+        ),
+    }
+}
+
+fn build_proxy_response_builder(
+    status: StatusCode,
+    response_headers: &reqwest::header::HeaderMap,
+    response_content_type: &str,
+    api_format: ProxyApiFormat,
+) -> axum::http::response::Builder {
+    let mut builder = Response::builder().status(status);
+    let status_success = status.is_success();
+    let response_is_json = response_content_type.contains("json");
+    let normalize_error_as_json =
+        !status_success && (response_is_json || api_format.is_anthropic());
+    let response_connection_tokens = connection_header_tokens(response_headers);
+
+    for (name, value) in response_headers.iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == "content-length"
+            || (normalize_error_as_json && lower == "content-type")
+            || (api_format.is_anthropic() && !status_success && lower == "request-id")
+            || is_hop_by_hop_header(&lower, &response_connection_tokens)
+        {
+            continue;
+        }
+        if let (Ok(header_name), Ok(header_value)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            builder = builder.header(header_name, header_value);
+        }
+    }
+    if normalize_error_as_json {
+        builder = builder.header("content-type", "application/json");
+    }
+    builder
+}
+
+fn select_proxy_target(
+    router_state: &ProxyRouterState,
+    proxy_config: &ProxyConfig,
+    resolution: ProxyRequestResolution,
+    requested_model: Option<&str>,
+    vector_metadata: Option<&VectorRequestMetadata>,
+    api_format: ProxyApiFormat,
+) -> Result<(ResolvedProxyTarget, TargetRequestPermit), Box<Response>> {
+    let checkpoint_phase = resolution.checkpoint_phase;
+    let candidates = resolution.candidates;
+    let workload = vector_metadata.map(|metadata| metadata.workload);
+    let routing_key = routing_group_key(requested_model, workload);
+    if candidates.is_empty() {
+        if let Some(phase) = checkpoint_phase {
+            return Err(Box::new(checkpoint_unavailable_response(
+                api_format,
+                phase.as_str(),
+            )));
+        }
+        return Err(Box::new(resolution.empty_failure.response(api_format)));
+    }
+
+    let scheduling = candidates
+        .iter()
+        .filter(|target| {
+            target.engine_kind != crate::gufo::EngineKind::Gufo || {
+                let health = router_state.runtime.target_snapshot(&target.public.instance_id);
+                health.ready && health.last_success_at_ms > 0
+            }
+        })
+        .map(routing_candidate)
+        .collect::<Vec<_>>();
+    let (selected, target_permit) = match router_state.runtime.select_and_acquire_target(
+        &scheduling,
+        &proxy_config.routing_strategy,
+        &routing_key,
+    ) {
+        Ok(acquired) => acquired,
+        Err(TargetAdmissionError::Capacity) => {
+            return Err(Box::new(RoutingFailure::Capacity.response(api_format)));
+        }
+        Err(TargetAdmissionError::Unavailable) => {
+            return Err(Box::new(RoutingFailure::Unavailable.response(api_format)));
+        }
+    };
+    let target = candidates
+        .into_iter()
+        .find(|target| target.public.instance_id == selected.instance_id)
+        .expect("selected target came from the same candidate list");
+    if !vector_endpoint_matches_target(workload, target.workload) {
+        return Err(Box::new(error_response(
+            api_format,
+            StatusCode::BAD_REQUEST,
+            "selected target does not support the requested vector endpoint",
+        )));
+    }
+    Ok((target, target_permit))
+}
+
+struct ProxyDispatchContext<'a> {
+    router_state: &'a ProxyRouterState,
+    usage: &'a UsageHandle,
+    client: &'a reqwest::Client,
+    target: &'a ResolvedProxyTarget,
+    proxy_config: &'a ProxyConfig,
+    proxy_task_id: u32,
+    requested_model: Option<&'a str>,
+    started_at: std::time::Instant,
+    started_at_ms: i64,
+    vector_metadata: Option<&'a VectorRequestMetadata>,
+    api_format: ProxyApiFormat,
+}
+
+impl ProxyDispatchContext<'_> {
+    fn record_failure_telemetry(&self, http_status: Option<u16>, error_text: String) {
+        let _ = record_proxy_telemetry(
+            self.target.telemetry_session_id.as_deref(),
+            &ProxyTelemetryRecord {
+                task_id: self.proxy_task_id,
+                model: self.requested_model.map(str::to_string),
+                target_instance_id: self.target.public.instance_id.clone(),
+                http_status,
+                started_at_ms: self.started_at_ms,
+                duration_ms: self.started_at.elapsed().as_secs_f64() * 1000.0,
+                error_text: Some(error_text),
+                api_format: self.api_format,
+            },
+            self.vector_metadata,
+        );
+    }
+}
+
+async fn enforce_proxy_context_budget(
+    ctx: &ProxyDispatchContext<'_>,
+    headers: &HeaderMap,
+    path: &str,
+    upstream_body: &Bytes,
+    context_window: u64,
+    context_check: Option<ContextLimitViolation>,
+) -> Result<(), Box<Response>> {
+    let check = if context_check.is_some() {
+        context_check
+    } else {
+        context_limit_violation(
+            ctx.client,
+            ctx.target,
+            headers,
+            path,
+            upstream_body,
+            ctx.proxy_config,
+            context_window,
+        )
+        .await
+    };
+    if let Some(check) = &check {
+        ctx.usage.budget(
+            check.input_tokens,
+            check.requested_output_tokens,
+            check.context_window,
+            check.input_source,
+        );
+    }
+    if let Some(violation) = check.filter(ContextLimitViolation::exceeded) {
+        let error_text = format!(
+            "context window exceeded: input_tokens={:?}, requested_output_tokens={}, context_window={}",
+            violation.input_tokens,
+            violation.requested_output_tokens,
+            violation.context_window
+        );
+        ctx.record_failure_telemetry(Some(StatusCode::BAD_REQUEST.as_u16()), error_text);
+        return Err(Box::new(context_limit_error_response(
+            ctx.api_format,
+            violation.error_param,
+            violation.input_tokens,
+            violation.requested_output_tokens,
+            violation.context_window,
+        )));
+    }
+    Ok(())
+}
+
+async fn send_proxy_upstream_request(
+    ctx: &ProxyDispatchContext<'_>,
+    reqwest_method: reqwest::Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    upstream_body: Bytes,
+    request_streaming: bool,
+    header_timeout: Duration,
+) -> Result<reqwest::Response, Box<Response>> {
+    let mut request = ctx
+        .client
+        .request(reqwest_method, target_url(ctx.target, uri))
+        .header("accept-encoding", "identity");
+    if !request_streaming {
+        request = request.timeout(Duration::from_millis(ctx.proxy_config.timeout_ms.max(1_000)));
+    }
+    request = apply_target_request_headers(request, headers, ctx.target);
+
+    ctx.usage.forwarded();
+    let response = tokio::time::timeout(header_timeout, request.body(upstream_body).send())
+        .await
+        .map_err(|_| {
+            ctx.usage.failure("upstream", "upstream_timeout");
+            format!(
+                "upstream response headers timed out after {} milliseconds",
+                header_timeout.as_millis()
+            )
+        })
+        .and_then(|result| {
+            result.map_err(|error| {
+                ctx.usage.failure(
+                    "upstream",
+                    if error.is_timeout() {
+                        "upstream_timeout"
+                    } else {
+                        "upstream_connection_failed"
+                    },
+                );
+                error.to_string()
+            })
+        });
+
+    match response {
+        Ok(response) => Ok(response),
+        Err(err) => {
+            ctx.router_state.runtime.mark_request_failure(
+                &ctx.target.public.instance_id,
+                err.to_string(),
+                ctx.proxy_config.unhealthy_threshold,
+                Duration::from_millis(ctx.proxy_config.recovery_cooldown_ms),
+            );
+            ctx.router_state.runtime.record_completed(
+                ctx.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            );
+            ctx.record_failure_telemetry(None, err.clone());
+            Err(Box::new(error_response(
+                ctx.api_format,
+                StatusCode::BAD_GATEWAY,
+                &format!("upstream request failed: {err}"),
+            )))
+        }
+    }
+}
+
+struct JsonProxyResponseOptions<'a> {
+    status: StatusCode,
+    api_format: ProxyApiFormat,
+    response_model: &'a str,
+    header_timeout: Duration,
+}
+
+async fn handle_json_proxy_response(
+    mut builder: axum::http::response::Builder,
+    response: reqwest::Response,
+    options: JsonProxyResponseOptions<'_>,
+    usage: &UsageHandle,
+    telemetry_guard: &mut ProxyTelemetryGuard,
+) -> Response {
+    let JsonProxyResponseOptions {
+        status,
+        api_format,
+        response_model,
+        header_timeout,
+    } = options;
+    let Some(mut response_reservation) = delivery::ResponseReservation::acquire(0) else {
+        return error_response(
+            api_format,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "router response memory budget exceeded",
+        );
+    };
+    let response_body = match collect_bounded_response_body(
+        response,
+        MAX_PROXY_JSON_RESPONSE_BYTES,
+        header_timeout,
+        Some(&mut response_reservation),
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(error_text) => {
+            usage.failure("upstream", "response_error");
+            telemetry_guard.record_once(Some(error_text.clone()));
+            return error_response(
+                api_format,
+                StatusCode::BAD_GATEWAY,
+                &format!("proxy response error: {error_text}"),
+            );
+        }
+    };
+    usage.json(&response_body);
+    let http_status = status.as_u16();
+    telemetry_guard.record_once(if status.is_success() {
+        None
+    } else {
+        Some(format!("upstream returned {http_status}"))
+    });
+    let response_body = rewrite_json_response(response_body, response_model, api_format, status);
+    if response_body.len() > MAX_PROXY_JSON_RESPONSE_BYTES {
+        return error_response(
+            api_format,
+            StatusCode::BAD_GATEWAY,
+            "rewritten response exceeds size limit",
+        );
+    }
+    if !response_reservation.resize(response_body.len().saturating_mul(2)) {
+        return error_response(
+            api_format,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "router response memory budget exceeded",
+        );
+    }
+    let response_body = response_reservation.attach(response_body);
+    if api_format.is_anthropic() && !status.is_success() {
+        if let Some(request_id) = response_request_id(&response_body) {
+            builder = builder.header("request-id", request_id);
+        }
+    }
+    finalize_proxy_response(builder, api_format, Body::from(response_body))
+}
+
+struct SseProxyStreamOptions {
+    status: StatusCode,
+    api_format: ProxyApiFormat,
+    response_model: String,
+    hide_usage: bool,
+    idle_timeout: Duration,
+}
+
+fn stream_sse_proxy_response(
+    builder: axum::http::response::Builder,
+    response: reqwest::Response,
+    options: SseProxyStreamOptions,
+    usage: UsageHandle,
+    telemetry_guard: ProxyTelemetryGuard,
+) -> Response {
+    let status_success = options.status.is_success();
+    let http_status = options.status.as_u16();
+    let api_format = options.api_format;
+    usage.start_stream();
+    let upstream_stream = response
+        .bytes_stream()
+        .map_err(|err| std::io::Error::other(err.to_string()));
+    let line_stream = Box::pin(FramedRead::new(
+        StreamReader::new(upstream_stream),
+        LinesCodec::new_with_max_length(16 * 1024 * 1024),
+    ));
+    let stream = futures_util::stream::unfold(
+        (
+            line_stream,
+            false,
+            telemetry_guard,
+            options.response_model,
+            api_format,
+            options.hide_usage,
+            options.idle_timeout,
+            usage,
+        ),
+        move |(
+            mut line_stream,
+            finalized,
+            mut telemetry_guard,
+            response_model,
+            api_format,
+            hide_usage,
+            idle_timeout,
+            usage,
+        )| async move {
+            if finalized {
+                return None;
+            }
+            match tokio::time::timeout(idle_timeout, line_stream.as_mut().next()).await {
+                Ok(Some(Ok(line))) => {
+                    usage.sse(&line);
+                    let line = if hide_usage && is_usage_only_line(&line) {
+                        String::new()
+                    } else {
+                        line
+                    };
+                    let line = rewrite_sse_line(&line, &response_model, api_format);
+                    Some((
+                        Ok::<_, std::io::Error>(Bytes::from(format!("{line}\n"))),
+                        (
+                            line_stream,
+                            false,
+                            telemetry_guard,
+                            response_model,
+                            api_format,
+                            hide_usage,
+                            idle_timeout,
+                            usage,
+                        ),
+                    ))
+                }
+                Ok(Some(Err(err))) => {
+                    usage.failure("stream", "stream_interrupted");
+                    let error_text = err.to_string();
+                    telemetry_guard.record_once(Some(error_text.clone()));
+                    Some((
+                        Err(std::io::Error::other(error_text)),
+                        (
+                            line_stream,
+                            true,
+                            telemetry_guard,
+                            response_model,
+                            api_format,
+                            hide_usage,
+                            idle_timeout,
+                            usage,
+                        ),
+                    ))
+                }
+                Ok(None) => {
+                    telemetry_guard.record_once(if status_success {
+                        None
+                    } else {
+                        Some(format!("upstream returned {http_status}"))
+                    });
+                    None
+                }
+                Err(_) => {
+                    usage.failure("stream", "stream_timeout");
+                    let error_text = format!(
+                        "upstream stream was idle for {} milliseconds",
+                        idle_timeout.as_millis()
+                    );
+                    telemetry_guard.record_once(Some(error_text.clone()));
+                    Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            error_text,
+                        )),
+                        (
+                            line_stream,
+                            true,
+                            telemetry_guard,
+                            response_model,
+                            api_format,
+                            hide_usage,
+                            idle_timeout,
+                            usage,
+                        ),
+                    ))
+                }
+            }
+        },
+    );
+    finalize_proxy_response(builder, api_format, Body::from_stream(stream))
+}
+
+fn stream_bytes_proxy_response(
+    builder: axum::http::response::Builder,
+    response: reqwest::Response,
+    status: StatusCode,
+    api_format: ProxyApiFormat,
+    idle_timeout: Duration,
+    usage: UsageHandle,
+    telemetry_guard: ProxyTelemetryGuard,
+) -> Response {
+    let status_success = status.is_success();
+    let http_status = status.as_u16();
+    let upstream_stream = Box::pin(response.bytes_stream());
+    let stream = futures_util::stream::unfold(
+        (upstream_stream, false, telemetry_guard, idle_timeout, usage),
+        move |(mut upstream_stream, finalized, mut telemetry_guard, idle_timeout, usage)| async move {
+            if finalized {
+                return None;
+            }
+            match tokio::time::timeout(idle_timeout, upstream_stream.as_mut().next()).await {
+                Ok(Some(Ok(bytes))) => Some((
+                    Ok(bytes),
+                    (upstream_stream, false, telemetry_guard, idle_timeout, usage),
+                )),
+                Ok(Some(Err(err))) => {
+                    usage.failure("upstream", "response_error");
+                    let error_text = err.to_string();
+                    telemetry_guard.record_once(Some(error_text.clone()));
+                    Some((
+                        Err(std::io::Error::other(error_text)),
+                        (upstream_stream, true, telemetry_guard, idle_timeout, usage),
+                    ))
+                }
+                Ok(None) => {
+                    telemetry_guard.record_once(if status_success {
+                        None
+                    } else {
+                        Some(format!("upstream returned {http_status}"))
+                    });
+                    None
+                }
+                Err(_) => {
+                    usage.failure("upstream", "upstream_timeout");
+                    let error_text = format!(
+                        "upstream stream was idle for {} milliseconds",
+                        idle_timeout.as_millis()
+                    );
+                    telemetry_guard.record_once(Some(error_text.clone()));
+                    Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            error_text,
+                        )),
+                        (upstream_stream, true, telemetry_guard, idle_timeout, usage),
+                    ))
+                }
+            }
+        },
+    );
+    finalize_proxy_response(builder, api_format, Body::from_stream(stream))
+}
+
 // Each argument is a separate Axum extractor at this HTTP boundary.
 #[allow(clippy::too_many_arguments)]
 async fn proxy_upstream(
@@ -2825,7 +3350,9 @@ async fn proxy_upstream(
     // Gufo identifies clients behind a loopback proxy using its forwarded peer.
     headers.remove("x-forwarded-for");
     if let Some(Extension(axum::extract::ConnectInfo(address))) = peer {
-        if let Ok(value) = address.ip().to_string().parse() { headers.insert("x-forwarded-for", value); }
+        if let Ok(value) = address.ip().to_string().parse() {
+            headers.insert("x-forwarded-for", value);
+        }
     }
     let api_format = ProxyApiFormat::from_path(uri.path());
     let Some(admission_guards) = admission.take() else {
@@ -2872,7 +3399,7 @@ async fn proxy_upstream(
         requested_model.as_deref(),
         vector_metadata.as_ref().map(|metadata| metadata.workload),
     );
-    let proxy_config = resolution.config;
+    let proxy_config = resolution.config.clone();
     if !auth.still_authorized(&proxy_config, uri.path()) {
         return error_response(
             api_format,
@@ -2882,60 +3409,30 @@ async fn proxy_upstream(
     }
     if let Some(error) = tool_history::validate(uri.path(), &body) {
         return super::proxy_protocol::coded_error_response(
-            api_format, StatusCode::BAD_REQUEST, "validation", "invalid_tool_history",
-            error.message, Some(&error.param),
+            api_format,
+            StatusCode::BAD_REQUEST,
+            "validation",
+            "invalid_tool_history",
+            error.message,
+            Some(&error.param),
         );
     }
+
+    let (target, target_permit) = match select_proxy_target(
+        &router_state,
+        &proxy_config,
+        resolution,
+        requested_model.as_deref(),
+        vector_metadata.as_ref(),
+        api_format,
+    ) {
+        Ok(selected) => selected,
+        Err(response) => return *response,
+    };
+
     // Pin quota policy at authentication, and recheck revocation before dispatch.
     let mut quota_config = proxy_config.clone();
     quota_config.api_keys = auth.policy.clone().into_iter().collect();
-    let checkpoint_phase = resolution.checkpoint_phase;
-    let candidates = resolution.candidates;
-    let routing_key = routing_group_key(
-        requested_model.as_deref(),
-        vector_metadata.as_ref().map(|metadata| metadata.workload),
-    );
-    if candidates.is_empty() {
-        if let Some(phase) = checkpoint_phase {
-            return checkpoint_unavailable_response(api_format, phase.as_str());
-        }
-        return resolution.empty_failure.response(api_format);
-    }
-    let scheduling = candidates
-        .iter()
-        .filter(|target| {
-            target.engine_kind != crate::gufo::EngineKind::Gufo || {
-                let health = router_state.runtime.target_snapshot(&target.public.instance_id);
-                health.ready && health.last_success_at_ms > 0
-            }
-        })
-        .map(routing_candidate)
-        .collect::<Vec<_>>();
-    let (selected, target_permit) = match router_state.runtime.select_and_acquire_target(
-        &scheduling,
-        &proxy_config.routing_strategy,
-        &routing_key,
-    ) {
-        Ok(acquired) => acquired,
-        Err(TargetAdmissionError::Capacity) => return RoutingFailure::Capacity.response(api_format),
-        Err(TargetAdmissionError::Unavailable) => {
-            return RoutingFailure::Unavailable.response(api_format)
-        }
-    };
-    let target = candidates
-        .into_iter()
-        .find(|target| target.public.instance_id == selected.instance_id)
-        .expect("selected target came from the same candidate list");
-    if !vector_endpoint_matches_target(
-        vector_metadata.as_ref().map(|metadata| metadata.workload),
-        target.workload,
-    ) {
-        return error_response(
-            api_format,
-            StatusCode::BAD_REQUEST,
-            "selected target does not support the requested vector endpoint",
-        );
-    }
     let response_model =
         public_response_model(&proxy_config, &target.public, requested_model.as_deref());
     usage.target(&target.public.instance_id, &response_model);
@@ -2976,57 +3473,33 @@ async fn proxy_upstream(
             return quota::response(api_format, error);
         }
     };
+
+    let dispatch_ctx = ProxyDispatchContext {
+        router_state: &router_state,
+        usage: &usage,
+        client: &client,
+        target: &target,
+        proxy_config: &proxy_config,
+        proxy_task_id,
+        requested_model: requested_model.as_deref(),
+        started_at,
+        started_at_ms,
+        vector_metadata: vector_metadata.as_ref(),
+        api_format,
+    };
+
     if let Some(context_window) = context_window {
-        let check = if context_check.is_some() {
-            context_check
-        } else {
-            context_limit_violation(
-                &client,
-                &target,
-                &headers,
-                uri.path(),
-                &upstream_body,
-                &proxy_config,
-                context_window,
-            )
-            .await
-        };
-        if let Some(check) = &check {
-            usage.budget(
-                check.input_tokens,
-                check.requested_output_tokens,
-                check.context_window,
-                check.input_source,
-            );
-        }
-        if let Some(violation) = check.filter(ContextLimitViolation::exceeded) {
-            let error_text = format!(
-                "context window exceeded: input_tokens={:?}, requested_output_tokens={}, context_window={}",
-                violation.input_tokens,
-                violation.requested_output_tokens,
-                violation.context_window
-            );
-            let _ = record_proxy_telemetry(
-                target.telemetry_session_id.as_deref(),
-                &ProxyTelemetryRecord {
-                    task_id: proxy_task_id,
-                    model: requested_model.clone(),
-                    target_instance_id: target.public.instance_id.clone(),
-                    http_status: Some(StatusCode::BAD_REQUEST.as_u16()),
-                    started_at_ms,
-                    duration_ms: started_at.elapsed().as_secs_f64() * 1000.0,
-                    error_text: Some(error_text),
-                    api_format,
-                },
-                vector_metadata.as_ref(),
-            );
-            return context_limit_error_response(
-                api_format,
-                violation.error_param,
-                violation.input_tokens,
-                violation.requested_output_tokens,
-                violation.context_window,
-            );
+        if let Err(response) = enforce_proxy_context_budget(
+            &dispatch_ctx,
+            &headers,
+            uri.path(),
+            &upstream_body,
+            context_window,
+            context_check,
+        )
+        .await
+        {
+            return *response;
         }
     }
 
@@ -3048,80 +3521,31 @@ async fn proxy_upstream(
             return error_response(
                 api_format,
                 StatusCode::BAD_REQUEST,
-                &format!("invalid method: {}", err),
-            )
+                &format!("invalid method: {err}"),
+            );
         }
     };
-
-    let mut request = client
-        .request(reqwest_method, target_url(&target, &uri))
-        .header("accept-encoding", "identity");
-    if !request_streaming {
-        request = request.timeout(Duration::from_millis(proxy_config.timeout_ms.max(1_000)));
-    }
-    request = apply_target_request_headers(request, &headers, &target);
 
     let header_timeout = Duration::from_millis(if request_streaming {
         proxy_config.streaming_idle_timeout_ms
     } else {
         proxy_config.timeout_ms.max(1_000)
     });
-    usage.forwarded();
-    let response = tokio::time::timeout(header_timeout, request.body(upstream_body).send())
-        .await
-        .map_err(|_| {
-            usage.failure("upstream", "upstream_timeout");
-            format!(
-                "upstream response headers timed out after {} milliseconds",
-                header_timeout.as_millis()
-            )
-        })
-        .and_then(|result| {
-            result.map_err(|error| {
-                usage.failure(
-                    "upstream",
-                    if error.is_timeout() {
-                        "upstream_timeout"
-                    } else {
-                        "upstream_connection_failed"
-                    },
-                );
-                error.to_string()
-            })
-        });
-    let response = match response {
+    let response = match send_proxy_upstream_request(
+        &dispatch_ctx,
+        reqwest_method,
+        &uri,
+        &headers,
+        upstream_body,
+        request_streaming,
+        header_timeout,
+    )
+    .await
+    {
         Ok(response) => response,
-        Err(err) => {
-            router_state.runtime.mark_request_failure(
-                &target.public.instance_id,
-                err.to_string(),
-                proxy_config.unhealthy_threshold,
-                Duration::from_millis(proxy_config.recovery_cooldown_ms),
-            );
-            router_state
-                .runtime
-                .record_completed(started_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
-            let _ = record_proxy_telemetry(
-                target.telemetry_session_id.as_deref(),
-                &ProxyTelemetryRecord {
-                    task_id: proxy_task_id,
-                    model: requested_model.clone(),
-                    target_instance_id: target.public.instance_id.clone(),
-                    http_status: None,
-                    started_at_ms,
-                    duration_ms: started_at.elapsed().as_secs_f64() * 1000.0,
-                    error_text: Some(err.to_string()),
-                    api_format,
-                },
-                vector_metadata.as_ref(),
-            );
-            return error_response(
-                api_format,
-                StatusCode::BAD_GATEWAY,
-                &format!("upstream request failed: {}", err),
-            );
-        }
+        Err(response) => return *response,
     };
+
     let status =
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     usage.upstream_id(response.headers());
@@ -3142,7 +3566,7 @@ async fn proxy_upstream(
             None,
         );
     }
-    let mut builder = Response::builder().status(status);
+
     let response_content_type = response
         .headers()
         .get("content-type")
@@ -3152,34 +3576,14 @@ async fn proxy_upstream(
     let response_is_sse = response_content_type.contains("text/event-stream");
     let response_is_json = response_content_type.contains("json");
     let status_success = status.is_success();
-    let normalize_error_as_json =
-        !status_success && (response_is_json || api_format.is_anthropic());
-    let response_connection_tokens = connection_header_tokens(response.headers());
-    for (name, value) in response.headers().iter() {
-        let lower = name.as_str().to_ascii_lowercase();
-        if lower == "content-length"
-            || (normalize_error_as_json && lower == "content-type")
-            || (api_format.is_anthropic() && !status_success && lower == "request-id")
-            || is_hop_by_hop_header(&lower, &response_connection_tokens)
-        {
-            continue;
-        }
-        if let (Ok(header_name), Ok(header_value)) = (
-            HeaderName::from_bytes(name.as_str().as_bytes()),
-            HeaderValue::from_bytes(value.as_bytes()),
-        ) {
-            builder = builder.header(header_name, header_value);
-        }
-    }
-    if normalize_error_as_json {
-        builder = builder.header("content-type", "application/json");
-    }
+    let builder =
+        build_proxy_response_builder(status, response.headers(), &response_content_type, api_format);
 
     let http_status = status.as_u16();
     let mut telemetry_guard = ProxyTelemetryGuard {
         session_id: target.telemetry_session_id.clone(),
         task_id: proxy_task_id,
-        model: requested_model.clone(),
+        model: requested_model,
         target_instance_id: target.public.instance_id.clone(),
         http_status,
         started_at,
@@ -3192,250 +3596,49 @@ async fn proxy_upstream(
         _body_permit: Some(body_permit),
         _target_permit: Some(target_permit),
     };
+
     if (response_is_json && !response_is_sse) || (api_format.is_anthropic() && !status_success) {
-        let Some(mut response_reservation) = delivery::ResponseReservation::acquire(0) else {
-            return error_response(
-                api_format,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "router response memory budget exceeded",
-            );
-        };
-        let response_body = match collect_bounded_response_body(
+        return handle_json_proxy_response(
+            builder,
             response,
-            MAX_PROXY_JSON_RESPONSE_BYTES,
-            header_timeout,
-            Some(&mut response_reservation),
-        )
-        .await
-        {
-            Ok(bytes) => bytes,
-            Err(error_text) => {
-                usage.failure("upstream", "response_error");
-                telemetry_guard.record_once(Some(error_text.clone()));
-                return error_response(
-                    api_format,
-                    StatusCode::BAD_GATEWAY,
-                    &format!("proxy response error: {error_text}"),
-                );
-            }
-        };
-        usage.json(&response_body);
-        telemetry_guard.record_once(if status_success {
-            None
-        } else {
-            Some(format!("upstream returned {}", http_status))
-        });
-        let response_body =
-            rewrite_json_response(response_body, &response_model, api_format, status);
-        if response_body.len() > MAX_PROXY_JSON_RESPONSE_BYTES {
-            return error_response(
+            JsonProxyResponseOptions {
+                status,
                 api_format,
-                StatusCode::BAD_GATEWAY,
-                "rewritten response exceeds size limit",
-            );
-        }
-        if !response_reservation.resize(response_body.len().saturating_mul(2)) {
-            return error_response(
-                api_format,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "router response memory budget exceeded",
-            );
-        }
-        let response_body = response_reservation.attach(response_body);
-        if api_format.is_anthropic() && !status_success {
-            if let Some(request_id) = response_request_id(&response_body) {
-                builder = builder.header("request-id", request_id);
-            }
-        }
-        return match builder.body(Body::from(response_body)) {
-            Ok(mut response) => {
-                add_format_header(&mut response, api_format);
-                response
-            }
-            Err(err) => error_response(
-                api_format,
-                StatusCode::BAD_GATEWAY,
-                &format!("proxy response error: {}", err),
-            ),
-        };
-    }
-
-    if response_is_sse {
-        usage.start_stream();
-        let upstream_stream = response
-            .bytes_stream()
-            .map_err(|err| std::io::Error::other(err.to_string()));
-        let line_stream = Box::pin(FramedRead::new(
-            StreamReader::new(upstream_stream),
-            LinesCodec::new_with_max_length(16 * 1024 * 1024),
-        ));
-        let stream = futures_util::stream::unfold(
-            (
-                line_stream,
-                false,
-                telemetry_guard,
-                response_model,
-                api_format,
-                Duration::from_millis(proxy_config.streaming_idle_timeout_ms),
-                usage,
-            ),
-            move |(
-                mut line_stream,
-                finalized,
-                mut telemetry_guard,
-                response_model,
-                api_format,
-                idle_timeout,
-                usage,
-            )| async move {
-                if finalized {
-                    return None;
-                }
-                match tokio::time::timeout(idle_timeout, line_stream.as_mut().next()).await {
-                    Ok(Some(Ok(line))) => {
-                        usage.sse(&line);
-                        let line = if hide_usage && is_usage_only_line(&line) {
-                            String::new()
-                        } else {
-                            line
-                        };
-                        let line = rewrite_sse_line(&line, &response_model, api_format);
-                        Some((
-                            Ok::<_, std::io::Error>(Bytes::from(format!("{line}\n"))),
-                            (
-                                line_stream,
-                                false,
-                                telemetry_guard,
-                                response_model,
-                                api_format,
-                                idle_timeout,
-                                usage,
-                            ),
-                        ))
-                    }
-                    Ok(Some(Err(err))) => {
-                        usage.failure("stream", "stream_interrupted");
-                        let error_text = err.to_string();
-                        telemetry_guard.record_once(Some(error_text.clone()));
-                        Some((
-                            Err(std::io::Error::other(error_text)),
-                            (
-                                line_stream,
-                                true,
-                                telemetry_guard,
-                                response_model,
-                                api_format,
-                                idle_timeout,
-                                usage,
-                            ),
-                        ))
-                    }
-                    Ok(None) => {
-                        telemetry_guard.record_once(if status_success {
-                            None
-                        } else {
-                            Some(format!("upstream returned {}", http_status))
-                        });
-                        None
-                    }
-                    Err(_) => {
-                        usage.failure("stream", "stream_timeout");
-                        let error_text = format!(
-                            "upstream stream was idle for {} milliseconds",
-                            idle_timeout.as_millis()
-                        );
-                        telemetry_guard.record_once(Some(error_text.clone()));
-                        Some((
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                error_text,
-                            )),
-                            (
-                                line_stream,
-                                true,
-                                telemetry_guard,
-                                response_model,
-                                api_format,
-                                idle_timeout,
-                                usage,
-                            ),
-                        ))
-                    }
-                }
+                response_model: &response_model,
+                header_timeout,
             },
-        );
-        return match builder.body(Body::from_stream(stream)) {
-            Ok(mut response) => {
-                add_format_header(&mut response, api_format);
-                response
-            }
-            Err(err) => error_response(
-                api_format,
-                StatusCode::BAD_GATEWAY,
-                &format!("proxy response error: {}", err),
-            ),
-        };
+            &usage,
+            &mut telemetry_guard,
+        )
+        .await;
     }
 
-    let upstream_stream = Box::pin(response.bytes_stream());
     let idle_timeout = Duration::from_millis(proxy_config.streaming_idle_timeout_ms);
-    let stream = futures_util::stream::unfold(
-        (upstream_stream, false, telemetry_guard, idle_timeout, usage),
-        move |(mut upstream_stream, finalized, mut telemetry_guard, idle_timeout, usage)| async move {
-            if finalized {
-                return None;
-            }
-            match tokio::time::timeout(idle_timeout, upstream_stream.as_mut().next()).await {
-                Ok(Some(Ok(bytes))) => Some((
-                    Ok(bytes),
-                    (upstream_stream, false, telemetry_guard, idle_timeout, usage),
-                )),
-                Ok(Some(Err(err))) => {
-                    usage.failure("upstream", "response_error");
-                    let error_text = err.to_string();
-                    telemetry_guard.record_once(Some(error_text.clone()));
-                    Some((
-                        Err(std::io::Error::other(error_text)),
-                        (upstream_stream, true, telemetry_guard, idle_timeout, usage),
-                    ))
-                }
-                Ok(None) => {
-                    telemetry_guard.record_once(if status_success {
-                        None
-                    } else {
-                        Some(format!("upstream returned {}", http_status))
-                    });
-                    None
-                }
-                Err(_) => {
-                    usage.failure("upstream", "upstream_timeout");
-                    let error_text = format!(
-                        "upstream stream was idle for {} milliseconds",
-                        idle_timeout.as_millis()
-                    );
-                    telemetry_guard.record_once(Some(error_text.clone()));
-                    Some((
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            error_text,
-                        )),
-                        (upstream_stream, true, telemetry_guard, idle_timeout, usage),
-                    ))
-                }
-            }
-        },
-    );
-    match builder.body(Body::from_stream(stream)) {
-        Ok(mut response) => {
-            add_format_header(&mut response, api_format);
-            response
-        }
-        Err(err) => error_response(
-            api_format,
-            StatusCode::BAD_GATEWAY,
-            &format!("proxy response error: {}", err),
-        ),
+    if response_is_sse {
+        return stream_sse_proxy_response(
+            builder,
+            response,
+            SseProxyStreamOptions {
+                status,
+                api_format,
+                response_model,
+                hide_usage,
+                idle_timeout,
+            },
+            usage,
+            telemetry_guard,
+        );
     }
+
+    stream_bytes_proxy_response(
+        builder,
+        response,
+        status,
+        api_format,
+        idle_timeout,
+        usage,
+        telemetry_guard,
+    )
 }
 
 fn proxy_router_from_source_with_runtime_and_limits(
@@ -4197,6 +4400,62 @@ mod tests {
             0,
             "timeout must release route capacity"
         );
+    }
+
+    #[tokio::test]
+    async fn disconnected_streams_release_global_target_and_body_capacity() {
+        for content_type in ["text/event-stream", "application/octet-stream"] {
+            let upstream = Router::new()
+                .route("/v1/chat/completions", post(move || async move {
+                    let first = Bytes::from_static(b"data: {\"choices\":[]}\n\n");
+                    let body = futures_util::stream::once(async move {
+                        Ok::<_, std::io::Error>(first)
+                    }).chain(futures_util::stream::pending());
+                    Response::builder()
+                        .header("content-type", content_type)
+                        .body(Body::from_stream(body))
+                        .unwrap()
+                }))
+                .fallback(|| async { Json(json!({"status":"ok"})) });
+            let (upstream_address, upstream_task) = spawn_test_router(upstream).await;
+            let mut snapshot = openai_proxy_snapshot(upstream_address, "");
+            snapshot.config.max_concurrent_requests = 1;
+            snapshot.config.streaming_idle_timeout_ms = 30_000;
+            let (router, runtime) =
+                super::proxy_router_from_source_with_runtime(Arc::new(TestProxySource { snapshot }));
+            let (address, task) = spawn_test_router(router).await;
+            let client = reqwest::Client::new();
+            let request = json!({"model":"local-openai","stream":true,"max_tokens":1,
+                "messages":[{"role":"user","content":"hello"}]});
+            // The second request must be admitted before the first upstream's idle deadline.
+            for _ in 0..2 {
+                let mut response = client
+                    .post(format!("http://{address}/v1/chat/completions"))
+                    .json(&request)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(response.chunk().await.unwrap().is_some());
+                assert_eq!(runtime.in_flight_requests(), 1);
+                assert_eq!(runtime.target_snapshot("openai-upstream").active_requests, 1);
+                assert!(runtime.in_flight_body_bytes() > 0);
+                drop(response);
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while runtime.in_flight_requests() != 0
+                        || runtime.target_snapshot("openai-upstream").active_requests != 0
+                        || runtime.in_flight_body_bytes() != 0
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("client disconnect must release all request permits");
+            }
+            task.abort();
+            upstream_task.abort();
+        }
     }
 
     #[tokio::test]

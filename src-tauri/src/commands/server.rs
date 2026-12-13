@@ -3018,6 +3018,285 @@ fn emit_server_started(
     .ok();
 }
 
+struct RuntimeServiceStartParams<'a> {
+    state: &'a AppState,
+    app: &'a tauri::AppHandle,
+    instance_id: &'a str,
+    config: &'a InstanceConfig,
+    saved_at_start: Option<&'a InstanceConfig>,
+    engine_backend: &'a str,
+    engine_capabilities: Option<&'a EngineCapabilities>,
+    cmd: &'a [String],
+    cmd_display: &'a str,
+    workload: ModelWorkload,
+    checkpoint_plan: &'a CheckpointLaunchPlan,
+    timing: &'a mut crate::operation_timing::OperationTiming,
+}
+
+async fn start_via_runtime_service(params: RuntimeServiceStartParams<'_>) -> AppResult<()> {
+    let working_directory = if crate::gufo::is_gufo(params.config) {
+        Some(
+            crate::gufo::instance_directory(&params.config.id)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        std::env::current_dir()
+            .ok()
+            .map(|path| path.to_string_lossy().to_string())
+    };
+    let running =
+        crate::runtime_service::start_instance(crate::runtime_service::RuntimeLaunchSpec {
+            instance_id: params.instance_id.to_string(),
+            config: params.config.clone(),
+            engine_backend: params.engine_backend.to_string(),
+            gufo_draft_tokens_ignored: params
+                .engine_capabilities
+                .is_some_and(|caps| caps.gufo_draft_tokens_ignored == Some(true)),
+            command: params.cmd.to_vec(),
+            command_display: params.cmd_display.to_string(),
+            executable_sha256: crate::security::executable_sha256(std::path::Path::new(
+                &params.cmd[0],
+            ))?,
+            workload: params.workload.as_str().to_string(),
+            working_directory,
+            checkpoint: Some(crate::runtime_service::RuntimeCheckpointLaunchSpec {
+                eligibility_revision: crate::checkpoint::CHECKPOINT_ELIGIBILITY_REVISION,
+                eligibility: params.checkpoint_plan.eligibility.clone(),
+                fingerprint: params.checkpoint_plan.fingerprint.clone(),
+            }),
+        })
+        .await
+        .map_err(AppError::from)?;
+    params.timing.mark("runtime-start");
+
+    crate::runtime_service::instance_ownership_changed();
+    {
+        let mut records = params.state.running.lock().unwrap();
+        let mut owners = params.state.runtime_managed_instances.lock().unwrap();
+        records.insert(params.instance_id.to_string(), running.clone());
+        owners.insert(params.instance_id.to_string(), running.process());
+    }
+    let publish_config = crate::commands::config::persist_started_instance(
+        params.state,
+        params.instance_id,
+        params.saved_at_start,
+        Some(params.config),
+    );
+    let config_saved = match publish_config {
+        Ok(saved) => saved,
+        Err(error) => {
+            let _ = crate::runtime_service::stop_instance(params.instance_id.to_string()).await;
+            crate::runtime_service::instance_ownership_changed();
+            params.state.running.lock().unwrap().remove(params.instance_id);
+            params
+                .state
+                .runtime_managed_instances
+                .lock()
+                .unwrap()
+                .remove(params.instance_id);
+            return Err(AppError::new(
+                "RUNTIME_STATE_PERSIST_FAILED",
+                format!("后台运行时已回滚实例启动，因为配置持久化失败: {error}"),
+                true,
+            ));
+        }
+    };
+    params.timing.mark("persist-main");
+
+    emit_server_started(
+        params.app,
+        params.instance_id,
+        running.pid,
+        params.cmd_display,
+        params.config,
+        config_saved,
+    );
+
+    let config_dir = params.state.config_dir.lock().unwrap().clone();
+    if let Some(attachment) =
+        register_restored_runtime_instance(params.app, &running.instance_id, &running)
+    {
+        reconnect_runtime_instance_logs(
+            &running.instance_id,
+            attachment,
+            &config_dir,
+            params.app.clone(),
+        );
+    }
+    params.timing.finish("success");
+    Ok(())
+}
+
+// Both the live map and its persisted copy may already contain a replacement.
+fn take_exited_instance(
+    running: &mut HashMap<String, RunningInstance>,
+    instance_id: &str,
+    process: &InstanceProcess,
+) -> Option<RunningInstance> {
+    match running.get(instance_id) {
+        Some(current) if process.matches(current) => running.remove(instance_id),
+        _ => None,
+    }
+}
+
+fn cleanup_exited_process(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    pid: u32,
+    launched_process: &InstanceProcess,
+    telemetry_session_id: Option<&str>,
+    exit_code: Option<i32>,
+    reason: &str,
+) -> bool {
+    let state = app.state::<AppState>();
+    if take_exited_instance(&mut state.running.lock().unwrap(), instance_id, launched_process)
+        .is_none()
+    {
+        return false;
+    }
+
+    forget_log_attachment(state.inner(), instance_id, launched_process);
+    mark_checkpoint_unexpected_exit(state.inner(), app, instance_id, pid);
+    let _ = crate::commands::telemetry::finish_run_session(
+        telemetry_session_id,
+        exit_code,
+        reason,
+    );
+    if let Err(error) = crate::commands::config::update_and_persist(&state, |global| {
+        take_exited_instance(&mut global.running, instance_id, launched_process);
+    }) {
+        eprintln!("Failed to persist {reason} for {instance_id}: {error}");
+    }
+    true
+}
+
+struct ProcessExitSupervisorParams {
+    child: crate::engine_process::Child,
+    pid: u32,
+    stdout_pump: std::thread::JoinHandle<()>,
+    stderr_pump: std::thread::JoinHandle<()>,
+    instance_id: String,
+    app: tauri::AppHandle,
+    log_path: std::path::PathBuf,
+    telemetry_session_id: Option<String>,
+    launched_process: Arc<InstanceProcess>,
+}
+
+fn startup_failure_status(
+    child: &mut crate::engine_process::Child,
+) -> Option<std::process::ExitStatus> {
+    child
+        .try_wait()
+        .ok()
+        .flatten()
+        .filter(|status| !status.success())
+}
+
+fn spawn_process_exit_supervisor(mut params: ProcessExitSupervisorParams) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some(status) = startup_failure_status(&mut params.child) {
+            crate::lookup_cache_store::finish(params.pid, false);
+            let _ = params.stdout_pump.join();
+            let _ = params.stderr_pump.join();
+            if !cleanup_exited_process(
+                &params.app,
+                &params.instance_id,
+                params.pid,
+                &params.launched_process,
+                params.telemetry_session_id.as_deref(),
+                status.code(),
+                "startup-failed",
+            ) {
+                return;
+            }
+            // Emit captured stderr/log content so errors are never lost on quick exit.
+            if let Ok(log_content) = std::fs::read_to_string(&params.log_path) {
+                if !log_content.trim().is_empty() {
+                    let _ = params.app.emit(
+                        "server-log",
+                        serde_json::json!({
+                            "instanceId": params.instance_id,
+                            "text": log_content,
+                        }),
+                    );
+                }
+            }
+            let _ = params.app.emit(
+                "server-error",
+                serde_json::json!({
+                    "instanceId": params.instance_id,
+                    "error": format!("进程启动后立即退出 (exit code: {:?})", status.code()),
+                }),
+            );
+            return;
+        }
+
+        let exit_code = params.child.wait().ok().and_then(|status| status.code());
+        crate::lookup_cache_store::finish(params.pid, exit_code == Some(0));
+        let _ = params.stdout_pump.join();
+        let _ = params.stderr_pump.join();
+        if cleanup_exited_process(
+            &params.app,
+            &params.instance_id,
+            params.pid,
+            &params.launched_process,
+            params.telemetry_session_id.as_deref(),
+            exit_code,
+            "process-exited",
+        ) {
+            let _ = params.app.emit(
+                "server-stopped",
+                serde_json::json!({
+                    "instanceId": params.instance_id,
+                    "expected": false,
+                    "reason": "process-exited",
+                    "exitCode": exit_code,
+                }),
+            );
+        }
+    });
+}
+
+fn spawn_instance_monitor_thread(
+    instance_id: String,
+    monitor_process: Arc<InstanceProcess>,
+    config: &InstanceConfig,
+    workload: ModelWorkload,
+    telemetry_session_id: Option<String>,
+    app: tauri::AppHandle,
+) {
+    let host_metrics = if config.host == "0.0.0.0" {
+        "localhost".to_string()
+    } else {
+        config.host.clone()
+    };
+    let endpoint_base_metrics = crate::utils::service_url(
+        effective_server_scheme(config),
+        &host_metrics,
+        config.port,
+        &config.api_prefix,
+        "",
+    );
+    let api_key_metrics = effective_api_key(config);
+    let launch_config_metrics = config.clone();
+    std::thread::spawn(move || {
+        monitor_loop(
+            &instance_id,
+            monitor_process,
+            MonitorLoopConfig {
+                endpoint_base: endpoint_base_metrics,
+                api_key: api_key_metrics,
+                telemetry_session_id,
+                workload,
+                launch_config: launch_config_metrics,
+            },
+            app,
+        );
+    });
+}
+
 async fn start_server_impl(
     instance_id: String,
     mut config: InstanceConfig,
@@ -3028,7 +3307,8 @@ async fn start_server_impl(
 ) -> AppResult<()> {
     let mut timing = crate::operation_timing::OperationTiming::new("start_server");
     let saved_at_start = state.instances.lock().unwrap().get(&instance_id).cloned();
-    let (engine_exe, engine_backend) = bind_launch_engine(state.inner(), &mut config, engine_exe.as_deref())?;
+    let (engine_exe, engine_backend) =
+        bind_launch_engine(state.inner(), &mut config, engine_exe.as_deref())?;
     validate_instance_id(&instance_id)?;
     let _reservation = reserve_instance_start(state.inner(), &instance_id)?;
     let LaunchPlan { config, workload, command: mut cmd, capabilities: engine_capabilities, .. } =
@@ -3051,70 +3331,21 @@ async fn start_server_impl(
     // A GUI-owned recovery must keep the same owner so its one-launch
     // restore suppression cannot be lost when delegating to the daemon.
     if crate::runtime_service::manages_instances() && !cold_recovery {
-        let running =
-            crate::runtime_service::start_instance(crate::runtime_service::RuntimeLaunchSpec {
-                instance_id: instance_id.clone(),
-                config: config.clone(),
-                engine_backend: engine_backend.clone(),
-                gufo_draft_tokens_ignored: engine_capabilities.as_ref()
-                    .is_some_and(|caps| caps.gufo_draft_tokens_ignored == Some(true)),
-                command: cmd.clone(),
-                command_display: cmd_display.clone(),
-                executable_sha256: crate::security::executable_sha256(std::path::Path::new(
-                    &cmd[0],
-                ))?,
-                workload: workload.as_str().to_string(),
-                working_directory: if crate::gufo::is_gufo(&config) {
-                    Some(crate::gufo::instance_directory(&config.id).to_string_lossy().into_owned())
-                } else { std::env::current_dir().ok().map(|path| path.to_string_lossy().to_string()) },
-                checkpoint: Some(crate::runtime_service::RuntimeCheckpointLaunchSpec {
-                    eligibility_revision: crate::checkpoint::CHECKPOINT_ELIGIBILITY_REVISION,
-                    eligibility: checkpoint_plan.eligibility.clone(),
-                    fingerprint: checkpoint_plan.fingerprint.clone(),
-                }),
-            })
-            .await
-            .map_err(AppError::from)?;
-        timing.mark("runtime-start");
-
-        crate::runtime_service::instance_ownership_changed();
-        {
-            let mut records = state.running.lock().unwrap();
-            let mut owners = state.runtime_managed_instances.lock().unwrap();
-            records.insert(instance_id.clone(), running.clone());
-            owners.insert(instance_id.clone(), running.process());
-        }
-        let publish_config = crate::commands::config::persist_started_instance(
-            state.inner(), &instance_id, saved_at_start.as_ref(), Some(&config),
-        );
-        let config_saved = match publish_config {
-            Ok(saved) => saved,
-            Err(error) => {
-                let _ = crate::runtime_service::stop_instance(instance_id.clone()).await;
-                crate::runtime_service::instance_ownership_changed();
-                state.running.lock().unwrap().remove(&instance_id);
-                state
-                    .runtime_managed_instances
-                    .lock()
-                    .unwrap()
-                    .remove(&instance_id);
-                return Err(AppError::new(
-                    "RUNTIME_STATE_PERSIST_FAILED",
-                    format!("后台运行时已回滚实例启动，因为配置持久化失败: {error}"),
-                    true,
-                ));
-            }
-        };
-        timing.mark("persist-main");
-
-        emit_server_started(&app, &instance_id, running.pid, &cmd_display, &config, config_saved);
-
-        let config_dir = state.config_dir.lock().unwrap().clone();
-        if let Some(attachment) = register_restored_runtime_instance(&app, &running.instance_id, &running) {
-            reconnect_runtime_instance_logs(&running.instance_id, attachment, &config_dir, app);
-        }
-        timing.finish("success");
-        return Ok(());
+        return start_via_runtime_service(RuntimeServiceStartParams {
+            state: state.inner(),
+            app: &app,
+            instance_id: &instance_id,
+            config: &config,
+            saved_at_start: saved_at_start.as_ref(),
+            engine_backend: &engine_backend,
+            engine_capabilities: engine_capabilities.as_deref(),
+            cmd: &cmd,
+            cmd_display: &cmd_display,
+            workload,
+            checkpoint_plan: &checkpoint_plan,
+            timing: &mut timing,
+        })
+        .await;
     }
 
     // Create a log file; llama-server writes here directly without pipe forwarding.
@@ -3140,8 +3371,8 @@ async fn start_server_impl(
     } else {
         crate::engine_process::spawn(&cmd, None, &config)
     };
-    let mut child = spawned
-        .map_err(|e| format!("启动服务器失败: {}\n命令: {}", e, cmd_display))?;
+    let mut child =
+        spawned.map_err(|e| format!("启动服务器失败: {}\n命令: {}", e, cmd_display))?;
 
     let pid = child.id();
     let lookup_registration = crate::lookup_cache_store::register(pid, lookup_run);
@@ -3254,7 +3485,10 @@ async fn start_server_impl(
 
     // Persist running state to disk immediately via unified atomic writes to avoid races.
     let publish_config = crate::commands::config::persist_started_instance(
-        state.inner(), &instance_id, saved_at_start.as_ref(), (!cold_recovery).then_some(&config),
+        state.inner(),
+        &instance_id,
+        saved_at_start.as_ref(),
+        (!cold_recovery).then_some(&config),
     );
     let config_saved = match publish_config {
         Ok(saved) => saved,
@@ -3297,7 +3531,6 @@ async fn start_server_impl(
     let tail_engine = config.engine_kind;
     let telemetry_session_tail = telemetry_session_id.clone();
     let tail_process = Arc::clone(&launched_process);
-    let monitor_process = Arc::clone(&launched_process);
     std::thread::spawn(move || {
         tail_log_file(
             &log_path_tail,
@@ -3310,147 +3543,25 @@ async fn start_server_impl(
         );
     });
 
-    // Process liveness monitoring and exit cleanup.
-    let id = instance_id.clone();
-    let app_clone = app.clone();
-    let log_path_mon = log_path.clone();
-    let telemetry_session_monitor = telemetry_session_id.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        match child.try_wait() {
-            Ok(Some(status)) if !status.success() => {
-                crate::lookup_cache_store::finish(pid, false);
-                let _ = stdout_pump.join();
-                let _ = stderr_pump.join();
-                let st = app_clone.state::<AppState>();
-                {
-                    let mut r = st.running.lock().unwrap();
-                    if !r.get(&id).is_some_and(|ri| launched_process.matches(ri)) {
-                        return;
-                    }
-                    r.remove(&id);
-                }
-                forget_log_attachment(st.inner(), &id, &launched_process);
-                mark_checkpoint_unexpected_exit(st.inner(), &app_clone, &id, pid);
-                let _ = crate::commands::telemetry::finish_run_session(
-                    telemetry_session_monitor.as_deref(),
-                    status.code(),
-                    "startup-failed",
-                );
-                if let Err(error) = crate::commands::config::update_and_persist(&st, |global| {
-                    if global
-                        .running
-                        .get(&id)
-                        .map(|current| launched_process.matches(current))
-                        .unwrap_or(false)
-                    {
-                        global.running.remove(&id);
-                    }
-                }) {
-                    eprintln!("Failed to persist startup failure for {id}: {error}");
-                }
-                // Emit captured stderr/log content so errors are never lost on quick exit
-                if let Ok(log_content) = std::fs::read_to_string(&log_path_mon) {
-                    if !log_content.trim().is_empty() {
-                        let _ = app_clone.emit(
-                            "server-log",
-                            serde_json::json!({
-                                "instanceId": id,
-                                "text": log_content,
-                            }),
-                        );
-                    }
-                }
-                let _ = app_clone.emit(
-                    "server-error",
-                    serde_json::json!({
-                        "instanceId": id,
-                        "error": format!("进程启动后立即退出 (exit code: {:?})", status.code()),
-                    }),
-                );
-                return;
-            }
-            Ok(None) => {}
-            _ => {}
-        }
-
-        let exit_code = child.wait().ok().and_then(|status| status.code());
-        crate::lookup_cache_store::finish(pid, exit_code == Some(0));
-        let _ = stdout_pump.join();
-        let _ = stderr_pump.join();
-        let st2 = app_clone.state::<AppState>();
-        let removed = {
-            let mut r = st2.running.lock().unwrap();
-            if r.get(&id).is_some_and(|ri| launched_process.matches(ri)) {
-                r.remove(&id).is_some()
-            } else {
-                false
-            }
-        };
-        if removed {
-            mark_checkpoint_unexpected_exit(st2.inner(), &app_clone, &id, pid);
-            forget_log_attachment(st2.inner(), &id, &launched_process);
-            let _ = crate::commands::telemetry::finish_run_session(
-                telemetry_session_monitor.as_deref(),
-                exit_code,
-                "process-exited",
-            );
-            if let Err(error) = crate::commands::config::update_and_persist(&st2, |global| {
-                if global
-                    .running
-                    .get(&id)
-                    .map(|current| launched_process.matches(current))
-                    .unwrap_or(false)
-                {
-                    global.running.remove(&id);
-                }
-            }) {
-                eprintln!("Failed to persist process exit for {id}: {error}");
-            }
-            let _ = app_clone.emit(
-                "server-stopped",
-                serde_json::json!({
-                    "instanceId": id,
-                    "expected": false,
-                    "reason": "process-exited",
-                    "exitCode": exit_code,
-                }),
-            );
-        }
+    spawn_process_exit_supervisor(ProcessExitSupervisorParams {
+        child,
+        pid,
+        stdout_pump,
+        stderr_pump,
+        instance_id: instance_id.clone(),
+        app: app.clone(),
+        log_path,
+        telemetry_session_id: telemetry_session_id.clone(),
+        launched_process: Arc::clone(&launched_process),
     });
-
-    // Combined health and metrics supervisor.
-    let id_metrics = instance_id.clone();
-    let app_metrics = app.clone();
-    let host_metrics = if config.host == "0.0.0.0" {
-        "localhost".to_string()
-    } else {
-        config.host.clone()
-    };
-    let endpoint_base_metrics = crate::utils::service_url(
-        effective_server_scheme(&config),
-        &host_metrics,
-        config.port,
-        &config.api_prefix,
-        "",
+    spawn_instance_monitor_thread(
+        instance_id,
+        launched_process,
+        &config,
+        workload,
+        telemetry_session_id,
+        app,
     );
-    let api_key_metrics = effective_api_key(&config);
-    let telemetry_session_metrics = telemetry_session_id.clone();
-    let launch_config_metrics = config.clone();
-    std::thread::spawn(move || {
-        monitor_loop(
-            &id_metrics,
-            monitor_process,
-            MonitorLoopConfig {
-                endpoint_base: endpoint_base_metrics,
-                api_key: api_key_metrics,
-                telemetry_session_id: telemetry_session_metrics,
-                workload,
-                launch_config: launch_config_metrics,
-            },
-            app_metrics,
-        );
-    });
 
     lookup_registration.handoff();
     Ok(())
@@ -4506,13 +4617,7 @@ fn cleanup_running_instance(
     reason: &str,
 ) -> bool {
     let state = app.state::<AppState>();
-    let removed = {
-        let mut running = state.running.lock().unwrap();
-        match running.get(instance_id) {
-            Some(current) if process.matches(current) => running.remove(instance_id),
-            _ => None,
-        }
-    };
+    let removed = take_exited_instance(&mut state.running.lock().unwrap(), instance_id, process);
     let Some(ri) = removed else {
         return false;
     };
@@ -4524,14 +4629,7 @@ fn cleanup_running_instance(
         reason,
     );
     if let Err(error) = crate::commands::config::update_and_persist(&state, |global| {
-        if global
-            .running
-            .get(instance_id)
-            .map(|current| process.matches(current))
-            .unwrap_or(false)
-        {
-            global.running.remove(instance_id);
-        }
+        take_exited_instance(&mut global.running, instance_id, process);
     }) {
         eprintln!("Failed to persist cleanup for {instance_id}: {error}");
     }
@@ -8108,6 +8206,65 @@ mod perf_parser_tests {
         assert!(validate_instance_id("../instances").is_err());
         assert!(validate_instance_id("nested/instance").is_err());
         assert!(validate_instance_id("").is_err());
+    }
+
+    #[test]
+    fn quick_failure_is_reaped_once_and_late_exit_cannot_remove_a_replacement() {
+        #[cfg(windows)]
+        let args = vec![
+            std::env::var("COMSPEC").unwrap(),
+            "/D".into(),
+            "/C".into(),
+            "exit".into(),
+            "17".into(),
+        ];
+        #[cfg(not(windows))]
+        let args = vec!["/bin/sh".into(), "-c".into(), "exit 17".into()];
+        let mut child = crate::engine_process::spawn(&args, None, &InstanceConfig::default()).unwrap();
+        let original = RunningInstance {
+            private_console: false,
+            graceful_exit_safe: false,
+            instance_id: "quick-exit".into(),
+            pid: child.id(),
+            port: 8080,
+            host: "127.0.0.1".into(),
+            start_time: 100,
+            executable_path: args[0].clone(),
+            telemetry_session_id: None,
+            workload: "inference".into(),
+            launch_config: None,
+        };
+        let process = original.process();
+        let id = original.instance_id.clone();
+        let mut live = HashMap::from([(id.clone(), original.clone())]);
+        let mut persisted = live.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = startup_failure_status(&mut child) {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("quick failure was not detected");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(17));
+        assert!(take_exited_instance(&mut live, &id, &process).is_some());
+        assert!(take_exited_instance(&mut live, &id, &process).is_none());
+
+        // A recovery can replace the process before the persistence callback runs.
+        let replacement = RunningInstance {
+            start_time: 101,
+            ..original
+        };
+        persisted.insert(id.clone(), replacement.clone());
+        live.insert(id.clone(), replacement.clone());
+        for map in [&mut live, &mut persisted] {
+            assert!(take_exited_instance(map, &id, &process).is_none());
+            assert_eq!(map[&id].process(), replacement.process());
+        }
     }
 
     #[test]
