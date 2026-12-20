@@ -69,7 +69,7 @@ fn patch(target: &mut Value, update: &Value) -> Result<(), Failure> {
             ));
         }
         let current = object.get_mut(key).expect("checked field");
-        if key != "engine_options" && current.is_object() && next.is_object() {
+        if key != "engine_options" && key != "advanced" && current.is_object() && next.is_object() {
             patch(current, next)?;
         } else {
             *current = next.clone();
@@ -105,6 +105,7 @@ pub(super) fn patch_instance(target: &mut Value, changes: &Value) -> Result<(), 
     const METADATA: &[&str] = &[
         "engine_kind",
         "gufo",
+        "fastflowlm",
         "launch_mode",
         "manual_command",
         "explicit_overrides",
@@ -309,6 +310,29 @@ pub async fn dispatch(app: &tauri::AppHandle, name: &str, args: &Value) -> Resul
             value(scanner::preview_model_deletion(text(args, "path"), state).await?)
         }
         "models.delete" => value(scanner::delete_model_file(text(args, "path"), state).await?),
+        "flm.cancel" => Ok(json!({"cancel_requested":crate::flm_control::cancel()})),
+        "flm.pull" | "flm.update" | "flm.updates" | "flm.preview" => {
+            ensure_inventory(app).await?;
+            let managed=matches!(name,"flm.pull"|"flm.update") || args["managed"].as_bool().unwrap_or(false);
+            crate::flm_control::operate(
+                app.clone(), &state, id.clone(), name.trim_start_matches("flm.").into(),
+                text(args, "tag"), managed, args["mirror"].as_bool().unwrap_or(false),
+            ).await.map_err(|message| {
+                if message == crate::flm_control::CANCELLED {
+                    Failure::new("CANCELLED", message)
+                } else {
+                    Failure::from(message)
+                }
+            })
+        }
+        "flm.catalog" => {
+            ensure_inventory(app).await?;
+            crate::flm_control::catalog(&state, &id, text(args, "root")).await.map_err(Failure::from)
+        }
+        "flm.status" => {
+            let config=server::running_launch_config(&state,&id).map_err(Failure::from)?;
+            crate::flm_control::status(config).await.map_err(Failure::from)
+        }
         "engines.list" => {
             let global = global(&state);
             Ok(

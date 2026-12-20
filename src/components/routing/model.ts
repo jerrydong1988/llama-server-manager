@@ -9,6 +9,7 @@ export type ProxyRoute = {
   maxConcurrentRequests: number
   modelAlias: string
   targetInstanceId: string
+  targetRole?: string
 }
 
 export type ProxyApiKey = {
@@ -184,6 +185,7 @@ function normalizeRoute(value: unknown, index: number): ProxyRoute {
     weight: getNumber(record, ['weight'], 1),
     maxConcurrentRequests: getNumber(record, ['max_concurrent_requests', 'maxConcurrentRequests'], 0),
     modelAlias: getString(record, ['model_alias', 'modelAlias', 'model_pattern', 'modelPattern', 'model']),
+    targetRole: getString(record, ['target_role','targetRole']),
     targetInstanceId: getString(record, ['target_instance_id', 'targetInstanceId', 'target_id', 'targetId', 'instance_id', 'instanceId']),
   }
 }
@@ -350,6 +352,7 @@ export function toCommandConfig(config: ProxyConfig) {
       max_concurrent_requests: route.maxConcurrentRequests,
       model_alias: route.modelAlias.trim(),
       target_instance_id: route.targetInstanceId.trim(),
+      ...(route.targetRole ? {target_role:route.targetRole} : {}),
     })),
   }
 }
@@ -384,6 +387,7 @@ export function sameRoute(left: ProxyRoute, right: ProxyRoute) {
     && left.weight === right.weight
     && left.maxConcurrentRequests === right.maxConcurrentRequests
     && left.modelAlias.trim() === right.modelAlias.trim()
+    && (left.targetRole || '') === (right.targetRole || '')
     && left.targetInstanceId.trim() === right.targetInstanceId.trim()
 }
 

@@ -232,7 +232,17 @@ fn normalize_for_vector_workload(
     VectorNormalization { config, workload }
 }
 
-pub fn normalize_for_launch(config: InstanceConfig) -> VectorNormalization {
+pub fn normalize_for_launch(mut config: InstanceConfig) -> VectorNormalization {
+    if crate::fastflowlm::is_flm(&config) {
+        let workload = match config.fastflowlm.primary_role.as_str() {
+            "embedding" => ModelWorkload::Embedding,
+            "rerank" => ModelWorkload::Reranker,
+            _ => ModelWorkload::Inference,
+        };
+        config.embedding = workload.is_vector();
+        config.reranking = workload == ModelWorkload::Reranker;
+        return VectorNormalization{config,workload};
+    }
     let path = Path::new(&config.model_path);
     let metadata = crate::utils::parse_gguf_metadata(path).ok();
     let detected = classify_model_workload(

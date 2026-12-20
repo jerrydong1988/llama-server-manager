@@ -60,6 +60,7 @@ impl CounterSample {
         }
         let tokens = self.totals.prompt.checked_sub(previous.totals.prompt)?;
         let seconds = match self.kind {
+            EngineKind::FastFlowLm => return None,
             EngineKind::Gufo => wall.as_secs_f64(),
             EngineKind::LlamaCpp => self.totals.seconds? - previous.totals.seconds?,
         };
@@ -89,6 +90,7 @@ impl PrefillCounters {
     ) {
         let basis = match kind {
             EngineKind::LlamaCpp => CounterBasis::EngineTime,
+            EngineKind::FastFlowLm => return,
             EngineKind::Gufo => CounterBasis::WallTime,
         };
         if self

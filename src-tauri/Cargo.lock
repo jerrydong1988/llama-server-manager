@@ -2323,7 +2323,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "llama-server-manager"
-version = "2.9.73"
+version = "3.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2340,6 +2340,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "mdns-sd",
+ "multer",
  "regex-lite",
  "reqwest 0.12.28",
  "rusqlite",
@@ -2494,6 +2495,23 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
 ]
 
 [[package]]

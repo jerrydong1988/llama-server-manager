@@ -1082,7 +1082,7 @@ fn push_indexed_engine(
     engines: &mut Vec<EngineInfo>,
     engine_records: &mut Vec<InventoryEngineRecord>,
 ) {
-    let cache_key = canonical_key(if crate::gufo::EngineKind::for_executable(&exe.to_string_lossy()) == crate::gufo::EngineKind::Gufo { exe } else { dir });
+    let cache_key = canonical_key(if crate::gufo::EngineKind::for_executable(&exe.to_string_lossy()).identified_by_executable() { exe } else { dir });
     let exe_mtime = file_mtime(exe);
     if !seen_inventory_ids.insert(cache_key.clone()) {
         return;
@@ -1327,7 +1327,7 @@ struct EngineTreeInspection {
 fn inspect_engine_tree(root: &Path, max_depth: usize) -> Result<EngineTreeInspection, String> {
     // The marker guarantees that inventory created by the former two-level algorithm is not
     // reused after upgrading to recursive engine discovery.
-    let mut signature_parts = vec!["engine-tree-signature-v3-gufo".to_string()];
+    let mut signature_parts = vec!["engine-tree-signature-v4-flm".to_string()];
     let mut executables = Vec::new();
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut visited = HashSet::new();
@@ -1346,7 +1346,8 @@ fn inspect_engine_tree(root: &Path, max_depth: usize) -> Result<EngineTreeInspec
         }
         signature_parts.push(format!("dir|{identity}"));
 
-        for executable_name in [ENGINE_EXE_NAME, if cfg!(windows) { "gufo.exe" } else { "gufo" }] {
+        let names = [ENGINE_EXE_NAME, if cfg!(windows) { "gufo.exe" } else { "gufo" }];
+        for executable_name in names.into_iter().chain(cfg!(windows).then_some("flm.exe")) {
             let exe = dir.join(executable_name);
             if let Ok(metadata) = exe.metadata() {
                 if metadata.is_file() {
@@ -1419,10 +1420,11 @@ pub fn build_engine_info(dir: &Path, exe: &Path, _source: &str) -> Option<Engine
         .unwrap_or("llama-server")
         .to_string();
     let version = name.clone();
-    let backend = utils::detect_backend(dir);
+    let mut backend = utils::detect_backend(dir);
     // #10: Use the canonical directory path as a stable ID so moved directories do not break references.
     let kind = crate::gufo::EngineKind::for_executable(&exe.to_string_lossy());
-    let identity = if kind == crate::gufo::EngineKind::Gufo { exe } else { dir };
+    if kind == crate::gufo::EngineKind::FastFlowLm { backend = "Ryzen AI".into(); }
+    let identity = if kind.identified_by_executable() { exe } else { dir };
     let id = std::fs::canonicalize(identity)
         .unwrap_or_else(|_| identity.to_path_buf())
         .to_string_lossy()
@@ -1430,7 +1432,11 @@ pub fn build_engine_info(dir: &Path, exe: &Path, _source: &str) -> Option<Engine
     Some(EngineInfo {
         kind,
         id,
-        name: if kind == crate::gufo::EngineKind::Gufo { format!("Gufo — {} ({})", name, backend) } else { format!("{} ({})", name, backend) },
+        name: match kind {
+            crate::gufo::EngineKind::FastFlowLm => format!("FastFlowLM — {name}"),
+            crate::gufo::EngineKind::Gufo => format!("Gufo — {name} ({backend})"),
+            crate::gufo::EngineKind::LlamaCpp => format!("{name} ({backend})"),
+        },
         dir: dir.to_string_lossy().to_string(),
         exe: exe.to_string_lossy().to_string(),
         version,

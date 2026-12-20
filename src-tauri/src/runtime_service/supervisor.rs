@@ -171,7 +171,7 @@ fn prepare_runtime_checkpoint_launch(
     coordinator: &CheckpointCoordinator,
     spec: &mut RuntimeLaunchSpec,
 ) -> (CheckpointEligibility, Option<CheckpointFingerprint>) {
-    if crate::gufo::is_gufo(&spec.config) {
+    if spec.config.engine_kind != crate::gufo::EngineKind::LlamaCpp {
         return downgrade_runtime_checkpoint(spec, CheckpointReasonCode::EngineCapabilityMissing);
     }
     let Some(checkpoint) = spec.checkpoint.clone() else {
@@ -462,6 +462,7 @@ impl RuntimeSupervisor {
                 KV_CHECKPOINT_CAPABILITY.to_string(),
                 ROUTER_USAGE_CAPABILITY.to_string(),
                 ROUTER_LISTENER_CAPABILITY.to_string(),
+                super::compatibility::FLM_ENGINE_CAPABILITY.to_string(),
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
                 "gufo_engine_v4".to_string(),
@@ -1019,6 +1020,10 @@ impl RuntimeSupervisor {
             .map_err(|error| error.to_string())?;
         if spec.command.is_empty() || spec.command[0].trim().is_empty() {
             return Err("runtime launch command is empty".into());
+        }
+        if crate::fastflowlm::is_flm(&spec.config) {
+            crate::flm_control::validate_spec(&spec.config, &spec.command, &spec.instance_id)?;
+            crate::flm_control::ensure_port(spec.config.port)?;
         }
         if crate::gufo::is_gufo(&spec.config) {
             validate_gufo_launch_command(&spec)?;

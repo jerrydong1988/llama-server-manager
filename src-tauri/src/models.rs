@@ -438,6 +438,7 @@ fn serialize_parameter_float<S: serde::Serializer>(value: &f32, serializer: S) -
 pub struct InstanceConfig {
     pub engine_kind: crate::gufo::EngineKind,
     pub gufo: crate::gufo::GufoConfig,
+    pub fastflowlm: crate::fastflowlm::FastFlowConfig,
     /// Managed mode builds argv from structured fields. Manual mode launches
     /// the selected executable with the exact argv supplied by the user.
     #[serde(default = "default_launch_mode")]
@@ -988,6 +989,7 @@ impl Default for InstanceConfig {
             engine_id: String::new(),
             engine_kind: Default::default(),
             gufo: Default::default(),
+            fastflowlm: Default::default(),
             model_path: String::new(),
             model_extra_files: Vec::new(),
             hip_no_pinned: false,
@@ -1316,6 +1318,8 @@ pub struct ProxyRoute {
     pub enabled: bool,
     pub model_alias: String,
     pub target_instance_id: String,
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub target_role: String,
     pub priority: i32,
     /// Relative traffic share for weighted scheduling within the same priority tier.
     pub weight: u32,
@@ -1330,6 +1334,7 @@ impl Default for ProxyRoute {
             enabled: true,
             model_alias: String::new(),
             target_instance_id: String::new(),
+            target_role: String::new(),
             priority: 0,
             weight: 1,
             max_concurrent_requests: 0,

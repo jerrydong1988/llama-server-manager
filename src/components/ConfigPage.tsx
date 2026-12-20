@@ -35,10 +35,12 @@ import { useConfigDraft } from './ConfigPage/useConfigDraft'
 import { useGuideTourStore } from './guide/guideTourStore'
 import { BackToInstancesButton } from './ConfigPage/BackToInstancesButton'
 import { EngineOptions } from './ConfigPage/EngineOptions'
+import { FastFlowLmConfigPage } from './ConfigPage/FastFlowLmConfigPage'
 import { GufoConfigPage } from './ConfigPage/GufoConfigPage'
 
 const ConfigPage = () => {
   const instance = useAppStore(state => state.instances.find(item => item.id === state.activeConfigInstanceId))
+  if (instance?.config.engine_kind === 'fastflowlm') return <FastFlowLmConfigPage key={instance.id} instance={instance} />
   return instance?.config.engine_kind === 'gufo' ? <GufoConfigPage key={instance.id} instance={instance} /> : <LlamaConfigPage />
 }
 

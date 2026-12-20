@@ -29,6 +29,9 @@ export function configForEngine(config: InstanceConfig, engine: EngineInfo): Ins
   const next = { ...defaultInstanceConfig(), id: config.id, name: config.name,
     model_path: config.model_path, mmproj_path: config.mmproj_path, alias: config.alias,
     port: config.port, api_key: config.api_key, engine_id: engine.id, engine_kind: kind }
+  if (kind === 'fastflowlm') {
+    return { ...next, model_path: '', mmproj_path: '', host: '127.0.0.1', api_key: '', ctx_size: 0, parallel: 1 }
+  }
   if (kind === 'gufo') {
     next.ctx_size = GUFO_INITIAL_CONTEXT
     next.parallel = 1

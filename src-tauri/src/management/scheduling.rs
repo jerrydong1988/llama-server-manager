@@ -24,6 +24,10 @@ impl ResourceLocks {
 }
 
 fn resource_key(operation: &str, args: &Value) -> String {
+    // A cancellation signals the running operation and must never queue behind it.
+    if operation == "flm.cancel" {
+        return operation.to_owned();
+    }
     let domain = operation.split('.').next().unwrap_or(operation);
     match domain {
         "instances" | "presets" | "checkpoints" => {
@@ -39,6 +43,14 @@ fn resource_key(operation: &str, args: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[tokio::test]
+    async fn flm_cancel_can_signal_a_running_pull_while_other_writes_stay_serial() {
+        let locks = ResourceLocks::default();
+        let _pull = locks.acquire("flm.pull", &json!({})).await;
+        let wait = std::time::Duration::from_millis(100);
+        let _cancel = tokio::time::timeout(wait, locks.acquire("flm.cancel", &json!({}))).await.unwrap();
+        assert!(tokio::time::timeout(wait, locks.acquire("flm.update", &json!({}))).await.is_err());
+    }
     #[tokio::test]
     async fn slow_domains_do_not_block_stop_and_same_instance_stays_serial() {
         let locks = ResourceLocks::default();

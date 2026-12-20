@@ -12,6 +12,17 @@ pub(crate) fn launch_path(path: &str) -> String {
     { path.to_owned() }
 }
 
+// FLM appends "/model.q4nx" to the model directory. Win32 verbatim paths
+// reject that separator. Only convert paths whose identity we can verify.
+#[cfg(windows)]
+fn flm_environment(root: &str) -> Vec<(String, String)> {
+    let mut env = vec![("FLM_DISABLE_UPDATE_CHECK".into(), "1".into())];
+    if !root.is_empty() {
+        env.push(("FLM_MODEL_PATH".into(), launch_path(root)));
+    }
+    env
+}
+
 pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &'static str> {
     if enabled && !(backend.eq_ignore_ascii_case("HIP") || backend.eq_ignore_ascii_case("ROCm")) {
         return Err("HIP 兼容模式需要选用 HIP/ROCm 引擎。");
@@ -20,9 +31,23 @@ pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &
 }
 
 pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    if crate::fastflowlm::is_flm(config) {
+        use std::io::Error;
+        crate::flm_control::validate_spec(config,args,&config.id).map_err(Error::other)?;
+        let lease = crate::flm_control::lock_store(false).map_err(Error::other)?;
+        crate::flm_control::preflight(config,&args[0]).map_err(Error::other)?;
+        crate::flm_control::ensure_port(config.port).map_err(Error::other)?;
+        let mut env = flm_environment(&config.fastflowlm.model_root);
+        let directory = std::path::Path::new(&args[0]).parent().and_then(|p| p.to_str());
+        let mut child = windows::spawn_flm(args,directory,&mut env)?;
+        child.store_lease=Some(lease);
+        child.try_wait()?;
+        return Ok(child)
+    }
     crate::engine_options::prepare_storage(config)?;
     let mut environment = crate::gufo::environment(config)?;
-    let llama = !crate::gufo::is_gufo(config);
+    let llama = config.engine_kind == crate::gufo::EngineKind::LlamaCpp;
     if llama && config.hip_no_pinned {
         environment.push(("GGML_CUDA_NO_PINNED".into(), "1".into()));
     }
@@ -89,6 +114,9 @@ pub(crate) fn helper_invocation() -> Option<i32> {
 
 #[cfg(windows)]
 pub(crate) fn request_exit(running: &crate::models::RunningInstance) -> bool {
+    if running.launch_config.as_ref().is_some_and(crate::fastflowlm::is_flm) && windows::signal_flm(running.pid) {
+        return true;
+    }
     if !running.private_console {
         return false;
     }
@@ -154,8 +182,33 @@ mod windows {
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::System::{Console::*, Pipes::CreatePipe, Threading::*};
 
+    fn events() -> &'static std::sync::Mutex<std::collections::HashMap<u32,OwnedHandle>> {
+        static EVENTS:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32,OwnedHandle>>>=std::sync::OnceLock::new();
+        EVENTS.get_or_init(Default::default)
+    }
+    struct FlmEvent(u32);
+    impl Drop for FlmEvent {
+        fn drop(&mut self){events().lock().unwrap().remove(&self.0);}
+    }
+    pub(super) fn signal_flm(pid:u32)->bool {
+        events().lock().unwrap().get(&pid).is_some_and(|ev|unsafe{SetEvent(ev.as_raw_handle())!=0})
+    }
+    pub(super) fn spawn_flm(args:&[String],cwd:Option<&str>,env:&mut Vec<(String,String)>)->io::Result<Child>{
+        let name=format!("Local\\LSM-FLM-{}",uuid::Uuid::new_v4());
+        let key=wide(OsStr::new(&name))?;
+        let handle=unsafe{CreateEventW(std::ptr::null(),1,0,key.as_ptr())};
+        if handle.is_null(){return Err(io::Error::last_os_error())}
+        let owned=unsafe{OwnedHandle::from_raw_handle(handle)};
+        env.push(("FLM_SHUTDOWN_EVENT".into(),name));
+        let mut child=spawn(args,cwd,env,false)?;
+        events().lock().unwrap().insert(child.pid,owned);
+        child.flm=Some(FlmEvent(child.pid));
+        Ok(child)
+    }
     pub(crate) struct Child {
         process: OwnedHandle,
+        flm: Option<FlmEvent>,
+        pub(super) store_lease: Option<std::fs::File>,
         pid: u32,
         pub stdout: Option<std::fs::File>,
         pub stderr: Option<std::fs::File>,
@@ -300,6 +353,9 @@ mod windows {
             let mut values: std::collections::BTreeMap<String, std::ffi::OsString> = std::env::vars_os()
                 .map(|(key, value)| (key.to_string_lossy().to_uppercase(), value)).collect();
             if managed { values.remove("LLAMA_ARG_SHARD"); }
+            if environment.iter().any(|(key,_)| key=="FLM_SHUTDOWN_EVENT"){
+                for key in ["FLM_BACKEND","FLM_LOG_CONTENT","FLM_PROGRESS_JSON","FLM_KV_CACHE_BITS"] {values.remove(key);}
+            }
             for (key, value) in environment { values.insert(key.to_uppercase(), value.into()); }
             for (key, value) in values {
                 environment_block.extend(OsStr::new(&format!("{key}=")).encode_wide());
@@ -373,6 +429,8 @@ mod windows {
                 }
                 let _thread = OwnedHandle::from_raw_handle(info.hThread);
                 Ok(Child {
+                    flm: None,
+                    store_lease: None,
                     process: OwnedHandle::from_raw_handle(info.hProcess),
                     pid: info.dwProcessId,
                     stdout: Some(std::fs::File::from_raw_handle(stdout.into_raw_handle())),
@@ -433,6 +491,22 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn flm_model_store_accepts_forward_slash_suffixes() {
+            let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+            let dir = exe.parent().unwrap();
+            let env = crate::engine_process::flm_environment(&dir.to_string_lossy());
+            let root = &env.iter().find(|(key, _)| key == "FLM_MODEL_PATH").unwrap().1;
+            if let Some(short) = dir.to_string_lossy().strip_prefix(r"\\?\") {
+                if short.encode_utf16().count() < 260 && short.as_bytes().get(1) == Some(&b':') {
+                    assert_eq!(root, short);
+                    let child = format!("{root}/{}", exe.file_name().unwrap().to_string_lossy());
+                    assert_eq!(std::fs::canonicalize(child).unwrap(), exe);
+                }
+            }
+            assert_eq!(crate::engine_process::flm_environment("").len(), 1);
+        }
+
         #[test]
         fn short_verbatim_launch_path_keeps_the_verified_file_identity() {
             let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();

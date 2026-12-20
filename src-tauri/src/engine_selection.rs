@@ -124,4 +124,25 @@ mod tests {
             SelectionError::NoneAvailable
         );
     }
+
+    #[test]
+    fn fastflowlm_selection_never_crosses_engine_kinds() {
+        use EngineKind::{FastFlowLm, Gufo, LlamaCpp};
+        let engines = [
+            engine("llama", LlamaCpp),
+            engine("gufo", Gufo),
+            engine("flm-A", FastFlowLm),
+            engine("flm-B", FastFlowLm),
+        ];
+        assert_eq!(select(&engines, FastFlowLm, "", "").unwrap().id, "flm-A");
+        assert_eq!(select(&engines, FastFlowLm, "", "flm-B").unwrap().id, "flm-B");
+        // A default belonging to another engine family is ignored, not selected.
+        assert_eq!(select(&engines, FastFlowLm, "", "llama").unwrap().id, "flm-A");
+        assert_eq!(select(&engines, LlamaCpp, "", "flm-B").unwrap().id, "llama");
+        assert_eq!(select(&engines, FastFlowLm, "flm-B", "").unwrap().id, "flm-B");
+        for (kind, id) in [(FastFlowLm, "llama"), (FastFlowLm, "gufo"), (LlamaCpp, "flm-A"), (Gufo, "flm-A")] {
+            assert_eq!(select(&engines, kind, id, "").unwrap_err(), SelectionError::KindMismatch);
+        }
+        assert_eq!(select(&engines[..2], FastFlowLm, "", "").unwrap_err(), SelectionError::NoneAvailable);
+    }
 }

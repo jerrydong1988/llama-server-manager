@@ -13,6 +13,8 @@ import { ModelAssetPicker } from './ModelAssetPicker'
 import { findMatchingProjector } from '../modelProjector'
 import { CommandFeedbackModal, MissingEngineBanner } from './InstanceManager/CommandFeedbackModal'
 import { configForEngine, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../gufo'
+import { FlmLive } from './FlmPanel'
+import { flmRole, useFlmCatalog } from '../fastflowlm'
 import { gufoCopy } from '../i18n/gufoCopy'
 import { isConfiguredEngineMissing, resolveEffectiveEngine } from '../store/engineResolution'
 import { markExplicitOverride } from '../parameterIntent'
@@ -128,11 +130,14 @@ const InstanceManager = () => {
   const filteredInstanceIds = useMemo(() => filteredInstances.map(inst => inst.id), [filteredInstances])
 
   const createEngine = engines.find(engine => pathsEqual(engine.id, newInst.engineId || defaultEngineId || ''))
+  const creatingFlm = createEngine?.kind === 'fastflowlm'
+  const flmCatalog = useFlmCatalog(creatingFlm && showCreateModal ? createEngine.id : '', '')
+  const selectedFlm = flmCatalog.models.find(m => m.installed && m.name === newInst.modelId)
   const creatingGufoQwen4 = createEngine?.kind === 'gufo' && gufoFamilyForModel(newInst.modelPath) === 'qwen4_35b_a3b'
   const gufoLabels = gufoCopy(lang)
   const handleCreate = async () => {
     const model = models.find(m => m.id === newInst.modelId)
-    if (!model || !newInst.modelPath) return
+    if (creatingFlm ? !selectedFlm : !model || !newInst.modelPath) return
 
     try {
       const portFree = await invoke<boolean>('check_port', { port: newInst.port, host: '127.0.0.1' })
@@ -149,13 +154,21 @@ const InstanceManager = () => {
     const id = crypto.randomUUID()
     let config = defaultInstanceConfig()
     config.id = id
-    config.name = newInst.name || model.name.replace('.gguf', '')
+    config.name = newInst.name || selectedFlm?.name || model?.name.replace('.gguf', '') || 'FastFlowLM'
     config.model_path = newInst.modelPath
     config = markExplicitOverride(config, 'mmproj_path', newInst.mmprojPath)
     config.port = newInst.port
     config.host = '127.0.0.1'
     config.engine_id = newInst.engineId || defaultEngineId || ''
     if (createEngine) config = configForEngine(config, createEngine)
+    if (creatingFlm && selectedFlm) {
+      const role = flmRole(selectedFlm)
+      const fixed = role === 'asr' || role === 'decision'
+      config.fastflowlm.primary_role = fixed ? 'on_demand' : role
+      if (fixed) config.fastflowlm[role] = selectedFlm.name
+      else config.fastflowlm.primary_tag = selectedFlm.name
+      config.alias = config.name
+    }
     if (creatingGufoQwen4 && newInst.native1M) config.ctx_size = QWEN4_NATIVE_CONTEXT
     const normalized = normalizeInstanceConfig(config, model, { context: 'create' })
 
@@ -165,7 +178,7 @@ const InstanceManager = () => {
       id,
       name: config.name,
       status: 'stopped',
-      model: model.name,
+      model: selectedFlm?.name || model?.name || config.name,
       port: newInst.port,
       healthCheck: 'pending',
       config: normalized.config,
@@ -642,7 +655,8 @@ const InstanceManager = () => {
                 </div>
                 </details>
               </div>
-              {selectedInstance.config.engine_kind !== 'gufo' && <CheckpointStatusCard instance={selectedInstance} />}
+              {selectedInstance.config.engine_kind === 'fastflowlm' && selectedInstance.status === 'running' && <FlmLive key={selectedInstance.id} id={selectedInstance.id} />}
+              {(selectedInstance.config.engine_kind ?? 'llama_cpp') === 'llama_cpp' && <CheckpointStatusCard instance={selectedInstance} />}
 
             </div>
           ) : (
@@ -673,7 +687,13 @@ const InstanceManager = () => {
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.selectModel}</label>
-                <div className="flex gap-2">
+                {creatingFlm ? <div className="grid gap-2">
+                  <SelectInput value={newInst.modelId} onChange={e=>setNewInst({...newInst,modelId:e.target.value})}>
+                    <option value="">{flmCatalog.loading ? '…' : t.instance.selectModelPlaceholder}</option>
+                    {flmCatalog.models.filter(m=>m.installed).map(m=><option key={m.name} value={m.name}>{m.name} · {flmRole(m)}</option>)}
+                  </SelectInput>
+                  {flmCatalog.error && <span role="alert">{flmCatalog.error}</span>}
+                </div> : <div className="flex gap-2">
                   <TextInput
                     type="text"
                     value={models.find(m => m.id === newInst.modelId)?.name || ''}
@@ -684,13 +704,18 @@ const InstanceManager = () => {
                   <Button onClick={() => setShowCreatePicker(true)} variant="primary" size="icon" title={t.modelRepo.selectFromRepo}>
                     <FolderOpen className="h-4 w-4" />
                   </Button>
-                </div>
+                </div>}
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.selectEngine}</label>
                 <SelectInput className="w-full"
                   value={newInst.engineId || defaultEngineId || ''}
-                  onChange={e => setNewInst({ ...newInst, engineId: e.target.value, native1M: false })}
+                  onChange={e => {
+                    const nextFlm = engines.find(item => item.id === e.target.value)?.kind === 'fastflowlm'
+                    setNewInst({ ...newInst, engineId: e.target.value, native1M: false,
+                      ...(nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
+                      port: nextFlm && newInst.port === 8080 ? 52626 : newInst.port })
+                  }}
                 >
                   <option value="">{t.instance.sysPath}</option>
                   {engines.map(engine => <option key={engine.id} value={engine.id}>{engine.name}</option>)}
@@ -725,7 +750,7 @@ const InstanceManager = () => {
             </div>
             <div className="flex gap-3 border-t border-ui-line px-6 py-4">
               <Button onClick={() => setShowCreateModal(false)} variant="subtle" className="flex-1">{t.instance.cancelCreate}</Button>
-              <Button onClick={handleCreate} disabled={!newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
+              <Button onClick={handleCreate} disabled={creatingFlm ? !selectedFlm : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
             </div>
           </Surface>
         </div>

@@ -1,6 +1,6 @@
 [package]
 name = "llama-server-manager"
-version = "2.9.73"
+version = "3.0.0"
 description = "现代化 Llama.cpp 服务器图形化管理器"
 authors = ["开发者"]
 license = "MIT"
@@ -46,6 +46,7 @@ mdns-sd = "0.20"
 # SQLite >=3.54 fixes RUSTSEC-2026-0459; rusqlite 0.41 requires Rust 1.89.
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
 axum = "0.7"
+multer = "3.1"
 base64 = "0.22"
 sha2 = "0.10"
 
