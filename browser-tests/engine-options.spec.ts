@@ -12,6 +12,7 @@ async function setup(page: Page, flags: string[], gufo = false) {
     const { useAppStore } = await import(/* @vite-ignore */ path)
     useAppStore.setState({ engines: useAppStore.getState().engines.map((engine: { capabilities: { supportedFlags: string[] } }) => ({
       ...engine, capabilities: { ...engine.capabilities, status: 'detected', versionStatus: 'detected',
+        speculativeTypes: ['none', 'draft-mtp', 'draft-mtp-adaptive', 'ngram-mod'],
         reportedDefaultsVersion: 5, supportedFlags: [...engine.capabilities.supportedFlags, ...additions] },
     })) })
   }, flags)
@@ -41,8 +42,18 @@ test('Gufo adapters remain separate from llama.cpp flags', async ({ page }) => {
   await expect(options.getByText('磁盘提示缓存', { exact: true })).toHaveCount(0)
 })
 
-test('HIP compatibility cannot leak from another engine instance binding', async ({ page }) => {
-  await setup(page, [])
+test('RDNA adaptive MTP replaces fixed depth and engine switches clear inherited HIP compatibility', async ({ page }) => {
+  await setup(page, ['--spec-type', '--spec-draft-n-start'])
+  const trigger = page.locator('[data-config-field="spec_type"]').getByRole('button', { name: '推测解码类型 (--spec-type)', exact: true })
+  await trigger.click()
+  const menu = page.getByRole('listbox', { name: '推测解码类型 (--spec-type)', exact: true })
+  const fixed = menu.getByRole('checkbox', { name: 'draft-mtp', exact: true })
+  await fixed.check()
+  await expect(page.locator('[data-engine-options]').getByText('--spec-draft-n-start')).toHaveCount(0)
+  await menu.getByRole('checkbox', { name: 'draft-mtp-adaptive', exact: true }).check()
+  await expect(fixed).not.toBeChecked()
+  await expect(page.locator('[data-engine-options]').getByText('--spec-draft-n-start')).toHaveCount(1)
+  await page.keyboard.press('Escape')
   const flags = await page.evaluate(async () => {
     const path = '/src/gufo.ts'
     const { configForEngine, nativeHipPreferred } = await import(/* @vite-ignore */ path)

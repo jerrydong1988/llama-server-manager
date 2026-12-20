@@ -367,7 +367,7 @@ Configuration is stored per instance and covers structured options for models, g
 
 - `--chat-input-special` 控制聊天输入的特殊标记。路由器的 `--service-sock` 仅供手动命令使用。
 - 支持时可启用 `--cache-disk`。磁盘提示缓存按实例隔离，可能跨重启保留提示数据。它要求开启内存缓存，和 KV 检查点分开管理。`--cache-disk-max-size` 以 MiB 为单位，`--cache-disk-min-tokens` 设置最小长度。统一 KV 抢占 `--kv-unified-preempt` 在空间不足时暂停并重算新请求。
-- `--moe-cache-fit` 自动补全未设置的专家缓存、加载和批次参数。RDNA Boosts 的自适应 MTP、草稿窗口、区域池及双路预填充取决于具体构建，默认继承引擎设置。双路预填充需要多设备。
+- `--moe-cache-fit` 自动补全未设置的专家缓存、加载和批次参数。RDNA Boosts 的自适应 MTP、草稿窗口、区域池及双路预填充取决于具体构建，默认继承引擎设置。双路预填充需要多设备。在推测解码中选择 draft-mtp-adaptive 后可设置起始深度和自适应最小深度。它与固定深度的 draft-mtp 互斥。
 - Gufo 的 `--cache-disk-max-age` 使用 24h、7d 等时长。LoRA 与引导向量只接受已授权模型目录中的 GGUF，向量可附带比例。引擎报告相应数据时，性能页与大屏显示每个活动槽的上下文、提示缓存复用和草稿接受率。没有草稿时不显示接受率。
 
 **Engine-specific controls.** Probe the selected binary first. Recheck the HIP pinned memory policy after changing engines. Optional flags require advertised support. Experimental disk prompt caching is per instance, needs RAM caching and may retain prompts across restarts. It is separate from KV checkpoints. Unified KV preemption, automatic MoE cache sizing and adaptive draft settings depend on the engine. Gufo adapters require authorized GGUF paths. Live slots show context usage, cache reuse and draft acceptance when available. Use `--service-sock` only in manual mode.

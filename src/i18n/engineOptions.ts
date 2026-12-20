@@ -48,7 +48,7 @@ export function inputs(lang: string, gufo: boolean): Group[] {
     ],
   },{
     title: zh ? 'KV 驻留与自适应 MTP' : 'KV residency and adaptive MTP',
-    hint: zh ? '驻留窗口与区域池择一使用。草稿窗口会截断草稿上下文。自适应下限不得超过起始深度，二者均不得超过草稿上限。' : 'Choose a resident window or a KV pool. Draft windows truncate draft context. Keep minimum ≤ start ≤ maximum draft depth.',
+    hint: zh ? '驻留窗口与区域池择一使用。草稿窗口会截断草稿上下文。选择 draft-mtp-adaptive 后可设置深度。自适应下限不得超过起始深度，二者均不得超过草稿上限。' : 'Choose a resident window or a KV pool. Draft windows truncate draft context. Select draft-mtp-adaptive for depth controls. Keep minimum ≤ start ≤ maximum draft depth.',
     entries: [
       ['kv-window', zh ? '显存驻留窗口' : 'Resident KV window', 'text', 'auto / 0 / N'],
       ['kv-region-pool', zh ? 'KV 区域池' : 'KV region pool', 'switch'],

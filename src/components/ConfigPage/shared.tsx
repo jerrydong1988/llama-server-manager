@@ -617,7 +617,11 @@ export const SpecTypeMultiSelect = ({
   const toggle = (type: string) => {
     const next = new Set(selected)
     if (next.has(type)) next.delete(type)
-    else next.add(type)
+    else {
+      if (type === 'draft-mtp-adaptive') next.delete('draft-mtp')
+      if (type === 'draft-mtp') next.delete('draft-mtp-adaptive')
+      next.add(type)
+    }
     onChange(normalizeSpeculativeTypes([...next].join(',')))
   }
 

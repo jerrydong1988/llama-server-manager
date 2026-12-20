@@ -83,6 +83,12 @@ pub(crate) fn prepare_storage(c: &InstanceConfig) -> std::io::Result<()> {
 }
 
 pub(crate) fn arguments(c: &InstanceConfig) -> AppResult<Vec<String>> {
+    let modes = crate::speculative::parse_speculative_types(&c.spec_type);
+    let adaptive = modes.iter().any(|mode| mode == "draft-mtp-adaptive");
+    let fixed = modes.iter().any(|mode| mode == "draft-mtp");
+    if adaptive && fixed {
+        return Err(bad("Choose either draft-mtp or draft-mtp-adaptive"));
+    }
     let opts = &c.engine_options;
     let mut args = Vec::new();
     if opts.is_empty() {
@@ -93,10 +99,7 @@ pub(crate) fn arguments(c: &InstanceConfig) -> AppResult<Vec<String>> {
         return Err(bad("Engine options require text generation"));
     }
     let gufo = crate::gufo::is_gufo(c);
-    let mtp = c
-        .spec_type
-        .split(',')
-        .any(|kind| kind.trim() == "draft-mtp");
+    let mtp = fixed || adaptive;
     let value = |key: &str| opts.get(key).map(String::as_str);
     if !gufo {
         if value("cache-disk").is_some() && c.cache_ram == 0 {
@@ -196,7 +199,7 @@ pub(crate) fn arguments(c: &InstanceConfig) -> AppResult<Vec<String>> {
                 args.extend([flag, v.clone()])
             }
             (false, "spec-draft-n-min-adaptive" | "spec-draft-n-start")
-                if mtp && number(s, 1, c.draft_tokens) =>
+                if adaptive && number(s, 1, c.draft_tokens) =>
             {
                 args.extend([flag, v.clone()])
             }
@@ -297,7 +300,14 @@ mod tests {
         assert!(arguments(&c).is_err());
         c.engine_options
             .insert("spec-draft-n-start".into(), "3".into());
+        assert!(arguments(&c).is_err());
+        c.spec_type = "draft-mtp,draft-mtp-adaptive".into();
+        assert!(arguments(&c).is_err());
+        c.spec_type = "ngram-mod,draft-mtp-adaptive".into();
         assert_eq!(arguments(&c).unwrap(), ["--spec-draft-n-start", "3"]);
+        c.engine_options.insert("spec-draft-n-min-adaptive".into(), "4".into());
+        assert!(arguments(&c).is_err());
+        c.engine_options.remove("spec-draft-n-min-adaptive");
         c.custom_args.push("--spec-draft-n-start=2".into());
         assert!(arguments(&c).is_err());
     }

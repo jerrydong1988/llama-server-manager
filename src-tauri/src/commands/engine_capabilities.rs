@@ -1314,7 +1314,7 @@ pub(crate) fn unsupported_command_flags(
         for speculative_type in crate::speculative::parse_speculative_types(value) {
             // Older help may omit the enum. Preserve legacy modes, but require
             // positive evidence before sending newer or fork-specific draft modes.
-            let needs_evidence = matches!(speculative_type.as_str(), "draft-dflash2" | "draft-lilicorr" | "draft-dspine");
+            let needs_evidence = matches!(speculative_type.as_str(), "draft-dflash2" | "draft-lilicorr" | "draft-dspine" | "draft-mtp-adaptive");
             let reported = fully_detected && reported_speculative_types.contains(&speculative_type);
             if !reported && (needs_evidence || (fully_detected && !reported_speculative_types.is_empty())) {
                 unsupported.insert(format!("--spec-type={speculative_type}"));

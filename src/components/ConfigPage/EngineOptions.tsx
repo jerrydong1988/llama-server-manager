@@ -1,6 +1,7 @@
 import type { EngineInfo, InstanceConfig } from '../../store/types'
 import { inputs, optionCopy, type Entry } from '../../i18n/engineOptions'
 import { SelectInput, TextInput } from '../ui'
+import { parseSpeculativeTypes } from '../../speculativeTypes'
 import { nativeHipPreferred } from '../../gufo'
 
 type Props = {
@@ -26,13 +27,16 @@ export function EngineOptions({ config, engine, lang, change }: Props) {
     change(next)
   }
   const isGufo = config.engine_kind === 'gufo'
-  const hasMtp = config.spec_type.split(',').map(v => v.trim()).includes('draft-mtp')
+  const modes = parseSpeculativeTypes(config.spec_type)
+  const adaptive = modes.includes('draft-mtp-adaptive')
+  const hasMtp = adaptive || modes.includes('draft-mtp')
   const groups = inputs(lang, isGufo)
   const available = (entry: Entry) => {
     const [key] = entry
     if (key in values) return true
     if (key === 'cache-disk-max-age' && !config.gufo.cache_disk) return false
     if (!isGufo && key.startsWith('cache-disk-') && !values['cache-disk']) return false
+    if (key.startsWith('spec-draft-n-') && !adaptive) return false
     if (key.startsWith('spec-draft-') && !hasMtp) return false
     return supported(key)
   }

@@ -317,7 +317,7 @@ export function validateConfig(
 
   // External draft requirements, including sources supplied through the managed escape hatch.
   if (specActive) {
-    const isDraftMtp = hasSpeculativeType(specType, 'draft-mtp')
+    const isDraftMtp = (hasSpeculativeType(specType, 'draft-mtp') || hasSpeculativeType(specType, 'draft-mtp-adaptive'))
     const needsExternalDraft = ['draft-simple', 'draft-eagle3', 'draft-dflash', 'draft-dspark', 'draft-dflash2', 'draft-lilicorr', 'draft-dspine']
       .some(type => specTypes.includes(type))
     const hasExternalDraft = Boolean(config.draft_model_path.trim())
@@ -504,7 +504,7 @@ export function validateConfig(
   if (config.n_predict === -1 && config.ignore_eos) {
     warnings.push({ field: 'n_predict', severity: 'medium', key: 'warnC3' })
   }
-  if (config.draft_model_path && hasSpeculativeType(specType, 'draft-mtp') && hasBuiltinMtp(model)) {
+  if (config.draft_model_path && (hasSpeculativeType(specType, 'draft-mtp') || hasSpeculativeType(specType, 'draft-mtp-adaptive')) && hasBuiltinMtp(model)) {
     warnings.push({ field: 'draft_model_path', severity: 'low', key: 'warnC4' })
   }
 

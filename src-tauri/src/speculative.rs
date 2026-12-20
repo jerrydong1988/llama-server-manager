@@ -9,6 +9,7 @@ const RUNTIME_PRIORITY: &[&str] = &[
     "draft-simple",
     "draft-eagle3",
     "draft-mtp",
+    "draft-mtp-adaptive",
     "draft-dflash",
     "draft-dspark",
     "draft-dflash2",
@@ -95,7 +96,7 @@ pub(crate) fn uses_draft_context(value: &str) -> bool {
 pub(crate) fn uses_draft_sampling(value: &str) -> bool {
     parse_speculative_types(value)
         .iter()
-        .any(|kind| matches!(kind.as_str(), "auto" | "draft-simple" | "draft-mtp"))
+        .any(|kind| matches!(kind.as_str(), "auto" | "draft-simple" | "draft-mtp" | "draft-mtp-adaptive"))
 }
 
 pub(crate) fn checkpoint_speculative_types_supported(
