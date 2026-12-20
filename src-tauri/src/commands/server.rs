@@ -1449,6 +1449,12 @@ fn append_extended_server_flags(config: &InstanceConfig, is_emb: bool, cmd: &mut
         }
     }
 
+    if !is_emb {
+        if let Ok(extra) = crate::engine_options::arguments(config) {
+            cmd.extend(extra);
+        }
+    }
+
     // User-defined arguments are the final managed-mode escape hatch for every workload.
     if should_emit(config, "custom_args", !config.custom_args.is_empty()) {
         for arg in &config.custom_args {
@@ -1895,6 +1901,9 @@ fn prepare_launch_checked(
     config: InstanceConfig,
     engine_path: &str,
 ) -> AppResult<(InstanceConfig, ModelWorkload, Vec<String>)> {
+    if !uses_manual_command(&config) {
+        crate::engine_options::arguments(&config)?;
+    }
     if crate::gufo::is_gufo(&config) {
         if !config.model_extra_files.is_empty() || config.hip_no_pinned {
             return Err(AppError::new("LLAMA_ENGINE_REQUIRED", "附加 GGUF 和 HIP 兼容开关需要 llama.cpp 引擎。", false));
@@ -1951,6 +1960,7 @@ const SECURITY_SENSITIVE_CUSTOM_FLAGS: &[&str] = &[
     "--ui-mcp-proxy-allow-private-urls",
     "--connect",
     "--connect-code",
+    "--service-sock",
     "--host",
     "--port",
     "--api-key",
@@ -3736,6 +3746,10 @@ pub(crate) fn wait_with_inference_sampling(
                             .get("n_prompt_tokens_processed")
                             .and_then(|v| v.as_u64()),
                         cached: value.get("n_prompt_tokens_cache").and_then(|v| v.as_u64()),
+                        prompt: value.get("n_prompt_tokens").and_then(|v| v.as_u64()),
+                        context: value.get("n_ctx").and_then(|v| v.as_u64()),
+                        draft: value.get("draft_proposed").and_then(|v| v.as_u64())
+                            .zip(value.get("draft_accepted").and_then(|v| v.as_u64())),
                         generated: value
                             .get("next_token")
                             .and_then(|v| v.as_array())
@@ -6907,6 +6921,7 @@ mod perf_parser_tests {
             "--ssl-key-file=key.pem",
             "--path /shadow",
             "--connect",
+            "--service-sock /tmp/service.sock",
             "--connect-code 0123456789012345678901234567890123456789",
             "--connect-code=0123456789012345678901234567890123456789",
             "--allow-unauthenticated-tools",

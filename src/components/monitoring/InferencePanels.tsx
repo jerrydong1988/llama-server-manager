@@ -83,6 +83,11 @@ export function InferenceTasks({ entries, lang }: { entries: { frame?: Monitorin
         <span>{labels.processed} {formatCompactNumber(task.processedTokens)} tok</span>
         <span>{labels.cached} {formatCompactNumber(task.cachedTokens)} tok</span>
         <span>{labels.generated} {formatCompactNumber(task.generatedTokens)} tok</span>
+        {task.contextSize != null && task.promptTokens != null && <span>{labels.slotContext} {formatCompactNumber(task.promptTokens + (task.generatedTokens ?? 0))} / {formatCompactNumber(task.contextSize)} tok</span>}
+        {task.promptTokens != null && task.promptTokens > 0 && task.cachedTokens != null && task.cachedTokens <= task.promptTokens &&
+          <span>{labels.cacheRatio} {(task.cachedTokens * 100 / task.promptTokens).toFixed(1)}%</span>}
+        {task.draftProposed != null && task.draftProposed > 0 && task.draftAccepted != null && task.draftAccepted <= task.draftProposed &&
+          <span>{labels.draftAcceptance} {task.draftAccepted}/{task.draftProposed} · {(task.draftAccepted * 100 / task.draftProposed).toFixed(1)}%</span>}
         <span>{inferenceRateDetail(reading, lang)}</span>
       </div>
       {task.phase === 'prefill' && task.progress != null ? <div className="mt-2 text-xs text-ui-body">{labels.progress} {(task.progress * 100).toFixed(0)}%</div> : null}

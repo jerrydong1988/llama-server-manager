@@ -237,7 +237,7 @@ pub fn instance_directory(id: &str) -> PathBuf {
     crate::utils::get_data_dir().join("gufo").join(id)
 }
 
-fn check_gguf(value: &str, label: &str, shards: bool) -> AppResult<()> {
+pub(crate) fn check_gguf(value: &str, label: &str, shards: bool) -> AppResult<()> {
     use std::io::Read;
     let path = Path::new(value);
     if !path.is_absolute() {
@@ -360,6 +360,7 @@ pub fn prepare(
         "qwen38_flash_next" | "qwen4_35b_a3b" => matches!(g.speculative.as_str(), "off" | "mtp" | "dflash2"),
         "qwen38_27b" | "inkling2" => matches!(g.speculative.as_str(), "off" | "dflash2"),
         "deepseek41" => matches!(g.speculative.as_str(), "off" | "dspark"),
+        "nemochonk_nano" => matches!(g.speculative.as_str(), "off" | "mtp") && config.mmproj_path.is_empty(),
         _ => false,
     };
     if !valid_mode
@@ -534,6 +535,7 @@ pub fn prepare(
             (u64::from(g.cache_disk_gib) << 30).to_string(),
         ]);
     }
+    command.extend(crate::engine_options::arguments(&config)?);
     config.parallel = g.sessions as i32;
     Ok((config, command))
 }

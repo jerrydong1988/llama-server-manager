@@ -11,6 +11,7 @@ import { QWEN4_NATIVE_CONTEXT } from '../../gufo'
 import { gufoCopy } from '../../i18n/gufoCopy'
 import { resolveEffectiveEngine } from '../../store/engineResolution'
 import { Button, SelectInput, Surface, TextInput } from '../ui'
+import { EngineOptions } from './EngineOptions'
 import { GufoTuningFields } from './GufoTuningFields'
 import { ModelAssetPicker } from '../ModelAssetPicker'
 import { BackToInstancesButton } from './BackToInstancesButton'
@@ -54,9 +55,11 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     ['qwen4_35b_a3b', 'qwen4-35b-a3b-q4', 'Qwen4-35B-A3B'],
     ['inkling2', 'inkling2', 'Inkling 2 Mini'],
     ['deepseek41', 'deepseek41', 'DeepSeek V4.1 Flash'],
+    ['nemochonk_nano', 'nemochonk-nano', 'NemoChonk Nano 95B-A7B'],
   ]) if (family === key || providers.includes(provider)) families.push([key, title])
   const modes: Array<[string, string]> = [['off', copy.off]]
-  if (family === 'deepseek41') modes.push(['dspark', 'DSpark'])
+  if (family === 'nemochonk_nano') modes.push(['mtp', 'MTP'])
+  else if (family === 'deepseek41') modes.push(['dspark', 'DSpark'])
   else {
     if (family === 'qwen38_flash_next' || family === 'qwen4_35b_a3b') modes.push(['mtp', 'MTP'])
     modes.push(['dflash2', 'DFlash2'])
@@ -117,6 +120,10 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <span className="font-medium leading-5">{label}</span>
       <SelectInput id={`${id}-${key}`} value={String(local.gufo[key])} onChange={event => {
         const value = event.target.value
+        if (key === 'model_family' && value === 'nemochonk_nano') {
+          edit({ mmproj_path: '', gufo: { ...local.gufo, model_family: value, speculative: 'off', enable_yarn: false, sessions: 1, stream_experts: null, expert_cache_mib: null } })
+          return
+        }
         set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off', enable_yarn: false, sessions: 1, stream_experts: null, expert_cache_mib: null } : {}) })
       }} className="w-full">
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -199,7 +206,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     <Surface>
       <fieldset disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
         <GufoSection id={`${id}-files`} title={copy.filesSection}>
-          {pathField('model_path')}{pathField('mmproj_path')}
+          {pathField('model_path')}{family !== 'nemochonk_nano' && pathField('mmproj_path')}
         </GufoSection>
         <GufoSection id={`${id}-service`} title={copy.serviceSection}>
           <div className="grid items-end gap-4 sm:grid-cols-3">
@@ -294,6 +301,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
           </div>
           <p className="max-w-3xl text-sm leading-6 text-ui-muted">{copy.cacheHint}</p>
         </GufoSection>
+        <EngineOptions config={local} lang={lang} engine={engine} change={value => set('engine_options', value)} />
         <GufoTuningFields config={local.gufo} capabilities={engine?.capabilities} lang={lang} onChange={gufo} />
         <details className="group p-5 sm:p-6">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 pr-1 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ui-focus">

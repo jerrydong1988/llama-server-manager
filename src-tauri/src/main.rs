@@ -9,6 +9,7 @@ mod commands;
 mod dependency_regressions;
 mod error;
 mod engine_process;
+mod engine_options;
 mod engine_selection;
 mod gufo;
 mod lookup_cache_store;

@@ -13,6 +13,7 @@ const RUNTIME_PRIORITY: &[&str] = &[
     "draft-dspark",
     "draft-dflash2",
     "draft-lilicorr",
+    "draft-dspine",
 ];
 const REBUILDABLE_NGRAM_TYPES: &[&str] = &[
     "ngram-simple",

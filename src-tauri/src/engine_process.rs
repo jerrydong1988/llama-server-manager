@@ -20,6 +20,7 @@ pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &
 }
 
 pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig) -> std::io::Result<Child> {
+    crate::engine_options::prepare_storage(config)?;
     let mut environment = crate::gufo::environment(config)?;
     let llama = !crate::gufo::is_gufo(config);
     if llama && config.hip_no_pinned {

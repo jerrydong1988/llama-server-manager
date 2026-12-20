@@ -183,6 +183,7 @@ export interface CheckpointEligibility {
 
 export interface InstanceConfig {
   engine_kind: EngineKind; gufo: GufoConfig;
+  engine_options?: Record<string, string>
   // Launch policy. null explicit_overrides identifies a legacy config that has
   // not yet been migrated to intent-based command generation.
   launch_mode: 'managed' | 'manual'; manual_command: string;
@@ -557,6 +558,10 @@ export interface InferencePhaseTask {
   processedTokens: number | null
   generatedTokens: number | null
   cachedTokens: number | null
+  draftProposed?: number | null
+  draftAccepted?: number | null
+  contextSize?: number | null
+  promptTokens?: number | null
   progress: number | null
   prefillAverage: number | null
   decodeAverage: number | null

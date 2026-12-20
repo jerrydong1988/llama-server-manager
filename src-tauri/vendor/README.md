@@ -50,4 +50,4 @@ the registry dependency graph. Three maintenance advisories remain visible for
 zbus_names, zvariant and zvariant_derive (RUSTSEC-2026-0371/0370/0372); these are
 owned by the locked zbus 5/Tauri plugin chain, and their upstream replacement is
 the incompatible zbus 6 API. They are not added to the ignore list. The sole GLib
-exception remains dated and must be reviewed again by 2026-12-15.
+exception was reviewed on 2026-12-20 against advisory-db c5d0516f42507460e57f18636b3dccc07e4344cb. The GTK3 dependency still selects the patched 0.18.5 source. The next review is due by 2027-01-19.
