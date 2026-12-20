@@ -308,7 +308,7 @@ fn command(exe: &str, root: &str) -> Result<std::process::Command, String> {
         .env_remove("FLM_BACKEND")
         .env_remove("FLM_LOG_CONTENT");
     if let Some(root) = resolve_root(root)? {
-        cmd.env("FLM_MODEL_PATH", root);
+        cmd.env("FLM_MODEL_PATH", crate::engine_process::launch_path(&root.to_string_lossy()));
     }
     #[cfg(windows)]
     {

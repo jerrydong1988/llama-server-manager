@@ -12,6 +12,17 @@ pub(crate) fn launch_path(path: &str) -> String {
     { path.to_owned() }
 }
 
+// FLM appends "/model.q4nx" to the model directory. Win32 verbatim paths
+// reject that separator. Only convert paths whose identity we can verify.
+#[cfg(windows)]
+fn flm_environment(root: &str) -> Vec<(String, String)> {
+    let mut env = vec![("FLM_DISABLE_UPDATE_CHECK".into(), "1".into())];
+    if !root.is_empty() {
+        env.push(("FLM_MODEL_PATH".into(), launch_path(root)));
+    }
+    env
+}
+
 pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &'static str> {
     if enabled && !(backend.eq_ignore_ascii_case("HIP") || backend.eq_ignore_ascii_case("ROCm")) {
         return Err("HIP 兼容模式需要选用 HIP/ROCm 引擎。");
@@ -27,10 +38,7 @@ pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::
         let lease = crate::flm_control::lock_store(false).map_err(Error::other)?;
         crate::flm_control::preflight(config,&args[0]).map_err(Error::other)?;
         crate::flm_control::ensure_port(config.port).map_err(Error::other)?;
-        let mut env = vec![("FLM_DISABLE_UPDATE_CHECK".into(),"1".into())];
-        if !config.fastflowlm.model_root.is_empty() {
-            env.push(("FLM_MODEL_PATH".into(),config.fastflowlm.model_root.clone()));
-        }
+        let mut env = flm_environment(&config.fastflowlm.model_root);
         let directory = std::path::Path::new(&args[0]).parent().and_then(|p| p.to_str());
         let mut child = windows::spawn_flm(args,directory,&mut env)?;
         child.store_lease=Some(lease);
@@ -483,6 +491,22 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn flm_model_store_accepts_forward_slash_suffixes() {
+            let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+            let dir = exe.parent().unwrap();
+            let env = crate::engine_process::flm_environment(&dir.to_string_lossy());
+            let root = &env.iter().find(|(key, _)| key == "FLM_MODEL_PATH").unwrap().1;
+            if let Some(short) = dir.to_string_lossy().strip_prefix(r"\\?\") {
+                if short.encode_utf16().count() < 260 && short.as_bytes().get(1) == Some(&b':') {
+                    assert_eq!(root, short);
+                    let child = format!("{root}/{}", exe.file_name().unwrap().to_string_lossy());
+                    assert_eq!(std::fs::canonicalize(child).unwrap(), exe);
+                }
+            }
+            assert_eq!(crate::engine_process::flm_environment("").len(), 1);
+        }
+
         #[test]
         fn short_verbatim_launch_path_keeps_the_verified_file_identity() {
             let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();

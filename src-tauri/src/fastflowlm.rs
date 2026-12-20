@@ -423,14 +423,19 @@ pub fn prepare(
         option("backend", flm.backend.clone());
     }
     if local {
-        option("model-dir", flm.local_dir.clone());
+        option("model-dir", crate::engine_process::launch_path(&flm.local_dir));
         option("family", flm.family.clone());
         if !flm.xclbin_folder.is_empty() {
-            option("xclbin-folder", flm.xclbin_folder.clone());
+            option("xclbin-folder", crate::engine_process::launch_path(&flm.xclbin_folder));
         }
     }
     for (key, value) in &flm.advanced {
-        option(key, value.clone());
+        let arg = if key == "kv-spill-dir" {
+            crate::engine_process::launch_path(value)
+        } else {
+            value.clone()
+        };
+        option(key, arg);
     }
     if flm.auto_model {
         args.push("--auto-model".into());
