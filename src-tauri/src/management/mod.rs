@@ -237,7 +237,7 @@ impl Host {
                 .map_err(safe_error);
             let status = if result.is_ok() {
                 "succeeded"
-            } else if request.operation == "checkpoints.validate" && result.as_ref().is_err_and(|error| error.code == "CANCELLED") {
+            } else if result.as_ref().is_err_and(|error| error.code == "CANCELLED") {
                 "cancelled"
             } else {
                 "failed"

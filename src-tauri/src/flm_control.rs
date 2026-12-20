@@ -65,6 +65,7 @@ pub fn validate_spec(
     Ok(())
 }
 
+pub const CANCELLED: &str = "FastFlowLM operation cancelled. Refresh inventory before retry.";
 static ACTIVE: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
     std::sync::Mutex::new(None);
 struct Operation;
@@ -189,6 +190,7 @@ pub async fn operate(
         if action=="update"{cmd.arg("--update");}
         if mirror && action!="remove"{cmd.args(["--modelscope","1"]);}
         cmd.env("FLM_PROGRESS_JSON","1");
+        if cancelled.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
         let mut child=cmd.spawn().map_err(|err|err.to_string())?;
         let Some(pipe)=child.stdout.take() else{let _=child.kill();let _=child.wait();return Err("Missing output".to_string())};
         let (tx,rx)=std::sync::mpsc::sync_channel(1);
@@ -210,7 +212,12 @@ pub async fn operate(
             match child.try_wait(){
                 Ok(Some(exit)) if exit.success()=>break,
                 Ok(None) if !cancelled.load(Ordering::Acquire) && start.elapsed().as_secs()<24*3600=>std::thread::sleep(Duration::from_millis(150)),
-                Ok(None)|Err(_)=>{let _=child.kill();let _=child.wait();return Err("FLM task cancelled or timed out. Refresh inventory before retry.".into())}
+                Ok(None) | Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if cancelled.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
+                    return Err("FLM task timed out or stopped responding. Refresh inventory before retry.".into());
+                }
                 _=>return Err("FLM command failed".into())
             }
         }

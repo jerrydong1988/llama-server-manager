@@ -314,7 +314,16 @@ pub async fn dispatch(app: &tauri::AppHandle, name: &str, args: &Value) -> Resul
         "flm.pull" | "flm.update" | "flm.updates" | "flm.preview" => {
             ensure_inventory(app).await?;
             let managed=matches!(name,"flm.pull"|"flm.update") || args["managed"].as_bool().unwrap_or(false);
-            crate::flm_control::operate(app.clone(), &state,id.clone(),name.trim_start_matches("flm.").into(),text(args,"tag"),managed,args["mirror"].as_bool().unwrap_or(false)).await.map_err(Failure::from)
+            crate::flm_control::operate(
+                app.clone(), &state, id.clone(), name.trim_start_matches("flm.").into(),
+                text(args, "tag"), managed, args["mirror"].as_bool().unwrap_or(false),
+            ).await.map_err(|message| {
+                if message == crate::flm_control::CANCELLED {
+                    Failure::new("CANCELLED", message)
+                } else {
+                    Failure::from(message)
+                }
+            })
         }
         "flm.catalog" => {
             ensure_inventory(app).await?;
