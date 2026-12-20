@@ -756,9 +756,14 @@ pub(crate) fn executable_fingerprint(executable: &str) -> String {
     const SAMPLE_BYTES: u64 = 32 * 1024;
 
     let path = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.into());
-    let Some(artifacts) = resolve_engine_runtime_artifacts(&path) else {
+    let Some(mut artifacts) = resolve_engine_runtime_artifacts(&path) else {
         return String::new();
     };
+    if crate::gufo::EngineKind::for_executable(executable)==crate::gufo::EngineKind::FastFlowLm {
+        if let Some(parent)=path.parent(){
+            artifacts.extend(["model_list.json","model_info.json"].map(|name|parent.join(name)).into_iter().filter(|f|f.is_file()));
+        }
+    }
     let normalized_path = path_identity_key(&path);
 
     let mut hash = 0xcbf29ce484222325_u64;
@@ -859,7 +864,8 @@ fn gufo_deployment_commit(exe: &std::path::Path) -> Option<String> {
 
 fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
     let fingerprint_before = executable_fingerprint(&engine.exe);
-    let version_output = run_bounded(&engine.exe, "--version");
+    let flm = engine.kind == crate::gufo::EngineKind::FastFlowLm;
+    let version_output = if flm { run_bounded_args(&engine.exe, &["version", "--json"]) } else { run_bounded(&engine.exe, "--version") };
     let is_gufo = engine.kind == crate::gufo::EngineKind::Gufo;
     let help_output = if is_gufo {
         let mut llm = run_bounded_args(&engine.exe, &["serve", "llm", "--help"]);
@@ -872,11 +878,20 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         }
         llm
     } else { run_bounded(&engine.exe, "--help") };
-    let supported_flags = if is_gufo { crate::gufo::help_flags(&help_output.text) } else { extract_supported_flags(&help_output.text) };
+    let supported_flags = if flm {
+        help_output.text.lines().take_while(|s| !s.trim_start().starts_with("Examples"))
+            .filter(|line| line.trim_start().starts_with('-'))
+            .flat_map(|line| line.split_whitespace())
+            .filter(|item| item.starts_with("--"))
+            .map(|v| v.trim_end_matches([',',']']).to_string()).collect::<BTreeSet<_>>().into_iter().collect()
+    } else if is_gufo { crate::gufo::help_flags(&help_output.text) } else { extract_supported_flags(&help_output.text) };
     let reported_defaults = extract_reported_defaults(&help_output.text);
     let speculative_types = extract_speculative_types(&help_output.text);
     let kv_cache_types = extract_kv_cache_types(&help_output.text);
-    let status = classify_probe_status(&supported_flags, help_output.timed_out);
+    let status = if flm && !help_output.timed_out && help_output.error.is_none() &&
+        ["--host","--port","--pmode","--json"].iter().all(|f| supported_flags.iter().any(|v| v == *f)) {
+        "detected"
+    } else { classify_probe_status(&supported_flags, help_output.timed_out) };
     let artifacts = if engine.kind == crate::gufo::EngineKind::LlamaCpp && cfg!(windows) && status == "detected" {
         crate::checkpoint::CheckpointStore::new(crate::utils::get_data_dir())
             .engine_artifact_sha256(std::path::Path::new(&engine.exe)).ok()
@@ -894,7 +909,10 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         };
         return engine;
     }
-    let detected_version = if engine.kind == crate::gufo::EngineKind::Gufo {
+    let detected_version = if flm {
+        serde_json::from_str::<serde_json::Value>(version_output.text.trim()).ok()
+            .and_then(|v| v["version"].as_str().filter(|s| !s.is_empty() && s.len()<100).map(str::to_owned))
+    } else if engine.kind == crate::gufo::EngineKind::Gufo {
         version_output.text.lines().find(|line| line.starts_with("gufo version ")).map(|line| {
             if line.contains("(unknown)") {
                 if let Some(commit) = gufo_deployment_commit(std::path::Path::new(&engine.exe)) {

@@ -1901,6 +1901,12 @@ fn prepare_launch_checked(
     config: InstanceConfig,
     engine_path: &str,
 ) -> AppResult<(InstanceConfig, ModelWorkload, Vec<String>)> {
+    if crate::fastflowlm::is_flm(&config) {
+        if !cfg!(windows) || !config.engine_options.is_empty() || config.hip_no_pinned || !config.model_extra_files.is_empty() || !config.api_prefix.is_empty() {
+            return Err(AppError::new("FLM_INCOMPATIBLE","Windows FLM managed instances require native FLM settings.", false));
+        }
+        return crate::fastflowlm::prepare(config, engine_path);
+    }
     if !uses_manual_command(&config) {
         crate::engine_options::arguments(&config)?;
     }
@@ -2319,7 +2325,7 @@ async fn assess_checkpoint_eligibility(
     final_fingerprint: Option<&CheckpointFingerprint>,
     engine_exe: &str,
 ) -> CheckpointEligibility {
-    if crate::gufo::is_gufo(config) { return CheckpointEligibility::ineligible(CheckpointReasonCode::EngineCapabilityMissing); }
+    if config.engine_kind != crate::gufo::EngineKind::LlamaCpp { return CheckpointEligibility::ineligible(CheckpointReasonCode::EngineCapabilityMissing); }
     let (model_architecture, main_model_artifacts_complete, model_has_swa) = {
         let models = state.models.lock().unwrap();
         models
@@ -2841,6 +2847,9 @@ pub(crate) fn probe_config_readiness(
     key: &str,
     config: &InstanceConfig,
 ) -> bool {
+    if crate::fastflowlm::is_flm(config) {
+        return crate::flm_status::probe(client,endpoint,config);
+    }
     if !crate::gufo::is_gufo(config) {
         return probe_instance_readiness(client, endpoint, key);
     }
@@ -3044,7 +3053,9 @@ struct RuntimeServiceStartParams<'a> {
 }
 
 async fn start_via_runtime_service(params: RuntimeServiceStartParams<'_>) -> AppResult<()> {
-    let working_directory = if crate::gufo::is_gufo(params.config) {
+    let working_directory = if crate::fastflowlm::is_flm(params.config) {
+        std::path::Path::new(&params.cmd[0]).parent().map(|p|p.to_string_lossy().into_owned())
+    } else if crate::gufo::is_gufo(params.config) {
         Some(
             crate::gufo::instance_directory(&params.config.id)
                 .to_string_lossy()
@@ -3374,7 +3385,10 @@ async fn start_server_impl(
 
     let lookup_run = crate::lookup_cache_store::prepare(&instance_id, &config, &mut cmd)?;
     let graceful_exit_safe = crate::engine_process::safe_to_flush(&cmd, lookup_run.is_some());
-    let spawned = if crate::gufo::is_gufo(&config) {
+    let spawned = if crate::fastflowlm::is_flm(&config) {
+        crate::flm_control::ensure_port(config.port).map_err(AppError::from)?;
+        crate::engine_process::spawn(&cmd, None, &config)
+    } else if crate::gufo::is_gufo(&config) {
         crate::gufo::ensure_port_available(&config)?;
         let cwd = crate::gufo::instance_directory(&instance_id);
         crate::engine_process::spawn(&cmd, Some(&cwd.to_string_lossy()), &config)
@@ -3675,6 +3689,10 @@ pub(crate) fn wait_with_inference_sampling(
 ) {
     let interval = std::time::Duration::from_secs(5);
     if workload != ModelWorkload::Inference {
+        std::thread::sleep(interval.saturating_sub(iteration_started.elapsed()));
+        return;
+    }
+    if engine_kind == crate::gufo::EngineKind::FastFlowLm {
         std::thread::sleep(interval.saturating_sub(iteration_started.elapsed()));
         return;
     }
@@ -4776,6 +4794,10 @@ pub async fn test_connection(
     };
     let scheme = effective_server_scheme(&launch_config);
     let prefix = launch_config.api_prefix.as_str();
+    if crate::fastflowlm::is_flm(&launch_config) {
+        let status=crate::flm_control::status(launch_config).await?;
+        return if status["ready"]==true {Ok("FastFlowLM ready".into())} else {Err("FastFlowLM: model identity not confirmed".into())}
+    }
     if crate::gufo::is_gufo(&launch_config) {
         let url = crate::utils::service_url(scheme, connect_host, endpoint_port, prefix, "/ready");
         let body = http_get(&url, (!api_key.is_empty()).then_some(api_key.as_str()))
@@ -5068,7 +5090,7 @@ fn http_get(url: &str, api_key: Option<&str>) -> reqwest::RequestBuilder {
     }
 }
 
-fn running_launch_config(state: &AppState, instance_id: &str) -> Result<InstanceConfig, String> {
+pub(crate) fn running_launch_config(state: &AppState, instance_id: &str) -> Result<InstanceConfig, String> {
     validate_instance_id(instance_id).map_err(|error| error.to_string())?;
     state
         .running

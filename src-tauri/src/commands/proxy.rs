@@ -212,8 +212,13 @@ fn stored_target_matches_endpoint(
     )
 }
 
+#[path = "proxy_flm.rs"]
+mod flm;
+
 #[derive(Clone)]
 struct ResolvedProxyTarget {
+    flm: Option<Arc<InstanceConfig>>,
+    flm_role: String,
     public: ProxyTarget,
     engine_kind: crate::gufo::EngineKind,
     upstream_model_id: String,
@@ -850,6 +855,10 @@ pub(crate) fn normalize_and_validate_proxy_config(
         route.id = route.id.trim().to_string();
         route.model_alias = route.model_alias.trim().to_string();
         route.target_instance_id = route.target_instance_id.trim().to_string();
+        route.target_role = route.target_role.trim().to_string();
+        if !matches!(route.target_role.as_str(),""|"chat"|"embedding"|"rerank"|"decision"|"auto"|"asr") {
+            return Err("Unknown FastFlowLM route role".into())
+        }
         route.weight = route.weight.clamp(1, 1_000);
         route.max_concurrent_requests = route.max_concurrent_requests.min(100_000);
         if route.id.is_empty() || !route_ids.insert(route.id.clone()) {
@@ -908,7 +917,7 @@ fn proxy_target_from_instance(id: &str, config: &InstanceConfig, running: bool) 
     ProxyTarget {
         instance_id: id.to_string(),
         name: config.name.clone(),
-        alias: public_model_id(config),
+        alias: if crate::fastflowlm::is_flm(config) { String::new() } else { public_model_id(config) },
         host: normalize_host(&config.host),
         port: config.port,
         running,
@@ -966,16 +975,18 @@ fn resolved_target_for_id(
     let stored_config = instances.get(id)?;
     let running_info = running.get(id)?;
     let config = running_info.launch_config.as_ref().unwrap_or(stored_config);
-    if !stored_target_matches_endpoint(config, &running_info.workload, endpoint_workload) {
+    if !crate::fastflowlm::is_flm(config) && !stored_target_matches_endpoint(config, &running_info.workload, endpoint_workload) {
         return None;
     }
     let workload = stored_instance_workload(config, &running_info.workload);
     Some(ResolvedProxyTarget {
+        flm:crate::fastflowlm::is_flm(config).then(||Arc::new(config.clone())),
+        flm_role:String::new(),
         engine_kind: config.engine_kind,
         public: ProxyTarget {
             instance_id: id.to_string(),
             name: config.name.clone(),
-            alias: public_model_id(config),
+            alias: if crate::fastflowlm::is_flm(config){String::new()}else{public_model_id(config)},
             host: normalize_host(&running_info.host),
             port: running_info.port,
             running: true,
@@ -1012,6 +1023,8 @@ fn resolve_proxy_candidates_from(
         requested_model,
         endpoint_workload,
     );
+    // Only an explicit alias binding may publish an FLM role; never a default fallback.
+    targets.retain(|target| target.flm.is_none() || !target.flm_role.is_empty());
     for target in &mut targets {
         target.route_max_concurrent_requests = proxy_config
             .routes
@@ -1059,7 +1072,7 @@ fn resolve_proxy_candidates_unbounded(
                         route.weight,
                         route.max_concurrent_requests,
                     )
-                    .map(|target| (route.priority, index, target))
+                    .and_then(|mut target| flm::bind(&mut target,&route.target_role,endpoint_workload).then_some((route.priority,index,target)))
                 })
                 .collect::<Vec<_>>();
             candidates.sort_by_key(|(priority, index, _)| (*priority, *index));
@@ -1803,6 +1816,14 @@ async fn proxy_security_middleware(
 }
 
 fn target_url(target: &ResolvedProxyTarget, uri: &Uri) -> String {
+    if target.flm.is_some(){
+        let path=match uri.path(){
+            "/embeddings"|"/embedding"=>"/v1/embeddings",
+            "/rerank"|"/reranking"|"/v1/reranking"=>"/v1/rerank",
+            path=>path,
+        };
+        return crate::utils::service_url(target.scheme,&target.public.host,target.public.port,"",path);
+    }
     let original_path = uri
         .path_and_query()
         .map(|pq| pq.as_str())
@@ -2242,7 +2263,15 @@ async fn probe_target(
     let started = std::time::Instant::now();
     // Gufo /health is liveness: it can succeed while weights/cache are loading.
     // Require the selected model to be ready before admitting router traffic.
-    let health = if target.engine_kind == crate::gufo::EngineKind::Gufo {
+    let health = if let Some(instance)=&target.flm {
+        match fetch_target_json(&target,"/health",&config).await {
+            Ok(h)=>match fetch_target_json(&target,"/api/ps",&config).await{
+                Ok(ps) if crate::flm_status::ready(&h,&ps,instance)=>Ok(h),
+                _=>Err("FastFlowLM model not ready".into())
+            },
+            Err(e)=>Err(e),
+        }
+    } else if target.engine_kind == crate::gufo::EngineKind::Gufo {
         fetch_target_json(&target, "/ready", &config)
             .await
             .and_then(|value| {
@@ -2271,13 +2300,13 @@ async fn probe_target(
     let previous = runtime
         .target_snapshot(&target.public.instance_id)
         .capabilities;
-    let props = if runtime.capabilities_stale(&target.public.instance_id, TARGET_CAPABILITY_MAX_AGE)
+    let props = if target.flm.is_none() && runtime.capabilities_stale(&target.public.instance_id, TARGET_CAPABILITY_MAX_AGE)
     {
         fetch_target_json(&target, "/props", &config).await.ok()
     } else {
         None
     };
-    let slots = fetch_target_json(&target, "/slots", &config).await.ok();
+    let slots = if target.flm.is_some(){None}else{fetch_target_json(&target, "/slots", &config).await.ok()};
     let capabilities = capabilities_from_values(props.as_ref(), slots.as_ref(), &previous);
     runtime.mark_probe_success(
         &target.public.instance_id,
@@ -2463,6 +2492,7 @@ async fn proxy_props(State(router_state): State<ProxyRouterState>, uri: Uri) -> 
             "no ready model matches the selector",
         );
     };
+    if target.flm.is_some(){return error_response(ProxyApiFormat::OpenAi,StatusCode::NOT_FOUND,"No llama.cpp properties for this target")}
     match fetch_target_json(&target, "/props", &config).await {
         Ok(value) => {
             let public_model =
@@ -2495,6 +2525,7 @@ async fn proxy_slots(State(router_state): State<ProxyRouterState>, uri: Uri) -> 
             "no ready model matches the selector",
         );
     };
+    if target.flm.is_some(){return error_response(ProxyApiFormat::OpenAi,StatusCode::NOT_FOUND,"No llama.cpp slots for this target")}
     let upstream_path = if query_parameter(&uri, "fail_on_no_slot").as_deref() == Some("1") {
         "/slots?fail_on_no_slot=1"
     } else {
@@ -2626,6 +2657,20 @@ fn aggregate_model_status(health: &[TargetHealthSnapshot]) -> &'static str {
     }
 }
 
+fn describe_candidates(id:String,health:&[TargetHealthSnapshot],candidates:&[ResolvedProxyTarget])->serde_json::Value{
+    let mut descriptor=proxy_model_descriptor(id,health);
+    if !candidates.is_empty() && candidates.iter().all(|t|t.flm.is_some()){
+        let mut capabilities=json!({});
+        for (key,path) in [("chat_completions","/v1/chat/completions"),("responses","/v1/responses"),
+            ("anthropic_messages","/v1/messages"),("embeddings","/v1/embeddings"),("rerank","/v1/rerank"),
+            ("transcription","/v1/audio/transcriptions"),("decision","/v1/systemone"),("auto","/v1/route")]{
+            capabilities[key]=json!(candidates.iter().any(|t|flm::supports(t,path)));
+        }
+        descriptor["capabilities"]=capabilities;
+    }
+    descriptor
+}
+
 fn proxy_model_descriptor(id: String, health: &[TargetHealthSnapshot]) -> serde_json::Value {
     let context_window = safe_context_window(health);
     let status = aggregate_model_status(health);
@@ -2693,7 +2738,7 @@ async fn proxy_models(State(router_state): State<ProxyRouterState>) -> Json<serd
         "object": "list",
         "data": model_candidates.into_iter().map(|(id, candidates)| {
             let health = model_health_snapshots(&router_state.runtime, &candidates);
-            proxy_model_descriptor(id, &health)
+            describe_candidates(id, &health, &candidates)
         }).collect::<Vec<_>>(),
         "first_id": first_id,
         "last_id": last_id,
@@ -2721,7 +2766,7 @@ async fn proxy_model(
             None,
         );
         let health = model_health_snapshots(&router_state.runtime, &candidates);
-        let mut response = Json(proxy_model_descriptor(model_id, &health)).into_response();
+        let mut response = Json(describe_candidates(model_id, &health, &candidates)).into_response();
         add_format_header(&mut response, format);
         response
     } else {
@@ -3071,6 +3116,7 @@ struct JsonProxyResponseOptions<'a> {
     status: StatusCode,
     api_format: ProxyApiFormat,
     response_model: &'a str,
+    flm_preview: bool,
     header_timeout: Duration,
 }
 
@@ -3085,6 +3131,7 @@ async fn handle_json_proxy_response(
         status,
         api_format,
         response_model,
+        flm_preview,
         header_timeout,
     } = options;
     let Some(mut response_reservation) = delivery::ResponseReservation::acquire(0) else {
@@ -3120,7 +3167,9 @@ async fn handle_json_proxy_response(
     } else {
         Some(format!("upstream returned {http_status}"))
     });
-    let response_body = rewrite_json_response(response_body, response_model, api_format, status);
+    let response_body = if flm_preview && status.is_success() {
+        flm::public_preview(&response_body,response_model)
+    } else {rewrite_json_response(response_body, response_model, api_format, status)};
     if response_body.len() > MAX_PROXY_JSON_RESPONSE_BYTES {
         return error_response(
             api_format,
@@ -3388,6 +3437,13 @@ async fn proxy_upstream(
             return error_response(api_format, status, &message);
         }
     };
+    let audio = if uri.path()=="/v1/audio/transcriptions" {
+        match flm::AudioForm::parse(&headers,body.clone()).await {
+            Ok(form)=>Some(form),
+            Err(message)=>return error_response(api_format,StatusCode::BAD_REQUEST,&message),
+        }
+    } else { None };
+    let body=if let Some(form)=&audio { Bytes::from(json!({"model":form.model,"stream":form.streaming}).to_string()) }else{body};
     let requested_model = match requested_model_from_body(&body) {
         Ok(model) => model,
         Err(error) => return error_response(api_format, StatusCode::BAD_REQUEST, &error),
@@ -3395,7 +3451,7 @@ async fn proxy_upstream(
     usage.request(&body);
     let request_streaming = request_uses_streaming(&body);
     let vector_metadata = vector_request_metadata(uri.path(), &body);
-    let resolution = router_state.source.resolve_proxy_request(
+    let mut resolution = router_state.source.resolve_proxy_request(
         requested_model.as_deref(),
         vector_metadata.as_ref().map(|metadata| metadata.workload),
     );
@@ -3418,7 +3474,12 @@ async fn proxy_upstream(
         );
     }
 
-    let (target, target_permit) = match select_proxy_target(
+    let prior=resolution.candidates.len();
+    resolution.candidates.retain(|c|flm::supports(c,uri.path()));
+    if prior>0 && resolution.candidates.is_empty(){
+        return error_response(api_format,StatusCode::BAD_REQUEST,"Requested endpoint is not available for this model");
+    }
+    let (mut target, target_permit) = match select_proxy_target(
         &router_state,
         &proxy_config,
         resolution,
@@ -3437,7 +3498,16 @@ async fn proxy_upstream(
         public_response_model(&proxy_config, &target.public, requested_model.as_deref());
     usage.target(&target.public.instance_id, &response_model);
     global_permit.target(&response_model, &target.public.instance_id);
-    let upstream_body = rewrite_request_model(&body, &target.upstream_model_id);
+    let upstream_body = if target.flm.is_some(){
+        if let Err(message)=flm::resolve_live(&mut target,&proxy_config).await {
+            return error_response(api_format, StatusCode::SERVICE_UNAVAILABLE,&message)
+        }
+        if let Some(form)=audio {form.encode(&target.upstream_model_id,&mut headers)}
+        else {match flm::json_body(&body,&target) {
+            Ok(data)=>data,
+            Err(msg)=>return error_response(api_format,StatusCode::BAD_REQUEST,&msg),
+        }}
+    } else {rewrite_request_model(&body,&target.upstream_model_id)};
     let (upstream_body, hide_usage) = request_stream_usage(upstream_body, uri.path());
     let started_at = std::time::Instant::now();
     let started_at_ms = current_time_ms();
@@ -3488,7 +3558,7 @@ async fn proxy_upstream(
         api_format,
     };
 
-    if let Some(context_window) = context_window {
+    if let Some(context_window) = context_window.filter(|_|target.flm.is_none()) {
         if let Err(response) = enforce_proxy_context_budget(
             &dispatch_ctx,
             &headers,
@@ -3551,6 +3621,9 @@ async fn proxy_upstream(
     usage.upstream_id(response.headers());
     if !status.is_success() {
         usage.failure("upstream", "upstream_error");
+        if target.flm.is_some() {
+            return error_response(api_format,status,"FastFlowLM request failed; check the managed instance log")
+        }
     }
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
         router_state.runtime.mark_request_failure(
@@ -3605,6 +3678,7 @@ async fn proxy_upstream(
                 status,
                 api_format,
                 response_model: &response_model,
+                flm_preview: target.flm.is_some() && uri.path()=="/v1/route",
                 header_timeout,
             },
             &usage,
@@ -3678,6 +3752,10 @@ fn proxy_router_from_source_with_runtime_and_limits(
         )
         .route("/embedding", post(proxy_upstream))
         .route("/embeddings", post(proxy_upstream))
+        .route("/v1/audio/transcriptions", post(proxy_upstream))
+        .route("/v1/systemone", post(proxy_upstream))
+        .route("/v1/decisions", post(proxy_upstream))
+        .route("/v1/route", post(proxy_upstream))
         .route("/v1/embeddings", post(proxy_upstream))
         .route("/rerank", post(proxy_upstream))
         .route("/reranking", post(proxy_upstream))
@@ -4178,6 +4256,7 @@ pub async fn shutdown_proxy_for_app(app: &tauri::AppHandle) -> Result<(), String
 #[cfg(test)]
 mod tests {
     include!("proxy_gufo_tests.rs");
+    include!("proxy_flm_tests.rs");
     include!("proxy_manual_audit_tests.rs");
     include!("proxy_tool_history_http_tests.rs");
     use std::time::Duration;
@@ -5701,6 +5780,7 @@ mod tests {
     #[test]
     fn target_url_brackets_ipv6_and_preserves_prefix_and_query() {
         let target = super::ResolvedProxyTarget {
+            flm: None, flm_role: String::new(),
             engine_kind: crate::gufo::EngineKind::LlamaCpp,
             public: ProxyTarget {
                 instance_id: "ipv6".into(),

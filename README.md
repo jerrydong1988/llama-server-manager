@@ -2,9 +2,9 @@
 
 > Windows、macOS、Linux 已验证 | Verified on Windows, macOS, and Linux
 
-Llama Server Manager 是面向 llama.cpp 与 Windows Gufo 的桌面管理器，覆盖模型下载与扫描、引擎管理、实例配置与启停、集群 Worker、统一 API 路由、用量统计、性能遥测、后台任务和存储维护。
+Llama Server Manager 是面向 llama.cpp、Windows Gufo 与 FastFlowLM 的桌面管理器，覆盖模型下载与扫描、引擎管理、实例配置与启停、集群 Worker、统一 API 路由、用量统计、性能遥测、后台任务和存储维护。
 
-Llama Server Manager is a desktop manager for llama.cpp and Windows Gufo, covering models, engines, instance lifecycle, cluster workers, unified API routing, usage accounting, telemetry, background tasks, and storage maintenance.
+Llama Server Manager is a desktop manager for llama.cpp, Windows Gufo and FastFlowLM, covering models, engines, instance lifecycle, cluster workers, unified API routing, usage accounting, telemetry, background tasks, and storage maintenance.
 
 [官方网站 / Website](https://docs.cnzone.net/) | [备用官网（东京） / Mirror (Tokyo)](https://mirror.cnzone.net/) | [使用文档 / Documentation](https://docs.cnzone.net/docs) | [下载中心 / Download](https://download.cnzone.net/) | [版本说明 / Release Notes](https://docs.cnzone.net/release-notes) | [GitHub Releases](https://github.com/jerrydong1988/llama-server-manager/releases/latest)
 
@@ -31,7 +31,7 @@ Use the [Download Center](https://download.cnzone.net/) for the recommended plat
 ## 快速开始 / Quick Start
 
 1. 在“模型仓库”添加本地 GGUF 目录，或从“下载管理”获取模型。
-2. 在“引擎管理”扫描包含 `llama-server` 的目录；Windows 也可登记兼容的 Gufo 引擎，创建实例时明确选择引擎类型。
+2. 在“引擎管理”扫描包含 `llama-server` 的目录；Windows 也可登记兼容的 Gufo 或 FastFlowLM 引擎，创建实例时明确选择引擎类型。
 3. 在“实例管理”创建实例，选择模型、引擎和可用端口。
 4. 在“参数配置”检查所选引擎的模型、上下文和服务参数，然后保存；llama.cpp 与 Gufo 使用各自的配置页。
 5. 启动实例，通过“性能监控”和“服务器日志”确认运行状态。

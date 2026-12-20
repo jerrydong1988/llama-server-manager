@@ -1,10 +1,10 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v2.9.73 · Windows / macOS / Linux
+> v3.0.0 · Windows / macOS / Linux
 
-本说明介绍 llama.cpp 与 Windows Gufo 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
+本说明介绍 llama.cpp、Windows Gufo 与 FastFlowLM 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
-This guide covers llama.cpp and Windows Gufo, including models, engines, instances, routing, monitoring, background tasks, and storage maintenance. The in-app Guide ships this file and its images offline; updating the app updates the bundled manual. Screenshots use isolated demonstration data.
+This guide covers llama.cpp, Windows Gufo and FastFlowLM, including models, engines, instances, routing, monitoring, background tasks, and storage maintenance. The in-app Guide ships this file and its images offline; updating the app updates the bundled manual. Screenshots use isolated demonstration data.
 
 在线最新版本请访问[文档主站](https://docs.cnzone.net/docs)，正式安装包请从[下载中心](https://download.cnzone.net/)获取。
 
@@ -315,6 +315,18 @@ The desktop, CLI and MCP share engine selection and launch argument handling. An
 When startup fails, inspect the instance state and server logs instead of repeatedly retrying. Common causes are port conflicts, missing paths, backend mismatch, or insufficient VRAM.
 
 ---
+
+## FastFlowLM 实例 / FastFlowLM instances
+
+Windows x64 可直接使用独立安装的 FastFlowLM。已验证的接口基线是 FastFlowLM-GUI 1.0.17.3 配套的 flm.exe 1.0.17。其他发行版可能缺少槽位、下载进度和退出事件接口。管理器不会安装或卸载独立程序。
+
+1. 在引擎管理页添加包含 flm.exe 的可信目录（常见位置为 C:\Program Files\flm），刷新并探测。选择 flm.exe 所在目录，不要选择 FastFlowLM.exe。使用模型仓库中的 FastFlowLM 目录查看本机可用模型。共享目录的模型写入仍由原客户端负责；管理器专用目录可单独下载、校验、更新和移除模型。
+2. 创建实例时先选该引擎，再选已安装模型与空闲端口，例如 52626。保留 52625 给独立 GUI。空的模型根目录沿用引擎环境，手选时应指定包含 models 的父目录。本地模型需要已授权的根目录、包路径和模型家族。GGUF 不可直接用作 FLM 权重。
+3. 配置聊天主模型及按需使用的语音、向量、决策模型。自动路由需要显式选中已安装聊天标签。用上下文 0 继承引擎默认值。高级参数按引擎实际支持范围校验。KV 落盘只在该服务运行期间有效，不提供跨重启恢复。高上下文和多个伴生模型共享设备与内存，请先用默认参数测试。
+4. 在实例路由中为每项能力建立独立的公开名称并选定目标角色。例如 npu-chat 指向 chat，npu-embed 指向 embedding，npu-asr 指向 asr，npu-judge 指向 decision。使用另一个按需启动的实例接入 rerank。多条路由共用同一进程的并发额度。网关不允许任意标签换模。转写采用带 model 与 file 字段的 multipart，决策请求用 model 选择公开目标，网关移除该字段后交给固定决策引擎。
+5. 只有经过统一路由的调用才纳入网关的权限和使用统计。当前 FLM 不支持管理器依赖的精确 Token 预检端点，因此硬预算 Key 不可用于这些路由。不要向不可信客户端直接开放服务。停止实例后再更新引擎；重新探测并确认实例健康。降级前先移除新增 FLM 实例及其路由，或在管理器和后台服务退出后恢复升级前备份，不要让多个版本同时写同一配置。
+
+On Windows x64, add and probe a trusted FastFlowLM directory. Choose the CLI engine before selecting an installed tag. Use a separate loopback port from the standalone GUI. The shared catalog is for browsing; downloads and mutations use a Manager-owned store. Local packages need an authorized parent root and a model family. Define one explicit public alias per role. Chat, ASR, embedding and decision bindings can share a process. Use a rerank primary for reranking. Auto routing requires an explicit list of installed chat tags. Hard token quotas fail closed without an exact counter. Stop managed services before updating binaries. Back up settings before upgrading or downgrading.
 
 ## Gufo 实例 / Gufo Instances
 

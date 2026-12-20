@@ -1,3 +1,4 @@
+import { useAppStore } from '../../store'
 import { useState } from 'react'
 import { ChevronRight, Plus, Route, Trash2 } from 'lucide-react'
 import { useI18n } from '../../i18n'
@@ -49,6 +50,7 @@ export default function RoutesWorkspace({
   const [editing, setEditing] = useState<string | null>(null)
   const selected = routes.find((route) => route.id === editing)
   const issue = selected && issues.get(selected.id)
+  const flm=useAppStore(s=>s.instances.find(i=>i.id===selected?.targetInstanceId)?.config.engine_kind==='fastflowlm')
   const targetNames = new Map(targets.map((t) => [t.instanceId, t.name]))
   return (
     <section aria-labelledby="router-routes-title">
@@ -183,11 +185,16 @@ export default function RoutesWorkspace({
                     value={selected.targetInstanceId}
                     aria-label={l.target}
                     aria-invalid={Boolean(issue?.targetInstanceId)}
-                    onChange={(e) => onUpdate(selected.id, { targetInstanceId: e.target.value })}
+                    onChange={(e) => onUpdate(selected.id, { targetInstanceId: e.target.value, targetRole:'' })}
                   >
                     <option value="">{l.selectTarget}</option>
                     <TargetOptions targets={targets} labels={l} />
                   </SelectInput>
+                  {flm && <SelectInput className="mt-2 w-full" aria-label="FastFlowLM" value={selected.targetRole || ''}
+                    onChange={e=>onUpdate(selected.id,{targetRole:e.target.value})}>
+                    <option value="">FastFlowLM · {l.target}</option>
+                    {['chat','embedding','rerank','asr','decision','auto'].map(role=><option key={role} value={role}>{role}</option>)}
+                  </SelectInput>}
                   {issue?.targetInstanceId && (
                     <span role="alert" className="text-xs text-rose-600 dark:text-rose-300">
                       {issue.targetInstanceId}

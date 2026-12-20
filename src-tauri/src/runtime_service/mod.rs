@@ -1084,6 +1084,7 @@ mod tests {
                 ROUTER_USAGE_CAPABILITY.into(),
                 ROUTER_LISTENER_CAPABILITY.into(),
                 GUFO_ENGINE_CAPABILITY.into(),
+                compatibility::FLM_ENGINE_CAPABILITY.into(),
             ],
             config_revision: 1,
             background_enabled: false,

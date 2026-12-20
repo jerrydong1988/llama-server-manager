@@ -57,7 +57,7 @@ impl LaunchPlan {
         timing: &mut OperationTiming,
     ) -> AppResult<Self> {
         let mut plan = Self::base(config, executable)?;
-        if !uses_manual_command(&plan.config) && !crate::gufo::is_gufo(&plan.config) {
+        if !uses_manual_command(&plan.config) && plan.config.engine_kind == crate::gufo::EngineKind::LlamaCpp {
             let model = std::path::Path::new(&plan.config.model_path);
             if model.is_absolute() && std::fs::File::open(model).is_err() {
                 if purpose == LaunchPurpose::Start {
@@ -108,6 +108,19 @@ impl LaunchPlan {
                     "请先探测所选引擎的可选参数 / Probe this engine before using optional controls", false)),
             };
             crate::engine_options::check_flags(&self.config, caps)?;
+        }
+        if crate::fastflowlm::is_flm(&self.config) {
+            let caps=match evidence {
+                EngineCapabilityResolution::Available(c) if c.status=="detected" && c.version_status=="detected"=>c,
+                _=>return Err(AppError::new("FLM_PROBE_REQUIRED","Probe the registered FastFlowLM executable first.",false)),
+            };
+            for opt in self.command.iter().skip(1).filter(|arg|arg.starts_with("--")) {
+                if !caps.supported_flags.contains(opt) {
+                    return Err(AppError::new("FLM_UNSUPPORTED_FLAG",format!("FastFlowLM: {opt}"),false));
+                }
+            }
+            self.capabilities=Some(caps);
+            return Ok(self)
         }
         if crate::gufo::is_gufo(&self.config) {
             let caps = match evidence {
@@ -183,7 +196,7 @@ impl LaunchPlan {
     }
 
     pub(super) fn into_preview(self, executable: &str) -> GeneratedServerCommand {
-        let emitted_override_keys = if crate::gufo::is_gufo(&self.config) {
+        let emitted_override_keys = if self.config.engine_kind != crate::gufo::EngineKind::LlamaCpp {
             self.config.explicit_overrides.unwrap_or_default()
         } else if uses_manual_command(&self.config) {
             Vec::new()

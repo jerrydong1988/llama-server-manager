@@ -292,6 +292,18 @@ const instanceConfig: InstanceConfig = {
   explicit_overrides: ['temp', 'top_k', 'kv_unified', 'kv_unified_mode', 'models_autoload', 'image_min_tokens'],
 }
 
+if (BROWSER_SCENARIO === 'flm') {
+  engine.kind='fastflowlm'
+  engine.name='FastFlowLM'
+  engine.exe='C:\\browser-test\\engine\\flm.exe'
+  instanceConfig.engine_kind='fastflowlm'
+  instanceConfig.ctx_size=2048
+  instanceConfig.host='127.0.0.1'
+  instanceConfig.model_path=''
+  instanceConfig.fastflowlm.primary_tag='llama3.2:1b'
+  instanceConfig.explicit_overrides=[]
+}
+
 if (BROWSER_SCENARIO === 'gufo' || BROWSER_SCENARIO === 'gufo-delayed-config-save' || BROWSER_SCENARIO === 'preview-probe-gufo') {
   model.context_length = 262_144
   engine.kind = 'gufo'
@@ -1626,7 +1638,16 @@ mockIPC((command, payload) => {
       mdnsDiscoveryActive = false
       return 'stopped'
     case 'resolve_path': return args.path === 'models' ? 'C:\\browser-test\\models' : String(args.path ?? '')
+    case 'flm_catalog':
+      return {models:[{name:'llama3.2:1b',installed:true,available_backends:['flm']},
+        {name:'embed-gemma2:740m',installed:true,model_kind:'embedding'},
+        {name:'whisper-v3:turbo',installed:true,label:['transcription']},
+        {name:'d3:lite',installed:true,label:['decision']}], validation:{ready:true,npu_platform:'aie2p'}}
     case 'generate_server_command': {
+      if (BROWSER_SCENARIO==='flm') {
+        const c=args.config as InstanceConfig
+        return {command:[engine.exe,'serve',c.fastflowlm.primary_tag,'--port',String(c.port)],unsupportedFlags:[],emittedOverrideKeys:[]}
+      }
       if (BROWSER_SCENARIO === 'command-error') throw new Error('Browser test command generation failed')
       if (BROWSER_SCENARIO?.startsWith('preview-probe-') && !control.calls.some(call => call.command === 'probe_engine_capabilities')) {
         if (BROWSER_SCENARIO === 'preview-probe-gufo') throw { code: 'GUFO_PROBE_REQUIRED', message: 'Gufo needs a probe' }

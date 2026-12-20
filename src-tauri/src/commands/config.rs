@@ -191,6 +191,16 @@ fn persist_global_config_unlocked(
         .and_then(|contents| serde_json::from_str::<GlobalConfig>(&contents).ok())
         .is_some();
     let backup_path = config_dir.join("instances.json.bak");
+    if primary_is_valid && global.instances.values().any(crate::fastflowlm::is_flm) {
+        let snapshot = config_dir.join("instances.pre-fastflowlm.json");
+        if !snapshot.exists() {
+            let prior = std::fs::read(&path).map_err(|err|err.to_string())?;
+            let old:GlobalConfig=serde_json::from_slice(&prior).map_err(|err|err.to_string())?;
+            if !old.instances.values().any(crate::fastflowlm::is_flm) {
+                crate::persistence::atomic_write(&snapshot,&prior,None)?;
+            }
+        }
+    }
     crate::persistence::atomic_write(
         &path,
         json.as_bytes(),

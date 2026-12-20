@@ -56,7 +56,24 @@ export interface ModelDeletionResult {
   removedBytes: number
 }
 
-export type EngineKind = 'llama_cpp' | 'gufo'
+export type EngineKind = 'llama_cpp' | 'gufo' | 'fastflowlm'
+export interface FastFlowConfig {
+  model_root: string
+  primary_role: 'chat' | 'embedding' | 'rerank' | 'local' | 'on_demand'
+  primary_tag: string
+  local_dir: string
+  family: string
+  xclbin_folder: string
+  asr: string
+  embed: string
+  decision: string
+  power_mode: string
+  backend: string
+  auto_model: boolean
+  auto_models: string[]
+  max_loaded_models: number
+  advanced: Record<string, string>
+}
 export interface GufoConfig {
   model_family: string; enable_yarn?: boolean; speculative: string; mtp_model: string; dflash_model: string;
   dspark_model?: string
@@ -182,7 +199,7 @@ export interface CheckpointEligibility {
 }
 
 export interface InstanceConfig {
-  engine_kind: EngineKind; gufo: GufoConfig;
+  engine_kind: EngineKind; gufo: GufoConfig; fastflowlm: FastFlowConfig;
   engine_options?: Record<string, string>
   // Launch policy. null explicit_overrides identifies a legacy config that has
   // not yet been migrated to intent-based command generation.

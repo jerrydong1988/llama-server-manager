@@ -10,19 +10,34 @@ pub enum EngineKind {
     #[default]
     LlamaCpp,
     Gufo,
+    #[serde(rename = "fastflowlm")]
+    FastFlowLm,
 }
 
 impl EngineKind {
     pub fn for_executable(path: &str) -> Self {
-        if Path::new(path)
+        Path::new(path)
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case("gufo.exe") || s == "gufo")
-        {
+            .map_or(Self::LlamaCpp, |name| Self::for_file_name(name, cfg!(windows)))
+    }
+
+    /// Only the exact FastFlowLM CLI name on Windows is recognised. Any other name,
+    /// including a manually selected llama-server alias, remains llama.cpp.
+    fn for_file_name(name: &str, windows: bool) -> Self {
+        if name.eq_ignore_ascii_case("gufo.exe") || name == "gufo" {
             Self::Gufo
+        } else if windows && name.eq_ignore_ascii_case("flm.exe") {
+            Self::FastFlowLm
         } else {
             Self::LlamaCpp
         }
+    }
+
+    /// Gufo and FastFlowLM bundles may share a directory with other engines, so
+    /// their scan identity is the executable instead of the directory.
+    pub fn identified_by_executable(self) -> bool {
+        matches!(self, Self::Gufo | Self::FastFlowLm)
     }
 }
 
@@ -562,7 +577,9 @@ pub fn environment(config: &InstanceConfig) -> std::io::Result<Vec<(String, Stri
 }
 
 pub fn startup_grace(config: &InstanceConfig) -> std::time::Duration {
-    if is_gufo(config) {
+    if crate::fastflowlm::is_flm(config) {
+        std::time::Duration::from_secs(600)
+    } else if is_gufo(config) {
         std::time::Duration::from_secs(u64::from(
             config.gufo.startup_timeout_seconds.clamp(60, 3600),
         ))
@@ -743,6 +760,23 @@ mod tests {
             EngineKind::LlamaCpp
         );
         assert!(serde_json::from_str::<GufoConfig>("{\"unknown\":true}").is_err());
+    }
+
+    #[test]
+    fn fastflowlm_is_recognised_only_by_its_exact_windows_cli_name() {
+        assert_eq!(serde_json::to_string(&EngineKind::FastFlowLm).unwrap(), "\"fastflowlm\"");
+        assert_eq!(serde_json::from_str::<EngineKind>("\"fastflowlm\"").unwrap(), EngineKind::FastFlowLm);
+        assert!(EngineKind::FastFlowLm.identified_by_executable() && EngineKind::Gufo.identified_by_executable());
+        assert!(!EngineKind::LlamaCpp.identified_by_executable());
+        for name in ["flm.exe", "FLM.EXE"] {
+            assert_eq!(EngineKind::for_file_name(name, true), EngineKind::FastFlowLm);
+            assert_eq!(EngineKind::for_file_name(name, false), EngineKind::LlamaCpp);
+        }
+        for name in ["FastFlowLM.exe", "flm", "flm-server.exe", "flm.exe.bak", "llama-server.exe", "custom-server"] {
+            assert_eq!(EngineKind::for_file_name(name, true), EngineKind::LlamaCpp, "{name}");
+        }
+        assert_eq!(EngineKind::for_file_name("gufo.exe", true), EngineKind::Gufo);
+        assert_eq!(EngineKind::for_executable(""), EngineKind::LlamaCpp);
     }
 
     #[test]

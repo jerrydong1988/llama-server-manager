@@ -67,6 +67,10 @@ pub(super) async fn prepare(
         // Preserve bytes and avoid count requests entirely when hard quotas are off.
         return Ok(prepared);
     };
+    if target.flm.is_some() {
+        // FLM does not implement llama.cpp's exact count endpoints.
+        return Err(QuotaError::Unmetered)
+    }
     let mut value: serde_json::Value =
         serde_json::from_slice(&prepared.body).map_err(|_| QuotaError::Unmetered)?;
     let amount = if let Some(spec) = context_preflight_spec(path, &prepared.body) {

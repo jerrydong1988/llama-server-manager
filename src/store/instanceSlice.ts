@@ -248,9 +248,9 @@ export function createInstanceSlice(
       } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
         if (!requireCompleteProbe || !matchingEngine || (normalized.config.engine_id && !pathsEqual(matchingEngine.id, normalized.config.engine_id))
-          || !['ENGINE_PREVIEW_PROBE_REQUIRED', 'GUFO_PROBE_REQUIRED', 'ENGINE_CAPABILITIES_STALE'].includes(String(code))) throw error
+          || !['ENGINE_PREVIEW_PROBE_REQUIRED', 'GUFO_PROBE_REQUIRED', 'FLM_PROBE_REQUIRED', 'ENGINE_CAPABILITIES_STALE'].includes(String(code))) throw error
         const probed = await get().probeEngineCapabilities(matchingEngine.id)
-        if (probed.capabilities?.status !== 'detected' || (probed.kind === 'gufo' && probed.capabilities.versionStatus !== 'detected')) {
+        if (probed.capabilities?.status !== 'detected' || ((probed.kind === 'gufo' || probed.kind === 'fastflowlm') && probed.capabilities.versionStatus !== 'detected')) {
           if (probed.capabilities?.error) throw new Error(probed.capabilities.error)
           throw error
         }

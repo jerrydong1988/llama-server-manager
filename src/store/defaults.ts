@@ -2,6 +2,8 @@ import type { InstanceConfig } from './types'
 
 export function defaultInstanceConfig(): InstanceConfig {
   return {
+    fastflowlm: { model_root: '', primary_role: 'chat', primary_tag: '', local_dir: '', family: '', xclbin_folder: '',
+      asr: '', embed: '', decision: '', power_mode: 'balanced', backend: '', auto_model: false, auto_models: [], max_loaded_models: 1, advanced: {} },
     engine_kind: 'llama_cpp', gufo: { model_family: 'qwen38_flash_next', enable_yarn: false, speculative: 'off', mtp_model: '', dflash_model: '',
       draft_tokens: 7, sessions: 1, think: 'on', reasoning_effort: 'auto', reasoning_budget: -1, preserve_thinking: true,
       cache_ram_mode: 'auto', cache_ram_gib: 4, cache_disk: false, cache_disk_gib: 10, startup_timeout_seconds: 600 },

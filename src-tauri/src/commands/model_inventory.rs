@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 7;
+// Version 8 adds FastFlowLM engines. Older engine/directory rows are display-only,
+// so the new executable identity and probe contract are always rescanned.
+const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 8;
 // Cache versions 4 and 5 have the same persisted row shape as version 6. Version 6 only
 // adds metadata that can safely remain unknown until the background refresh
 // reparses the file and rebuilds logical shard metadata. Keep compatible rows visible during that refresh so an
@@ -974,6 +976,42 @@ mod tests {
         assert_eq!(display_engines.len(), 1);
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn previous_version_engine_rows_and_directory_signatures_never_reuse_scans() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let dir = std::env::temp_dir().join(format!("lsm-flm-inventory-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.to_string_lossy().to_string();
+        conn.execute(
+            "INSERT INTO inventory_directories (kind, path, scan_root, signature, last_seen, cache_version)
+             VALUES ('engine', ?1, ?1, 'same', 0, ?2)",
+            params![key, MODEL_INVENTORY_SCHEMA_VERSION - 1],
+        )
+        .unwrap();
+        assert!(load_directory_index_from_connection(&conn, "engine").unwrap().is_empty());
+        conn.execute(
+            "UPDATE inventory_directories SET cache_version = ?1",
+            params![MODEL_INVENTORY_SCHEMA_VERSION],
+        )
+        .unwrap();
+        assert_eq!(load_directory_index_from_connection(&conn, "engine").unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cached_fastflowlm_record_keeps_its_engine_kind() {
+        let engine: EngineInfo = serde_json::from_value(serde_json::json!({
+            "id": "C:\\flm\\flm.exe", "kind": "fastflowlm", "name": "flm",
+            "exe": "C:\\flm\\flm.exe", "dir": "C:\\flm", "version": "", "backend": "NPU"
+        }))
+        .unwrap();
+        let record = InventoryEngineRecord::from_engine(&engine, 1, "root".into());
+        assert_eq!(record.to_engine_info().kind, crate::gufo::EngineKind::FastFlowLm);
+        assert_eq!(record.cache_version, MODEL_INVENTORY_SCHEMA_VERSION);
     }
 
     #[test]

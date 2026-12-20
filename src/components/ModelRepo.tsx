@@ -10,6 +10,8 @@ import { dedupePaths, pathsEqual } from '../utils/path'
 import { formatSize } from '../utils/format'
 import { Button, InsetSurface, MetricCard, PathText, Surface, TextInput } from './ui'
 
+import { FlmLibrary } from './FlmPanel'
+
 const ModelRepo = () => {
   const models = useAppStore(state => state.models)
   const modelDirs = useAppStore(state => state.modelDirs)
@@ -121,6 +123,7 @@ const ModelRepo = () => {
 
   return (
     <div className="workbench-page">
+      <FlmLibrary />
       <div className="workbench-toolbar">
         <div className="workbench-intro">
           <strong>{formatMessage(copy.sourceCount, { count: modelDirs.length })}</strong>

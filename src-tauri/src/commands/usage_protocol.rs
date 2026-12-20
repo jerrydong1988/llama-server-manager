@@ -10,12 +10,18 @@ pub(crate) enum UsageProtocol {
     Anthropic,
     Embedding,
     Rerank,
+    Decision,
+    Transcription,
+    RoutePreview,
     Count,
 }
 
 impl UsageProtocol {
     pub fn from_path(path: &str) -> Option<Self> {
         Some(match path {
+            "/v1/audio/transcriptions" => Self::Transcription,
+            "/v1/systemone" | "/v1/decisions" => Self::Decision,
+            "/v1/route" => Self::RoutePreview,
             "/v1/chat/completions" => Self::Chat,
             "/v1/completions" => Self::Completion,
             "/v1/responses" => Self::Responses,
@@ -33,6 +39,9 @@ impl UsageProtocol {
             Self::Embedding => "embedding",
             Self::Rerank => "rerank",
             Self::Count => "count",
+            Self::Decision => "decision",
+            Self::Transcription => "transcription",
+            Self::RoutePreview => "route",
             _ => "generation",
         }
     }
@@ -195,7 +204,7 @@ impl UsageAccumulator {
         }
         self.source = "upstream_usage";
         let (input_key, output_key) = match self.protocol {
-            UsageProtocol::Responses | UsageProtocol::Anthropic => {
+            UsageProtocol::Responses | UsageProtocol::Anthropic | UsageProtocol::Decision => {
                 ("input_tokens", "output_tokens")
             }
             _ => ("prompt_tokens", "completion_tokens"),

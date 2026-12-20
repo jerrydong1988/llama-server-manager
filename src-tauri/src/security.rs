@@ -419,7 +419,7 @@ pub async fn pick_authorized_directory(
         ));
     }
     let title = match purpose.as_str() {
-        "engine" => "选择 llama-server 引擎目录",
+        "engine" => "选择 llama.cpp、Gufo 或 FastFlowLM 引擎目录",
         "model" => "选择模型扫描目录",
         _ => "选择下载保存目录",
     };
