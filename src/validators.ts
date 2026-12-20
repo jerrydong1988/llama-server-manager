@@ -42,6 +42,12 @@ export const KNOWN_FLAGS = new Set([
   // Performance and context
   '-c', '--ctx-size', '-ngl', '--n-gpu-layers', '-t', '--threads', '-b', '--batch-size',
   '-ub', '--ubatch-size', '-np', '--parallel', '-cb', '--cont-batching', '--no-cont-batching',
+  '--cache-disk', '-cdisk', '--cache-disk-max-size', '--cache-disk-min-tokens',
+  '--moe-cache-fit', '--kv-unified-preempt', '--no-kv-unified-preempt',
+  '--chat-input-special', '--no-chat-input-special', '--two-lane-prefill', '-tlp',
+  '--kv-window', '--kv-region-pool', '--kv-attendance-pool', '--limit-host-experts', '-lme',
+  '--interactive-batch-size', '-ib', '--model-scan', '--spec-draft-n-start',
+  '--spec-draft-kv-window', '--spec-draft-n-min-adaptive', '--spec-draft-mtp-vocab',
   '--cache-prompt', '--no-cache-prompt', '--threads-batch', '--threads-http', '--keep',
   '--cache-reuse', '-cram', '--cache-ram', '--warmup', '--no-warmup',
   '-ctxcp', '--ctx-checkpoints', '-cms', '--checkpoint-min-step', '--swa-full',
@@ -100,7 +106,7 @@ export const KNOWN_FLAGS = new Set([
 
 export const SECURITY_SENSITIVE_CUSTOM_FLAGS = new Set([
   '--ple', '--shard', '--allow-unauthenticated-tools', '--media-allow-private-urls', '--ui-mcp-proxy-allow-private-urls',
-  '--connect', '--connect-code',
+  '--connect', '--connect-code', '--service-sock',
   '--host', '--port', '--api-key', '--api-key-file', '--ssl-key-file', '--ssl-cert-file',
   '--path', '--api-prefix', '--cors-origins', '--cors-methods', '--cors-headers',
   '--cors-credentials', '--no-cors-credentials',
@@ -311,8 +317,8 @@ export function validateConfig(
 
   // External draft requirements, including sources supplied through the managed escape hatch.
   if (specActive) {
-    const isDraftMtp = hasSpeculativeType(specType, 'draft-mtp')
-    const needsExternalDraft = ['draft-simple', 'draft-eagle3', 'draft-dflash', 'draft-dspark', 'draft-dflash2', 'draft-lilicorr']
+    const isDraftMtp = (hasSpeculativeType(specType, 'draft-mtp') || hasSpeculativeType(specType, 'draft-mtp-adaptive'))
+    const needsExternalDraft = ['draft-simple', 'draft-eagle3', 'draft-dflash', 'draft-dspark', 'draft-dflash2', 'draft-lilicorr', 'draft-dspine']
       .some(type => specTypes.includes(type))
     const hasExternalDraft = Boolean(config.draft_model_path.trim())
       || flags.has('--spec-draft-hf')
@@ -498,7 +504,7 @@ export function validateConfig(
   if (config.n_predict === -1 && config.ignore_eos) {
     warnings.push({ field: 'n_predict', severity: 'medium', key: 'warnC3' })
   }
-  if (config.draft_model_path && hasSpeculativeType(specType, 'draft-mtp') && hasBuiltinMtp(model)) {
+  if (config.draft_model_path && (hasSpeculativeType(specType, 'draft-mtp') || hasSpeculativeType(specType, 'draft-mtp-adaptive')) && hasBuiltinMtp(model)) {
     warnings.push({ field: 'draft_model_path', severity: 'low', key: 'warnC4' })
   }
 

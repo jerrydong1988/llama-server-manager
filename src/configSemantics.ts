@@ -45,7 +45,7 @@ export function draftContextEnabled(config: InstanceConfig, isEmbedding = config
 
 export function draftSamplingEnabled(config: InstanceConfig, isEmbedding = config.embedding): boolean {
   return !isEmbedding && parseSpeculativeTypes(config.spec_type)
-    .some(kind => ['auto', 'draft-simple', 'draft-mtp'].includes(kind))
+    .some(kind => ['auto', 'draft-simple', 'draft-mtp', 'draft-mtp-adaptive'].includes(kind))
 }
 
 export function reasoningBudgetEnabled(config: InstanceConfig): boolean {

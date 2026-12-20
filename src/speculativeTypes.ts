@@ -23,10 +23,12 @@ export const SPECULATIVE_RUNTIME_PRIORITY = [
   'draft-simple',
   'draft-eagle3',
   'draft-mtp',
+  'draft-mtp-adaptive',
   'draft-dflash',
   'draft-dspark',
   'draft-dflash2',
   'draft-lilicorr',
+  'draft-dspine',
 ] as const
 
 const runtimeRank = new Map<string, number>(

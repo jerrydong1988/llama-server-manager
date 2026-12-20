@@ -1001,6 +1001,17 @@ fn known_flag_value_count(flag: &str) -> Option<usize> {
         | "--model"
         | "--ple"
         | "--shard"
+        | "--cache-disk"
+        | "--cache-disk-max-size"
+        | "--cache-disk-min-tokens"
+        | "--kv-window"
+        | "--kv-region-pool"
+        | "--spec-draft-kv-window"
+        | "--spec-draft-mtp-vocab"
+        | "--spec-draft-n-start"
+        | "--spec-draft-n-min-adaptive"
+        | "--limit-host-experts"
+        | "--interactive-batch-size"
         | "--moe-cache-cpu-share"
         | "--tts-lang"
         | "--tts-voice"
@@ -1127,6 +1138,7 @@ fn known_flag_value_count(flag: &str) -> Option<usize> {
         | "--models-max"
         | "--models-memory-margin"
         | "--connect-code"
+        | "--service-sock"
         | "--sse-ping-interval"
         | "--tags"
         | "--media-path"
@@ -1202,6 +1214,14 @@ fn known_flag_value_count(flag: &str) -> Option<usize> {
         | "--no-prefill-assistant"
         | "--reuse-port"
         | "--models-autoload"
+        | "--moe-cache-fit"
+        | "--kv-unified-preempt"
+        | "--no-kv-unified-preempt"
+        | "--chat-input-special"
+        | "--no-chat-input-special"
+        | "--model-scan"
+        | "--no-model-scan"
+        | "--two-lane-prefill"
         | "--no-models-autoload" => 0,
         _ => return None,
     };
@@ -1293,8 +1313,8 @@ pub(crate) fn unsupported_command_flags(
         }
         for speculative_type in crate::speculative::parse_speculative_types(value) {
             // Older help may omit the enum. Preserve legacy modes, but require
-            // positive evidence before sending the two v1.1 draft modes.
-            let needs_evidence = matches!(speculative_type.as_str(), "draft-dflash2" | "draft-lilicorr");
+            // positive evidence before sending newer or fork-specific draft modes.
+            let needs_evidence = matches!(speculative_type.as_str(), "draft-dflash2" | "draft-lilicorr" | "draft-dspine" | "draft-mtp-adaptive");
             let reported = fully_detected && reported_speculative_types.contains(&speculative_type);
             if !reported && (needs_evidence || (fully_detected && !reported_speculative_types.is_empty())) {
                 unsupported.insert(format!("--spec-type={speculative_type}"));

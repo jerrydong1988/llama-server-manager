@@ -69,7 +69,7 @@ fn patch(target: &mut Value, update: &Value) -> Result<(), Failure> {
             ));
         }
         let current = object.get_mut(key).expect("checked field");
-        if current.is_object() && next.is_object() {
+        if key != "engine_options" && current.is_object() && next.is_object() {
             patch(current, next)?;
         } else {
             *current = next.clone();
@@ -114,6 +114,7 @@ pub(super) fn patch_instance(target: &mut Value, changes: &Value) -> Result<(), 
         "model_path",
         "model_extra_files",
         "hip_no_pinned",
+        "engine_options",
         "host",
         "port",
         "auto_start",
@@ -136,6 +137,10 @@ pub(super) fn patch_instance(target: &mut Value, changes: &Value) -> Result<(), 
             .map(|(key, _)| key.clone())
             .collect(),
     };
+    let switched = changes.get("engine_id").is_some_and(|id| id != &target["engine_id"]);
+    if switched && changes.get("hip_no_pinned").is_none() {
+        target["hip_no_pinned"] = json!(false);
+    }
     patch(target, changes)?;
     if let Some(explicit) = changes.get("explicit_overrides") {
         let fields = explicit.as_array().ok_or_else(|| {

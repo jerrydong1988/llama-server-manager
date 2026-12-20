@@ -457,6 +457,8 @@ pub struct InstanceConfig {
     pub model_extra_files: Vec<String>,
     #[serde(default)]
     pub hip_no_pinned: bool,
+    #[serde(default)]
+    pub engine_options: std::collections::BTreeMap<String, String>,
     pub alias: String,
     pub lora_path: String,
     pub mmproj_path: String,
@@ -989,6 +991,7 @@ impl Default for InstanceConfig {
             model_path: String::new(),
             model_extra_files: Vec::new(),
             hip_no_pinned: false,
+            engine_options: Default::default(),
             alias: String::new(),
             lora_path: String::new(),
             mmproj_path: String::new(),

@@ -101,6 +101,14 @@ impl LaunchPlan {
         evidence: EngineCapabilityResolution,
         purpose: LaunchPurpose,
     ) -> AppResult<Self> {
+        if !self.config.engine_options.is_empty() {
+            let caps = match &evidence {
+                EngineCapabilityResolution::Available(caps) if caps.status == "detected" => caps,
+                _ => return Err(AppError::new("ENGINE_OPTIONS_PROBE_REQUIRED",
+                    "请先探测所选引擎的可选参数 / Probe this engine before using optional controls", false)),
+            };
+            crate::engine_options::check_flags(&self.config, caps)?;
+        }
         if crate::gufo::is_gufo(&self.config) {
             let caps = match evidence {
                 EngineCapabilityResolution::Available(caps)
@@ -120,6 +128,7 @@ impl LaunchPlan {
                 "qwen4_35b_a3b" => Some("qwen4-35b-a3b-q4"),
                 "inkling2" => Some("inkling2"),
                 "deepseek41" => Some("deepseek41"),
+                "nemochonk_nano" => Some("nemochonk-nano"),
                 _ => None,
             };
             if let Some(id) = provider.filter(|id| !caps.gufo_providers.iter().any(|p| p == id)) {

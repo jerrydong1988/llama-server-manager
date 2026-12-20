@@ -26,7 +26,10 @@ assert.equal(baseline.releaseSnapshot.parameters.length, baseline.releaseSnapsho
 const generationStart = server.indexOf('fn append_basic_flags')
 const generationEnd = server.indexOf('fn prepare_launch')
 assert.ok(generationStart >= 0 && generationEnd > generationStart, 'could not isolate Rust command generation')
-const commandGeneration = server.slice(generationStart, generationEnd)
+const optionalControls = read('src-tauri', 'src', 'engine_options.rs')
+const upstreamRegistry = optionalControls.match(/fn upstream_flag\([\s\S]*?\n\}/)
+assert.ok(upstreamRegistry, 'missing upstream controls registry')
+const commandGeneration = server.slice(generationStart, generationEnd) + '\n' + upstreamRegistry[0]
 const emittedFlags = [...new Set(
   [...commandGeneration.matchAll(/["'](-{1,2}[a-zA-Z][a-zA-Z0-9-]*)["']/g)].map(match => match[1]),
 )].sort()

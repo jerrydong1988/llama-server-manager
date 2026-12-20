@@ -34,6 +34,7 @@ import { applyCheckpointRequirements } from './ConfigPage/checkpointRequirements
 import { useConfigDraft } from './ConfigPage/useConfigDraft'
 import { useGuideTourStore } from './guide/guideTourStore'
 import { BackToInstancesButton } from './ConfigPage/BackToInstancesButton'
+import { EngineOptions } from './ConfigPage/EngineOptions'
 import { GufoConfigPage } from './ConfigPage/GufoConfigPage'
 
 const ConfigPage = () => {
@@ -601,6 +602,7 @@ const LlamaConfigPage = () => {
               <BasicSection {...sectionProps} />
               {!isEmbedding && <ReasoningSection {...sectionProps} />}
               <PerformanceSection {...sectionProps} />
+              {!isEmbedding && local.launch_mode !== 'manual' && <EngineOptions config={local} lang={lang} engine={currentEngine} change={value => set('engine_options', value)} />}
               <AdvancedSection {...sectionProps} />
             </FieldRuntimeProvider>
           )}

@@ -51,6 +51,10 @@ pub struct InferenceTask {
     pub processed_tokens: Option<u64>,
     pub generated_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
+    pub draft_proposed: Option<u64>,
+    pub draft_accepted: Option<u64>,
+    pub context_size: Option<u64>,
+    pub prompt_tokens: Option<u64>,
     pub progress: Option<f64>,
     pub prefill_average: Option<f64>,
     pub decode_average: Option<f64>,
@@ -76,6 +80,9 @@ pub struct SlotObservation {
     pub processed: Option<u64>,
     pub generated: Option<u64>,
     pub cached: Option<u64>,
+    pub draft: Option<(u64, u64)>,
+    pub context: Option<u64>,
+    pub prompt: Option<u64>,
 }
 
 pub enum LogObservation {
@@ -181,6 +188,10 @@ struct Task {
     processed: Option<u64>,
     generated: Option<u64>,
     cached: Option<u64>,
+    draft: Option<(u64, u64)>,
+    context: Option<u64>,
+    prompt: Option<u64>,
+    slot_sample: Option<i64>,
     progress: Option<f64>,
     prefill_average: Option<f64>,
     decode_average: Option<f64>,
@@ -203,6 +214,10 @@ impl Task {
             processed: None,
             generated: None,
             cached: None,
+            draft: None,
+            context: None,
+            prompt: None,
+            slot_sample: None,
             progress: None,
             prefill_average: None,
             decode_average: None,
@@ -217,6 +232,8 @@ impl Task {
     fn snapshot(&self, now: i64) -> InferenceTask {
         let fresh = now >= self.observed && now - self.observed <= FRESH_MS;
         let phase = if fresh { self.phase } else { "unknown" };
+        let slot_fresh = self.slot_sample.is_some_and(|ts| now >= ts && now - ts <= FRESH_MS);
+        let draft = self.draft.filter(|_| slot_fresh);
         let reading = |wanted: &str, log: &Signal, slots: &Signal| {
             if !fresh {
                 return RateReading::empty("stale");
@@ -253,6 +270,10 @@ impl Task {
             processed_tokens: self.processed,
             generated_tokens: self.generated,
             cached_tokens: self.cached,
+            draft_proposed: draft.map(|pair| pair.0),
+            draft_accepted: draft.map(|pair| pair.1),
+            context_size: self.context.filter(|_| slot_fresh),
+            prompt_tokens: self.prompt.filter(|_| slot_fresh),
             progress: self.progress,
             prefill_average: self.prefill_average,
             decode_average: self.decode_average,
@@ -393,6 +414,10 @@ impl InferenceTracker {
             }
             task.observed = sampled_at;
             task.cached = slot.cached;
+            task.slot_sample = Some(sampled_at);
+            task.draft = slot.draft.filter(|&(n, accepted)| n > 0 && accepted <= n);
+            task.context = slot.context.filter(|&ctx| ctx > 0);
+            task.prompt = slot.prompt;
             task.slots_available = Some(
                 slot.generated.is_some()
                     && (slot.generated.is_some_and(|count| count > 0) || slot.processed.is_some()),
@@ -515,6 +540,25 @@ fn valid_rate(value: f64) -> Option<f64> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn slot_drafts_are_live_and_bound_to_the_task() {
+        let mut tracker = InferenceTracker::default();
+        let mut row = slot(1, 7, 2);
+        row.draft = Some((10, 8));
+        row.context = Some(4096);
+        row.prompt = Some(14);
+        tracker.slots(&[row.clone()], 1000);
+        let view = tracker.snapshot(1000, None);
+        assert_eq!(view.tasks[0].draft_accepted, Some(8));
+        assert_eq!(view.tasks[0].context_size, Some(4096));
+        assert_eq!(view.tasks[0].prompt_tokens, Some(14));
+        assert!(tracker.snapshot(1001 + FRESH_MS, None).tasks.iter().all(|t| t.draft_proposed.is_none()));
+        row.task = Some(2);
+        row.draft = Some((2, 3));
+        tracker.slots(&[row], 2000);
+        assert!(tracker.snapshot(2000, None).tasks.iter().all(|t| t.draft_accepted.is_none()));
+    }
+
     fn slot(id: u64, processed: u64, generated: u64) -> SlotObservation {
         SlotObservation {
             slot: id as u32,
@@ -523,6 +567,9 @@ mod tests {
             processed: Some(processed),
             generated: Some(generated),
             cached: Some(100_000),
+            draft: None,
+            context: None,
+            prompt: None,
         }
     }
     fn prompt(tokens: u64, ms: f64) -> LogObservation {
