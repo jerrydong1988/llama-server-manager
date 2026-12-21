@@ -36,7 +36,7 @@ Cloudflare、GitHub、ModelScope、Hugging Face 以及用户配置的远程服�
 
 ---
 
-Llama Server Manager is a locally operated open-source desktop application. The project maintainer does not operate user accounts, hosted telemetry, or advertising services and does not receive application configuration, logs, or local performance records automatically.
+Llama Server Manager is a locally operated source-available desktop application. The project maintainer does not operate user accounts, hosted telemetry, or advertising services and does not receive application configuration, logs, or local performance records automatically.
 
 The application stores configuration, download state, logs, cluster settings, and a local telemetry database in the current user's application data directory. It checks a project update endpoint hosted on Cloudflare R2 at startup and downloads a platform-specific signed update only after user confirmation; connects to ModelScope or Hugging Face when the user browses or downloads models; and connects to local or user-configured servers and workers for management, health checks, metrics, routing, and SSH/RPC functions. Credentials configured for a server are sent only to the corresponding configured target.
 
