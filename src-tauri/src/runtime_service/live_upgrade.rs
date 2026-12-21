@@ -1,9 +1,10 @@
 //! Keep the supervisor (and therefore its engine pipes and HTTP response
 //! bodies) alive while a compatible desktop is being replaced.
-use std::{
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+#[cfg(not(test))]
+use std::time::Instant;
+use std::{sync::Mutex, time::Duration};
+#[cfg(test)]
+use tokio::time::Instant;
 
 pub(super) use super::compatibility::LIVE_UPGRADE_CAPABILITY as CAPABILITY;
 pub(super) const RETIRING: &str = "idle runtime is being replaced";
@@ -219,15 +220,26 @@ mod tests {
         lease.cancel();
         assert!(!lease.pending());
     }
-    #[test]
-    fn expired_preparation_never_cuts_a_stream_and_committed_work_can_wait_for_the_gui() {
+    #[tokio::test(start_paused = true)]
+    async fn expired_preparation_never_cuts_a_stream_and_committed_work_can_wait_for_the_gui() {
         let lease = LiveUpgrade {
             supported: true,
             ..Default::default()
         };
         lease.prepare(None).unwrap();
-        lease.hold.lock().unwrap().as_mut().unwrap().started =
-            Instant::now() - Duration::from_secs(7200);
+        // Backdating an Instant by two hours can underflow on a freshly booted PC.
+        tokio::time::advance(Duration::from_secs(7200)).await;
+        assert!(
+            lease
+                .hold
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .started
+                .elapsed()
+                >= Duration::from_secs(7200)
+        );
         assert!(lease.keeping_work(true, true));
         lease.hold.lock().unwrap().as_mut().unwrap().committed = true;
         lease.cancel(); // a later installer rollback does not revoke the prior handoff

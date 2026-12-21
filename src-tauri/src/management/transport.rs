@@ -249,13 +249,14 @@ where
                 .map_err(|e| e.to_string())?;
             first = false;
             server.connect().await.map_err(|e| e.to_string())?;
-            if validate_client(&server).is_err() {
-                continue;
-            }
             let handler = handler.clone();
             tokio::spawn(async move {
+                // Let the listener create the next pipe while this connection
+                // validates its peer. Never read a frame before validation.
                 let _permit = permit;
-                handle(server, handler).await
+                if validate_client(&server).is_ok() {
+                    handle(server, handler).await;
+                }
             });
         }
     }

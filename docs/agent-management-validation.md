@@ -53,6 +53,23 @@ function Invoke-Lsm {
 2 表示服务返回失败，1 表示参数/连接/客户端错误。写操作默认返回 `data.task_id`，加 `--wait`
 等到任务结束，结果在 `data.result`，最终状态在 `data.status`。
 
+普通管理命令使用 `--wait` 时，`--timeout` 指定从首次提交到取得任务结果的总等待秒数，默认 300，范围 1 至 86400。
+连接、提交、每次查询和轮询间隔共用这个期限。单次帧交换仍有 60 秒保护。未指定 `--wait` 时，
+`--timeout` 不限制单次请求。`service start` 使用独立的启动流程，MCP 会话不受此等待期限控制。长任务可以指定更大的等待值，
+也可以省略 `--wait`，先保存任务 ID，之后用 `lsm tasks get --args '{"id":"任务 ID"}'` 查询。
+
+等待超时只会停止本次客户端等待，不会取消任务或重新提交写入。如果提交阶段未收到任务 ID，执行结果仍然未知，
+请先用 `lsm tasks list` 和相应资源的查询命令核对状态，避免重复执行。
+
+### 开发回归入口
+
+完成 `cargo build --manifest-path src-tauri/Cargo.toml --bins --locked` 后，从项目根目录运行以下检查。
+若使用独立构建目录，`LSM_TEST_PROFILE` 指向相对 `src-tauri/target` 的二进制目录。
+
+- `npm run test:management-cli` 不需要桌面环境。它以真实 CLI、MCP 和隔离的协议夹具验证超时、单次写入、异常退出与离线重连，在 Windows 使用命名管道，在 macOS 和 Linux 使用 Unix 域套接字。
+- `npm run test:management` 先做上述检查，再启动独立宿主和合成实例。Windows CI 设置 `LSM_WINDOWS_CLI_STRESS_ROUNDS=3`，本地默认关闭，允许 0 至 500 轮。每轮包含一对同版本更新和 12 路健康查询。
+- `npm run test:management-recovery` 在 Windows 测试冷启动和已有后台运行时的接管。测试故意占用临时路由端口，确认宿主、运行时和实例在看门狗检查之后仍然存活，释放端口后应自动恢复路由。测试不注册登录启动项。
+
 ## 3. 导入引擎与模型，创建实例
 
 ```powershell

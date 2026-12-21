@@ -57,6 +57,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { version = "1.0", features = ["test-util"] }
 tauri = { version = "2.11", features = ["test"] }
 urlpattern = "0.3"
 glib-macros = "0.18"

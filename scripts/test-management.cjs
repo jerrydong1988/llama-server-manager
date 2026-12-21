@@ -1,19 +1,25 @@
 // Exercises actual console, MCP, authenticated IPC and management host processes.
 // Uses an isolated data directory and a synthetic engine; not real model inference.
 const assert = require('node:assert/strict')
-const cp = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
-const { managementClient } = require('./lib/management-client.cjs')
+const { execute, waitForProcesses, drain, managementEndpoint } = require('./lib/management-fixture.cjs')
+const { managementClient, parseCliResponse } = require('./lib/management-client.cjs')
 
 const root = path.resolve(__dirname, '..')
 const extension = process.platform === 'win32' ? '.exe' : ''
 const profile = process.env.LSM_TEST_PROFILE || 'debug'
 const executable = path.join(root, 'src-tauri', 'target', profile, `llama-server-manager${extension}`)
 const cli = path.join(root, 'src-tauri', 'target', profile, `lsm${extension}`)
+// Opt in with LSM_WINDOWS_CLI_STRESS_ROUNDS=400. Validate before creating the fixture.
+const rawRounds = process.env.LSM_WINDOWS_CLI_STRESS_ROUNDS || '0'
+const stressRounds = Number(rawRounds)
+if (!/^\d+$/.test(rawRounds) || stressRounds > 500) {
+  throw new Error('LSM_WINDOWS_CLI_STRESS_ROUNDS must be an integer in 0..500')
+}
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'lsm-management-'))
 const engineDir = path.join(data, 'fixture-engine')
 const modelDir = path.join(data, 'models')
@@ -22,26 +28,18 @@ let hostPid
 let lifecycleMcp
 let checks = 0
 
-function execute(file, args, options = {}) {
-  return new Promise((resolve, reject) => {
-    const child = cp.spawn(file, args, { windowsHide: true, ...options })
-    let stdout = '', stderr = ''
-    child.stdout?.on('data', chunk => { stdout += chunk })
-    child.stderr?.on('data', chunk => { stderr += chunk })
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`process timed out: ${path.basename(file)}`)) }, 90000)
-    child.on('error', error => { clearTimeout(timer); reject(error) })
-    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr }) })
-    if (options.input) child.stdin.end(options.input)
-  })
-}
+const blockedPort = process.argv.includes('--blocked-port')
+const adoptRuntime = process.argv.includes('--adopt-runtime')
+let blocker
+let resident
+let starting = false
+let stopping = false
 
 async function call(operation, argumentsValue = {}, extra = [], success = true) {
-  const result = await execute(cli, ['--app', executable, '--data-dir', data, ...operation.split('.'), '--args', JSON.stringify(argumentsValue), ...extra])
-  let response
-  try { response = JSON.parse(result.stdout || result.stderr) } catch (cause) {
-    throw new Error(`${operation}: invalid CLI JSON; exit=${result.code}, signal=${result.signal}; stdout=${JSON.stringify(result.stdout.slice(0, 4096))}; stderr=${JSON.stringify(result.stderr.slice(0, 4096))}`, { cause })
-  }
-  if (success) assert.equal(result.code, 0, `${operation}: ${JSON.stringify(response)}`)
+  const result = await execute(cli, ['--app', executable, '--data-dir', data, ...operation.split('.'),
+    '--args', JSON.stringify(argumentsValue), ...extra], { operation })
+  const response = parseCliResponse(operation, result)
+  if (success) assert.ok(response.ok, `${operation}: ${response.error?.code}`)
   checks++
   return response
 }
@@ -62,10 +60,7 @@ async function freePort() {
 
 async function rawRequest(envelope) {
   const token = fs.readFileSync(path.join(data, 'management', 'control-token'), 'utf8')
-  const canonical = fs.realpathSync.native(data)
-  const identity = process.platform === 'win32' ? canonical.replace(/^\\\\\?\\/, '').toLowerCase() : canonical
-  const suffix = crypto.createHash('sha256').update(`${identity}:${token}`).digest('hex').slice(0, 32)
-  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\llama-server-manager-management-${suffix}` : `/tmp/lsm-mgmt-${suffix}/control.sock`
+  const endpoint = managementEndpoint(data, token)
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(endpoint)
     const chunks = []
@@ -79,6 +74,94 @@ async function rawRequest(envelope) {
     socket.on('data', chunk => chunks.push(chunk))
     socket.on('end', () => { const bytes = Buffer.concat(chunks); resolve(JSON.parse(bytes.subarray(4).toString())) })
   })
+}
+
+// Seed only the fixture daemon's saved state, never the OS login registration.
+async function startResident() {
+  const { spawnRuntime, readToken, runtimeEndpoint, request } = require('./test-runtime-service.cjs')
+  fs.mkdirSync(path.join(data, 'runtime'), { recursive: true })
+  fs.writeFileSync(path.join(data, 'runtime', 'runtime-state.json'),
+    JSON.stringify({ background_enabled: true }), { flag: 'wx' })
+  resident = spawnRuntime(executable, data)
+  const token = await readToken(data)
+  const endpoint = runtimeEndpoint(data, token)
+  const status = async () => (await request(endpoint, token, { command: 'get_status' }, crypto.randomUUID())).reply.payload
+  assert.equal((await status()).background_enabled, true)
+  await wait(26000)
+  const stale = await status()
+  assert.equal(stale.service_pid, resident.pid)
+  assert.equal(stale.attached_gui_pid, null)
+}
+
+// A failed proxy bind must not prevent the bridge claiming the runtime.
+// Keep the port occupied for more than the 20s watchdog plus one 5s tick.
+async function checkBlockedPort(enginePid) {
+  const routes = await lifecycleMcp.tool('routes.get')
+  assert.ok(routes.config.enabled)
+  assert.equal(routes.config.port, blocker.address().port)
+  const first = await lifecycleMcp.tool('service.status')
+  const runtimePid = first.runtime?.service_pid
+  assert.ok(runtimePid > 0)
+  if (resident) assert.equal(runtimePid, resident.pid)
+  const check = async () => {
+    const { pid, runtime } = await lifecycleMcp.tool('service.status')
+    assert.equal(pid, hostPid)
+    assert.equal(runtime?.service_pid, runtimePid)
+    assert.equal(runtime.attached_gui_pid, hostPid, 'proxy bind failure suppressed the runtime heartbeat')
+    assert.equal(runtime.background_enabled, false)
+    assert.equal(runtime.running['agent-fixture']?.pid, enginePid)
+    checks++
+    return runtime.proxy.running
+  }
+  const until = performance.now() + 26000
+  while (performance.now() < until) {
+    assert.equal(await check(), false)
+    await wait(1000)
+  }
+  assert.equal(await check(), false)
+  await new Promise(resolve => blocker.close(resolve))
+  const recovery = performance.now() + 15000
+  while (!await check()) {
+    assert.ok(performance.now() < recovery, 'proxy did not recover after the port was released')
+    await wait(250)
+  }
+  console.log(JSON.stringify({ blockedPortRecovered: true, adoptRuntime, hostPid, runtimePid, enginePid, checks }))
+}
+
+async function stressWindowsCli(pid) {
+  const id = 'agent-fixture'
+  const configPath = path.join(data, 'configs', 'instances.json')
+  const baseline = (await call('instances.get', { id })).data
+  let revision = baseline.revision
+  for (let round = 0; round < stressRounds; round++) {
+    const names = [`Stress-${round}-A`, `Stress-${round}-B`]
+    // Match the Windows repro. Drain every child before cleanup, including on failure.
+    const [a, b, ...reads] = await drain([
+      ...names.map(name => mutate('instances.update', { id, revision, patch: { name } }, [], false)),
+      ...Array.from({ length: 12 }, () => call('instances.health', { id })),
+    ], `CLI stress round ${round} failed`)
+    for (const read of reads) assert.equal(read.data.running?.pid, pid)
+    assert.notEqual(a.ok, b.ok, `expected exactly one update to succeed in round ${round}`)
+    const [winner, loser] = a.ok ? [a, b] : [b, a]
+    assert.equal(winner.data.status, 'succeeded')
+    assert.equal(loser.error?.code, 'CONFIG_CONFLICT')
+    assert.equal(loser.data.status, 'failed')
+    const name = names[a.ok ? 0 : 1]
+    assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).instances[id].name, name)
+    const current = (await call('instances.get', { id })).data
+    assert.equal(current.config.name, name)
+    assert.deepEqual(current.config.explicit_overrides, baseline.config.explicit_overrides)
+    assert.notEqual(current.revision, revision)
+    assert.equal(current.revision, winner.data.result.revision)
+    revision = current.revision
+    // Preserve earlier fixtures in the bounded task history.
+    for (const task of [winner, loser]) await call('tasks.delete', { id: task.data.id })
+  }
+  const restored = await mutate('instances.update', { id, revision, patch: { name: baseline.config.name } })
+  await call('tasks.delete', { id: restored.data.id })
+  assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).instances[id].name, baseline.config.name)
+  assert.equal((await call('instances.health', { id })).data.running?.pid, pid)
+  console.log(JSON.stringify({ windowsCliStressRounds: stressRounds, runningPid: pid }))
 }
 
 async function run() {
@@ -110,8 +193,18 @@ async function run() {
   // Legacy GUI presets can share an endpoint while remaining stopped. Seed
   // their persisted shape before starting the host, without bypassing its CAS.
   const sharedPort = await freePort()
+  if (blockedPort) {
+    blocker = net.createServer(socket => socket.destroy())
+    await new Promise((resolve, reject) => {
+      blocker.once('error', reject)
+      blocker.listen(0, '127.0.0.1', resolve)
+    })
+  }
   fs.mkdirSync(path.join(data, 'configs'))
   fs.writeFileSync(path.join(data, 'configs', 'instances.json'), JSON.stringify({
+    proxy_config: blockedPort ? {
+      enabled: true, host: '127.0.0.1', port: blocker.address().port, runtime_service_enabled: false,
+    } : undefined,
     instances: Object.fromEntries(['shared-managed', 'shared-manual'].map(id => [id, {
       id, name: id, model_path: model, host: '127.0.0.1', port: sharedPort,
       launch_mode: id === 'shared-manual' ? 'manual' : 'managed',
@@ -131,8 +224,11 @@ async function run() {
   }))
   fs.writeFileSync(journal, JSON.stringify(seededHistory), 'utf8')
 
+  if (adoptRuntime) await startResident()
+  starting = true
   const started = await call('service.start')
   hostPid = started.data.pid
+  starting = false
   assert.equal(started.data.protocol, 1)
   assert.deepEqual(started.data.desktop, { window_created: false, tray_created: false })
   assert.equal((await lifecycleMcp.tool('service.status')).pid, hostPid, 'existing MCP connection must attach after explicit start')
@@ -294,7 +390,8 @@ async function run() {
   const refused = await mutate('engines.delete', { id: engineId }, [], false)
   assert.equal(refused.ok, false)
   revision = configured.data.revision
-  const races = await Promise.all(['First', 'Second'].map(name => mutate('instances.update', { id: 'agent-fixture', revision, patch: { name } }, [], false)))
+  const races = await drain(['First', 'Second'].map(name =>
+    mutate('instances.update', { id: 'agent-fixture', revision, patch: { name } }, [], false)), 'initial CAS race')
   assert.equal(races.filter(result => result.ok).length, 1)
   assert.equal(races.find(result => !result.ok).error.code, 'CONFIG_CONFLICT')
   const decimalPatch = { temp: 0.12345679, top_p: 0.95, mirostat_lr: 0.1, xtc_threshold: 0.1, adaptive_decay: 0.9 }
@@ -316,6 +413,8 @@ async function run() {
   assert.equal(inference.choices[0].message.content, 'fixture-ok')
   const health = await call('instances.health', { id: 'agent-fixture' })
   assert.ok(health.data.running.pid > 0)
+  if (blockedPort) return checkBlockedPort(health.data.running.pid)
+  if (stressRounds > 0) await stressWindowsCli(health.data.running.pid)
 
   const routes = (await call('routes.get')).data
   const routerPort = await freePort()
@@ -344,26 +443,34 @@ async function run() {
   assert.notEqual((await call('instances.health', { id: 'agent-fixture' })).data.running.pid, health.data.running.pid)
   // Real host scheduling: a slow engine probe must not block instance controls,
   // while a queued same-domain mutation can be cancelled durably via MCP.
-  fs.writeFileSync(path.join(engineDir, 'probe-delay-ms'), '3000', 'utf8')
-  const slowProbe = await call('engines.probe_all')
+  fs.writeFileSync(path.join(engineDir, 'probe-delay-ms'), '4000', 'utf8')
+  // Expiring the CLI wait must leave exactly one task for the host to finish.
+  const priorTasks = new Set((await call('tasks.list')).data.map(task => task.id))
+  const expired = await call('engines.probe_all', {}, ['--wait', '--timeout', '2'], false)
+  assert.equal(expired.error?.code, 'CLIENT_ERROR')
+  const probes = (await call('tasks.list')).data.filter(task =>
+    task.operation === 'engines.probe_all' && !priorTasks.has(task.id))
+  assert.equal(probes.length, 1)
+  const slowProbeId = probes[0].id
+  assert.ok(expired.error.message.includes(slowProbeId), 'timeout should identify the submitted task')
   for (let i = 0; i < 30; i++) {
-    if ((await call('tasks.get', { id: slowProbe.data.task_id })).data.status === 'running') break
+    if ((await call('tasks.get', { id: slowProbeId })).data.status === 'running') break
     await wait(50)
   }
   const queuedRename = await call('engines.rename', { id: engineId, name: 'Cancelled rename' })
   const schedulingMcp = await managementClient({ cli, app: executable, data }).mcp()
   try {
     assert.equal((await call('tasks.delete', { id: queuedRename.data.task_id }, [], false)).error.code, 'TASK_ACTIVE')
-    const runningDelete = await schedulingMcp.tool('tasks.delete', { id: slowProbe.data.task_id }, true)
+    const runningDelete = await schedulingMcp.tool('tasks.delete', { id: slowProbeId }, true)
     assert.equal(runningDelete.result.structuredContent.error.code, 'TASK_ACTIVE')
     const invalidCleanup = await schedulingMcp.tool('tasks.clear', { statuses: ['failed', 'running'] }, true)
     assert.equal(invalidCleanup.result.structuredContent.error.code, 'VALIDATION')
     await call('tasks.clear', { statuses: ['failed'] })
     assert.equal((await schedulingMcp.tool('tasks.get', { id: queuedRename.data.task_id })).status, 'queued')
-    assert.equal((await schedulingMcp.tool('tasks.get', { id: slowProbe.data.task_id })).status, 'running')
+    assert.equal((await schedulingMcp.tool('tasks.get', { id: slowProbeId })).status, 'running')
     assert.equal((await schedulingMcp.tool('tasks.cancel', { id: queuedRename.data.task_id })).status, 'cancelled')
     assert.equal((await schedulingMcp.tool('tasks.get', { id: queuedRename.data.task_id })).status, 'cancelled')
-    const runningCancel = await schedulingMcp.tool('tasks.cancel', { id: slowProbe.data.task_id }, true)
+    const runningCancel = await schedulingMcp.tool('tasks.cancel', { id: slowProbeId }, true)
     assert.equal(runningCancel.result.structuredContent.error.code, 'TASK_RUNNING')
     // Cleanup is synchronous and must not create another task history row.
     const beforeDelete = (await call('tasks.list')).data.length
@@ -377,9 +484,9 @@ async function run() {
   } finally { await schedulingMcp.close() }
   const stopStarted = Date.now()
   await mutate('instances.stop', { id: 'agent-fixture' })
-  assert.ok(Date.now() - stopStarted < 3000, 'instance stop must not wait for the unrelated 6s probe')
+  assert.ok(Date.now() - stopStarted < 3000, 'instance stop must not wait for the unrelated slow probe')
   for (let i = 0; i < 100; i++) {
-    const status = (await call('tasks.get', { id: slowProbe.data.task_id })).data.status
+    const status = (await call('tasks.get', { id: slowProbeId })).data.status
     if (status === 'succeeded') break
     assert.notEqual(status, 'failed')
     await wait(100)
@@ -558,8 +665,8 @@ async function run() {
   assert.equal((await call('service.status')).data.pid, hostPid, 'MCP EOF must not terminate host')
   assert.ok(!fs.readFileSync(path.join(data, 'management', 'tasks.json'), 'utf8').includes(secret))
 
-  await mutate('service.stop', {})
-  await wait(3000)
+  const previousPid = hostPid
+  await stopHost()
   await assertDisconnected(lifecycleMcp)
   const reconnectedMcp = await managementClient({ cli, app: executable, data }).mcp()
   try { await assertDisconnected(reconnectedMcp) } finally { await reconnectedMcp.close() }
@@ -582,9 +689,11 @@ async function run() {
       downloaded: status === 'completed' ? 24 : 0, version: 0, status }],
   }))
   fs.writeFileSync(path.join(data, 'configs', 'downloads.json'), JSON.stringify({ queue: history }))
+  starting = true
   const restarted = await call('service.start', {}, ['--data-dir', data.replaceAll('\\', '/')])
-  assert.notEqual(restarted.data.pid, hostPid)
+  assert.notEqual(restarted.data.pid, previousPid)
   hostPid = restarted.data.pid
+  starting = false
   assert.deepEqual(restarted.data.desktop, { window_created: false, tray_created: false })
   assert.equal((await lifecycleMcp.tool('service.status')).pid, hostPid, 'same MCP connection must recover after explicit restart')
   await lifecycleMcp.close(); lifecycleMcp = undefined
@@ -650,13 +759,44 @@ async function run() {
   console.log(`Management integration passed (${checks} CLI/IPC/MCP checks; synthetic inference fixture).`)
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1 }).finally(async () => {
-  if (lifecycleMcp) await lifecycleMcp.close()
-  try { await mutate('service.stop', {}, [], false); await wait(3000) } catch { /* fallback below */ }
-  if (hostPid) { try { process.kill(hostPid) } catch { /* already exited */ } }
+async function stopHost() {
+  // A start timeout may leave a live host. Only address this fixture's endpoint.
+  const { pid, runtime } = (await call('service.status')).data
+  if (hostPid && !starting) assert.equal(pid, hostPid)
+  stopping = true
+  await mutate('service.stop', {})
+  await waitForProcesses([pid, runtime?.service_pid])
+  hostPid = undefined
+  starting = false
+  stopping = false
+}
+
+async function cleanup() {
+  if (blocker?.listening) await new Promise(resolve => blocker.close(resolve))
+  try {
+    if (lifecycleMcp) await lifecycleMcp.close()
+  } finally {
+    try {
+      if (stopping) throw new Error('Host shutdown unconfirmed; not resending service.stop')
+      if (starting || hostPid) await stopHost()
+    } finally {
+      if (resident && resident.exitCode === null && resident.signalCode === null && resident.pid) {
+        resident.kill()
+        await waitForProcesses([resident.pid])
+      }
+    }
+  }
   if (process.env.LSM_KEEP_TEST_DATA === '1') console.log(`Retained test data: ${data}`)
   else {
     assert.ok(path.resolve(data).startsWith(path.resolve(os.tmpdir()) + path.sep + 'lsm-management-'))
-    fs.rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 })
+    await fs.promises.rm(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 })
   }
+}
+
+run().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+}).finally(cleanup).catch(error => {
+  console.error(`Fixture cleanup failed; inspect ${data}`, error)
+  process.exitCode = 1
 })

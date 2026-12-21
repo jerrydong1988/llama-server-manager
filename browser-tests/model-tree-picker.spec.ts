@@ -27,8 +27,11 @@ for (const dark of [false, true]) {
     await page.goto('/?scenario=model-tree-layout')
     const repository = page.locator('[data-guide=model-search] .model-tree-viewport')
     await expect(row(repository, mainFile)).toBeVisible()
-    if (await page.locator('html').evaluate(el => el.classList.contains('dark')) !== dark) {
-      await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
+    // The fixture loads a dark configuration asynchronously after the model list.
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+    if (!dark) {
+      await page.getByRole('button', { name: '切换到明亮模式' }).click()
+      await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
     }
     const reference = await presentation(repository, mainFile)
     const nestedReference = await presentation(repository, nested)
