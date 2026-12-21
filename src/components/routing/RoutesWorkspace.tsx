@@ -50,7 +50,7 @@ export default function RoutesWorkspace({
   const [editing, setEditing] = useState<string | null>(null)
   const selected = routes.find((route) => route.id === editing)
   const issue = selected && issues.get(selected.id)
-  const flm=useAppStore(s=>s.instances.find(i=>i.id===selected?.targetInstanceId)?.config.engine_kind==='fastflowlm')
+  const flm = useAppStore(s => s.instances.find(i => i.id === selected?.targetInstanceId)?.config.engine_kind === 'fastflowlm')
   const targetNames = new Map(targets.map((t) => [t.instanceId, t.name]))
   return (
     <section aria-labelledby="router-routes-title">
@@ -163,8 +163,8 @@ export default function RoutesWorkspace({
                   {selected.enabled ? l.enabled : l.disabled}
                 </label>
               </header>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label>
+              <div className={`grid gap-3 ${flm ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                <label className="min-w-0">
                   <span className="router-label">{l.modelPattern}</span>
                   <TextInput
                     value={selected.modelAlias}
@@ -178,7 +178,7 @@ export default function RoutesWorkspace({
                     </span>
                   )}
                 </label>
-                <label>
+                <label className="min-w-0">
                   <span className="router-label">{l.target}</span>
                   <SelectInput
                     className="w-full"
@@ -190,17 +190,27 @@ export default function RoutesWorkspace({
                     <option value="">{l.selectTarget}</option>
                     <TargetOptions targets={targets} labels={l} />
                   </SelectInput>
-                  {flm && <SelectInput className="mt-2 w-full" aria-label="FastFlowLM" value={selected.targetRole || ''}
-                    onChange={e=>onUpdate(selected.id,{targetRole:e.target.value})}>
-                    <option value="">FastFlowLM · {l.target}</option>
-                    {['chat','embedding','rerank','asr','decision','auto'].map(role=><option key={role} value={role}>{role}</option>)}
-                  </SelectInput>}
                   {issue?.targetInstanceId && (
                     <span role="alert" className="text-xs text-rose-600 dark:text-rose-300">
                       {issue.targetInstanceId}
                     </span>
                   )}
                 </label>
+                {flm && (
+                  <label className="min-w-0">
+                    <span className="router-label">{w.flmRole}</span>
+                    <SelectInput
+                      className="w-full"
+                      value={selected.targetRole || ''}
+                      onChange={e => onUpdate(selected.id, { targetRole: e.target.value })}
+                    >
+                      <option value="">{w.defaultRole}</option>
+                      {['chat', 'embedding', 'rerank', 'asr', 'decision', 'auto'].map(role => (
+                        <option key={role} value={role}>{role}</option>
+                      ))}
+                    </SelectInput>
+                  </label>
+                )}
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 {(
