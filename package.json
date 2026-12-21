@@ -1,6 +1,7 @@
 {
   "name": "llama-server-manager",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "version": "3.0.0",
   "type": "module",
   "scripts": {
