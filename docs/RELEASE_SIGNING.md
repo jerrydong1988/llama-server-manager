@@ -2,11 +2,11 @@
 
 正式 `v*` 标签会同时构建 Windows、macOS、Linux x64 和 Linux ARM64 安装包。操作系统证书不是发布的硬性条件：没有配置签名服务时，CI 会说明 fallback 并继续发布可测试的安装包；凭据齐全时自动启用对应平台的正式签名。Tauri Updater 签名是独立且强制的发布门禁，不能用 Windows 或 Apple 证书替代。
 
-## Windows：SignPath 开源签名
+## Windows：SignPath 签名
 
-本项目不再使用可导出 PFX 的旧式证书流程。公开仓库优先申请 SignPath Foundation 提供的免费开源代码签名。
+[SignPath Foundation 免费签名条款](https://signpath.org/terms)要求采用 OSI 认可的开源许可证。[MITNC-1.0](../LICENSE) 不符合这一条件。发布采用 MITNC 的版本时，请使用另行获准的签名服务或未签名的备用流程。Tauri Updater 签名仍为必需。
 
-### 申请步骤
+### 仅适用于符合基金会许可条件的版本
 
 1. 确保 GitHub 账号已启用双重验证。
 2. 阅读本项目的[代码签名政策](../CODE_SIGNING_POLICY.md)和[隐私政策](../PRIVACY.md)。

@@ -1,6 +1,8 @@
 # Code Signing Policy
 
-Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+The [SignPath Foundation terms](https://signpath.org/terms) require an OSI-approved license. [MITNC-1.0](LICENSE) does not qualify. Use a separately authorized signing service or the unsigned fallback for MITNC releases.
+
+The following attribution applies only to builds actually signed under the Foundation program: Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## Scope
 
