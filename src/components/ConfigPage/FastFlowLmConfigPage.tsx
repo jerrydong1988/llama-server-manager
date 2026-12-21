@@ -239,12 +239,17 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
               <TextInput id={`${id}-port`} type="number" min={1} max={65535} step={1} value={String(local.port)}
                 onChange={event => set('port', Number(event.target.value))} />
             </label>
+          </div>
+          <div className={`grid items-end gap-x-4 gap-y-2 ${backends.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             <label htmlFor={`${id}-ctx`} className="flex min-w-0 flex-col gap-2 text-sm">
               <span className="font-medium leading-5">{copy.context}</span>
               <TextInput id={`${id}-ctx`} type="number" min={0} step={1} value={String(local.ctx_size)}
+                aria-describedby={nativeContext ? `${id}-ctx-default` : undefined}
                 onChange={event => edit({ ctx_size: Number(event.target.value), ctx_size_auto: false })} />
-              {nativeContext ? <span className="text-ui-muted">{copy.contextDefault(nativeContext)}</span> : null}
             </label>
+            {nativeContext ? <p id={`${id}-ctx-default`} className="text-sm text-ui-muted sm:col-span-full sm:row-start-2">
+              {copy.contextDefault(nativeContext)}
+            </p> : null}
             <label htmlFor={`${id}-power`} className="flex min-w-0 flex-col gap-2 text-sm">
               <span className="font-medium leading-5">{copy.power}</span>
               <SelectInput id={`${id}-power`} value={flm.power_mode || 'balanced'} className="w-full" onChange={event => patch({ power_mode: event.target.value })}>

@@ -597,7 +597,7 @@ const proxyTargets = IS_DOCS_SCENARIO
         running: false,
       },
     ]
-  : BROWSER_SCENARIO === 'proxy-routing'
+  : BROWSER_SCENARIO === 'proxy-routing' || BROWSER_SCENARIO === 'flm'
   ? [runningProxyTarget]
   : ['proxy-route-health', 'proxy-route-legacy-ids'].includes(BROWSER_SCENARIO ?? '')
   ? [{
@@ -1639,7 +1639,7 @@ mockIPC((command, payload) => {
       return 'stopped'
     case 'resolve_path': return args.path === 'models' ? 'C:\\browser-test\\models' : String(args.path ?? '')
     case 'flm_catalog':
-      return {models:[{name:'llama3.2:1b',installed:true,available_backends:['flm']},
+      return {models:[{name:'llama3.2:1b',installed:true,available_backends:['flm'],default_context_length:32768},
         {name:'embed-gemma2:740m',installed:true,model_kind:'embedding'},
         {name:'whisper-v3:turbo',installed:true,label:['transcription']},
         {name:'d3:lite',installed:true,label:['decision']}], validation:{ready:true,npu_platform:'aie2p'}}

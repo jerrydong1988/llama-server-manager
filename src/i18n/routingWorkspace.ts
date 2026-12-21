@@ -7,6 +7,8 @@ export function getRoutingWorkspaceLabels(lang: string) {
     targets: zh ? '目标实例' : 'Target instances',
     routeHelp: zh ? '路由匹配说明' : 'How routing works',
     routeEditor: zh ? '编辑路由' : 'Edit route',
+    flmRole: zh ? 'FastFlowLM 角色' : 'FastFlowLM role',
+    defaultRole: zh ? '使用实例默认角色' : 'Use instance default',
     edit: zh ? '编辑' : 'Edit',
     done: zh ? '完成' : 'Done',
     unnamed: zh ? '未命名' : 'Unnamed',
