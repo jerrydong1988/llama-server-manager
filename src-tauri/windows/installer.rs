@@ -1,5 +1,5 @@
-//! Read-only slot selection and a watchdog notification. MSI performs its file
-//! writes and rollback with standard actions. Neither entry point launches an
+//! Read-only slot selection, verification and watchdog notifications. MSI performs
+//! its file writes and rollback with standard actions. No entry point launches an
 //! executable supplied by the installation directory.
 #![allow(dead_code)]
 #[path = "../src/runtime_service/compatibility.rs"]
@@ -248,8 +248,8 @@ mod msi {
         action(h, || {
             let root = root_before_cost(h)?;
             let (n, _) = host_files::select_slot(&root, &root.join("llama-server-manager.exe"))?;
-            // CostFinalize resolves this private Directory property. CreateFolders
-            // and DuplicateFiles subsequently run in the installer transaction.
+            // CostFinalize resolves this private Directory property. RemoveFiles,
+            // CreateFolders and DuplicateFiles use the same verified idle slot.
             set_directory_property(h, "LsmRuntimeSlot", &slot_path(&root, n))
         })
     }
@@ -300,6 +300,29 @@ mod msi {
                 let _ = host_events::notify(&root, host_events::CANCEL);
             }
             result
+        })
+    }
+    #[no_mangle]
+    pub extern "system" fn VerifyRuntimeImage(h: Handle) -> u32 {
+        action(h, || {
+            // Run on the installation script after DuplicateFiles, while MSI
+            // can still roll back. Another slot may legitimately be in use.
+            let slot = PathBuf::from(session_path(h, "CustomActionData", false)?);
+            let root = slot
+                .parent()
+                .and_then(Path::parent)
+                .filter(|root| root.is_absolute() && root.parent().is_some())
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let image = slot.join(host_files::IMAGE);
+            if !host_files::belongs_to(root, &image)
+                || !host_files::same_bytes(&root.join("llama-server-manager.exe"), &image)?
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The staged runtime host is missing or does not match the installed desktop.",
+                ));
+            }
+            Ok(())
         })
     }
     #[no_mangle]

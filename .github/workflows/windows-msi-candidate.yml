@@ -39,6 +39,7 @@ jobs:
           $files = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -File)
           if ($files.Count -ne 1) { throw 'Expected one Windows x64 MSI' }
           ./scripts/check-windows-installer-sequence.ps1 -Msi $files[0].FullName
+          ./scripts/test-windows-machine-upgrade.ps1 -Msi $files[0].FullName -SameVersionOnly
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $dir = New-Item -ItemType Directory -Path candidate
           $file = "LlamaServerManager-$version-windows-x64-$($env:GITHUB_SHA.Substring(0,12)).msi"
