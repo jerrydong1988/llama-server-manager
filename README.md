@@ -243,6 +243,8 @@ xattr -cr /Applications/LlamaServerManager.app
 - The in-app Guide provides the same content offline and launches the interactive walkthrough.
 - Include version, platform, backend, and redacted logs in issue reports. Never expose keys, private paths, or SSH credentials.
 
-## License
+## 许可 / License
 
-MIT
+本项目的原创部分采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)，不向 Anthropic 及协议第 2 条列明的其他主体授权。再分发和衍生作品须保留该限制。第三方组件遵循各自的许可证。此前按 MIT 许可发布的版本继续适用原许可。
+
+Original project material is source-available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and other defined parties and applies to redistributions and derivative works. Third-party components retain their own licenses. Earlier MIT releases retain their original terms.
