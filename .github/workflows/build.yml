@@ -101,7 +101,11 @@ jobs:
       - name: Test independent runtime lifecycle on Windows
         run: npm run test:runtime-service
       - name: Test CLI MCP and management lifecycle on Windows
+        env:
+          LSM_WINDOWS_CLI_STRESS_ROUNDS: '3'
         run: npm run test:management
+      - name: Verify runtime ownership across a busy proxy port
+        run: npm run test:management-recovery
       - name: Validate user guide
         run: npm run check:guide
       - name: Detect SignPath configuration
@@ -307,6 +311,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
       - name: Build independent runtime smoke binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --bins --locked
+      - name: Test CLI and MCP over Unix sockets on macOS
+        run: npm run test:management-cli
       - name: Test independent runtime lifecycle on macOS
         run: npm run test:runtime-service
       - name: Validate user guide
@@ -486,6 +492,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
       - name: Build independent runtime smoke binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --bins --locked
+      - name: Test CLI and MCP over Unix sockets on Linux x64
+        run: npm run test:management-cli
       - name: Test independent runtime lifecycle on Linux x64
         run: npm run test:runtime-service
       - name: Validate user guide
@@ -557,6 +565,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
       - name: Build independent runtime smoke binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --bins --locked
+      - name: Test CLI and MCP over Unix sockets on Linux ARM64
+        run: npm run test:management-cli
       - name: Test independent runtime lifecycle on Linux ARM64
         run: npm run test:runtime-service
       - name: Validate user guide

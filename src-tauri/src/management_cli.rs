@@ -10,10 +10,12 @@ mod wire;
 
 use serde_json::{json, Value};
 use std::{
+    future::Future,
     io::{BufRead, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
+use tokio::time;
 
 struct Options {
     data: PathBuf,
@@ -190,21 +192,53 @@ async fn start(options: &Options) -> Result<wire::Response, String> {
     }
 }
 
-async fn wait_task(
-    options: &Options,
-    mut response: wire::Response,
-) -> Result<wire::Response, String> {
-    let Some(id) = response
-        .data
-        .as_ref()
-        .and_then(|v| v["task_id"].as_str())
-        .map(str::to_string)
-    else {
+const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const WAIT_EXPIRED: &str = "CLI wait timed out";
+type CliResponse = Result<wire::Response, String>;
+
+// Tokio may poll a ready future even at expiry. Check before starting any IPC,
+// but preserve a submission reply (including a task ID) that won the timer race.
+async fn await_until<F>(deadline: time::Instant, operation: impl FnOnce() -> F) -> CliResponse
+where
+    F: Future<Output = CliResponse>,
+{
+    if time::Instant::now() >= deadline {
+        return Err(WAIT_EXPIRED.into());
+    }
+    match time::timeout_at(deadline, operation()).await {
+        Ok(result) => result,
+        Err(_) => Err(WAIT_EXPIRED.into()),
+    }
+}
+
+async fn request_and_wait<F>(
+    deadline: time::Instant,
+    initial: impl Future<Output = CliResponse>,
+    mut poll: impl FnMut(&str) -> F,
+) -> CliResponse
+where
+    F: Future<Output = CliResponse>,
+{
+    // The submission is one future, never a retryable callback.
+    let response = await_until(deadline, || initial).await.map_err(|error| {
+        format!("{error}. No task ID received. If submitted, the outcome is unknown and the operation was not cancelled. Check tasks.list and the current state before resubmitting.")
+    })?;
+    if !response.ok {
+        return Ok(response);
+    }
+    let Some(id) = response.data.as_ref().and_then(|v| v["task_id"].as_str()) else {
         return Ok(response);
     };
-    let deadline = Instant::now() + Duration::from_secs(options.timeout);
+    let stopped = |error: &str| {
+        format!("{error}. Waiting stopped without cancelling task {id}. Check it with tasks.get.")
+    };
     loop {
-        response = request(options, "tasks.get", json!({"id":id}), None).await?;
+        let mut response = await_until(deadline, || poll(id))
+            .await
+            .map_err(|error| stopped(&error))?;
+        if response.ok && time::Instant::now() >= deadline {
+            return Err(stopped(WAIT_EXPIRED));
+        }
         let status = response
             .data
             .as_ref()
@@ -223,12 +257,7 @@ async fn wait_task(
             _ if !response.ok => return Ok(response),
             _ => {}
         }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "task {id} is still pending; query tasks.get before retrying"
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        time::sleep_until(deadline.min(time::Instant::now() + WAIT_POLL_INTERVAL)).await;
     }
 }
 
@@ -337,7 +366,7 @@ async fn mcp(options: &Options) -> Result<(), String> {
 
 async fn run(options: Options) -> Result<bool, String> {
     if options.words.is_empty() || options.words[0] == "help" {
-        println!("lsm <group> <operation> [--args JSON|@file] [--wait] [--json]\nlsm service start [--app PATH] [--data-dir PATH]\nlsm schema [group.operation]\nlsm mcp [--allow-write] [--allow-delete] [--allow-cluster]\nGlobal options: --app PATH --data-dir PATH --timeout SECONDS --idempotency-key KEY\nAll operation output is JSON. Schema lists exact fields. Most mutations return task_id; tasks cancel/delete/clear return immediate results.\nMCP defaults to read-only and only connects to an already running host. Open the desktop app or explicitly run lsm service start first; MCP never starts or restarts it. Directory authorization is local CLI only.");
+        println!("lsm <group> <operation> [--args JSON|@file] [--wait] [--json]\nlsm service start [--app PATH] [--data-dir PATH]\nlsm schema [group.operation]\nlsm mcp [--allow-write] [--allow-delete] [--allow-cluster]\nGlobal options: --app PATH --data-dir PATH --timeout SECONDS --idempotency-key KEY\nAll operation output is JSON. Schema lists exact fields. Most mutations return task_id; tasks cancel/delete/clear return immediate results.\nFor management operations, --wait uses one --timeout budget for submission and polling (1..86400 seconds, default 300). Stopping the wait does not cancel the task. Without --wait, --timeout has no effect. Explicit service start uses its own startup timeout.\nMCP defaults to read-only and only connects to an already running host. Open the desktop app or explicitly run lsm service start first; MCP never starts or restarts it. Directory authorization is local CLI only.");
         return Ok(true);
     }
     if options.words[0] == "schema" {
@@ -353,23 +382,28 @@ async fn run(options: Options) -> Result<bool, String> {
         return Ok(true);
     }
     let operation = options.words.join(".");
-    let mut response = if operation == "service.start" {
+    let response = if operation == "service.start" {
         start(&options).await?
     } else {
         let op = catalog::find(&operation)
             .ok_or_else(|| format!("unknown operation {operation}; run lsm schema"))?;
         op.validate(&options.arguments).map_err(|e| e.message)?;
-        request(
+        let initial = request(
             &options,
             &operation,
             options.arguments.clone(),
             options.key.clone(),
-        )
-        .await?
+        );
+        if options.wait {
+            let deadline = time::Instant::now() + Duration::from_secs(options.timeout);
+            request_and_wait(deadline, initial, |id| {
+                request(&options, "tasks.get", json!({"id": id}), None)
+            })
+            .await?
+        } else {
+            initial.await?
+        }
     };
-    if options.wait && response.ok {
-        response = wait_task(&options, response).await?;
-    }
     println!(
         "{}",
         serde_json::to_string_pretty(&response).map_err(|e| e.to_string())?
@@ -399,6 +433,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::{pending, ready};
+
     fn options() -> Options {
         Options {
             data: PathBuf::new(),
@@ -411,6 +447,11 @@ mod tests {
             permissions: vec!["read".into()],
         }
     }
+
+    fn reply(data: Value) -> CliResponse {
+        Ok(wire::Response::result("request".into(), Ok(data)))
+    }
+
     #[tokio::test]
     async fn mcp_denies_mutations_without_contacting_host() {
         let response=mcp_call(&options(),json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"engines_delete","arguments":{"id":"engine"}}})).await.unwrap();
@@ -432,5 +473,108 @@ mod tests {
         )
         .await
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_wait_does_not_start_a_request() {
+        let err = request_and_wait(
+            time::Instant::now(),
+            async { panic!("submission after deadline") },
+            |_| pending(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("timed out"));
+        assert!(err.contains("unknown"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn submission_crossing_deadline_keeps_id_without_polling() {
+        let deadline = time::Instant::now() + Duration::from_millis(50);
+        let err = request_and_wait(
+            deadline,
+            async {
+                // Make both the reply and the deadline ready at the same virtual instant.
+                time::sleep_until(deadline).await;
+                reply(json!({"task_id": "edge-task"}))
+            },
+            |_| async { panic!("expired wait issued a poll") },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("edge-task") && err.contains("tasks.get"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_expiry_during_sleep_does_not_poll_again() {
+        let mut polls = 0;
+        let err = request_and_wait(
+            time::Instant::now() + Duration::from_millis(100),
+            ready(reply(json!({"task_id":"slow-task"}))),
+            |id| {
+                polls += 1;
+                ready(reply(json!({"id":id,"status":"running"})))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(polls, 1);
+        assert!(err.contains("slow-task") && err.contains("tasks.get"));
+    }
+
+    #[tokio::test]
+    async fn poll_error_keeps_task_id_without_retrying() {
+        let mut polls = 0;
+        let err = request_and_wait(
+            time::Instant::now() + Duration::from_secs(300),
+            ready(reply(json!({"task_id":"known-task"}))),
+            |_| {
+                polls += 1;
+                ready(Err("management request timed out".into()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(polls, 1);
+        assert!(err.contains("known-task") && err.contains("management request timed out"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_preserves_terminal_and_immediate_responses() {
+        let deadline = time::Instant::now() + Duration::from_secs(300);
+        let immediate = request_and_wait(deadline, ready(reply(json!({"deleted":2}))), |_| async {
+            panic!("unexpected poll")
+        })
+        .await
+        .unwrap();
+        assert_eq!(immediate.data.unwrap()["deleted"], 2);
+
+        let mut states = ["queued", "running", "succeeded"].into_iter();
+        let result = request_and_wait(
+            deadline,
+            ready(reply(json!({"task_id":"long-task"}))),
+            |id| {
+                assert_eq!(id, "long-task");
+                ready(reply(json!({"status":states.next().unwrap()})))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(result.ok);
+        assert_eq!(result.data.unwrap()["status"], "succeeded");
+
+        let failed = request_and_wait(
+            deadline,
+            ready(reply(json!({"task_id":"failed-task"}))),
+            |_| {
+                ready(reply(
+                    json!({"status":"failed","error":wire::Failure::new("CONFLICT","busy")}),
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!failed.ok);
+        assert_eq!(failed.error.unwrap().code, "CONFLICT");
     }
 }

@@ -968,18 +968,29 @@ async fn synchronize_from_app(app: &tauri::AppHandle, attaching: bool) -> Result
     let state = app.state::<crate::models::AppState>();
     let _proxy_transition = state.proxy_lifecycle_lock.lock().await;
     let sync_generation = CONFIG_CHANGE_GENERATION.load(Ordering::Acquire);
-    if attaching {
-        let live = ensure_runtime_service().await?;
-        // On first attach the live listener is authoritative. In particular,
-        // an older disk snapshot must not stop it while a response is streaming.
-        if live.capabilities.iter().any(|c| c == live_upgrade::CAPABILITY)
-            && (live.live_upgrade_pending || live.service_version != env!("CARGO_PKG_VERSION"))
-            && (has_live_work(&live) || live.proxy.running)
-        {
-            let claimed = heartbeat().await?;
-            mark_config_sync_complete(sync_generation);
-            return Ok(claimed);
-        }
+    // Validate runtime compatibility/takeover before claiming ownership or
+    // mutating config, background persistence, or the proxy listener.
+    let live = ensure_runtime_service().await?;
+    // Claim the full process identity, even when a PID was reused. If a bind
+    // fails, the next pending sync must still refresh the watchdog heartbeat.
+    let claimed = heartbeat().await?;
+    if claimed.service_pid != live.service_pid {
+        // A deferred runtime retired between the compatibility check and claim.
+        // Never apply the old snapshot to an unchecked replacement.
+        mark_config_sync_pending();
+        return Ok(claimed);
+    }
+    if (attaching || live.attached_gui_pid != Some(std::process::id()))
+        && live
+            .capabilities
+            .iter()
+            .any(|c| c == live_upgrade::CAPABILITY)
+        && (live.live_upgrade_pending || live.service_version != env!("CARGO_PKG_VERSION"))
+        && (has_live_work(&live) || live.proxy.running)
+    {
+        // The live listener is authoritative during handoff.
+        mark_config_sync_complete(sync_generation);
+        return Ok(claimed);
     }
     let proxy_config = state.proxy_config.lock().unwrap().clone();
     sync_app_config(&state).await?;
@@ -1004,36 +1015,50 @@ async fn synchronize_from_app(app: &tauri::AppHandle, attaching: bool) -> Result
     } else {
         Ok(status)
     }?;
-    mark_config_sync_complete(sync_generation);
+    // A recovering command can have started a replacement during this sync.
+    // Older peers may omit attached_gui_pid, so never spin on that field.
+    if status.service_pid == claimed.service_pid {
+        mark_config_sync_complete(sync_generation);
+    } else {
+        mark_config_sync_pending();
+    }
     Ok(status)
 }
 
 pub fn start_app_bridge(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut first = true;
+        let mut attaching = true;
         loop {
             if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
             let observation = begin_status_observation();
-            let result = if first {
-                first = false;
-                synchronize_from_app(&app, true).await
-            } else if config_sync_pending() {
-                synchronize_from_app(&app, false).await
+            let result = if attaching || config_sync_pending() {
+                synchronize_from_app(&app, attaching).await
             } else {
                 match heartbeat().await {
                     Ok(status) => Ok(status),
-                    Err(_) => match ensure_runtime_service().await {
-                        Ok(_) => synchronize_from_app(&app, true).await,
-                        Err(error) => Err(error),
-                    },
+                    Err(error)
+                        if update::is_update_pause(&error)
+                            || APP_SHUTTING_DOWN.load(Ordering::Acquire) =>
+                    {
+                        Err(error)
+                    }
+                    Err(_) => {
+                        attaching = true;
+                        synchronize_from_app(&app, true).await
+                    }
                 }
             };
             match result {
-                Ok(status) => reconcile_app_runtime(&app, &status, observation),
-                Err(error) if update::is_update_pause(&error) => {}
+                Ok(status) => {
+                    attaching = false;
+                    reconcile_app_runtime(&app, &status, observation);
+                }
+                Err(error)
+                    if update::is_update_pause(&error)
+                        || APP_SHUTTING_DOWN.load(Ordering::Acquire) => {}
                 Err(error) => {
                     use tauri::Emitter;
                     let _ = app.emit(
