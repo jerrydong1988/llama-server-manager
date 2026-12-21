@@ -12,6 +12,9 @@
         <RegistryValue Root="HKMU" Key="Software\[Manufacturer]\[ProductName]" Name="LiveRuntimeSlot" Type="string" Value="[LsmRuntimeSlot]" KeyPath="yes"/>
         <CreateFolder/>
         <RemoveFolder Id="LsmRemoveRuntimeHosts" Directory="LsmRuntimeHosts" On="uninstall"/>
+        <!-- DuplicateFiles can retain an older build with the same file version.
+             Refresh only the preselected idle slot, inside the MSI transaction. -->
+        <RemoveFile Id="LsmRefreshIdleHost" Directory="LsmRuntimeSlot" Name="lsm-runtime-host.exe" On="install"/>
         <CopyFile Id="LsmCopyHost" FileId="Path" DestinationDirectory="LsmRuntimeSlot" DestinationName="lsm-runtime-host.exe"/>
       </Component>
     </ComponentGroup>
@@ -19,6 +22,8 @@
     <CustomAction Id="LsmSelectRuntimeSlot" BinaryKey="LsmMsiHandoff" DllEntry="SelectRuntimeSlot" Return="check"/>
     <CustomAction Id="LsmPrepareUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="PrepareLiveRuntime" Return="check"/>
     <CustomAction Id="LsmVerifyDesktopExit" BinaryKey="LsmMsiHandoff" DllEntry="VerifyDesktopExit" Return="check"/>
+    <CustomAction Id="LsmSetVerifySlot" Property="LsmVerifyRuntimeImage" Value="[LsmRuntimeSlot]"/>
+    <CustomAction Id="LsmVerifyRuntimeImage" BinaryKey="LsmMsiHandoff" DllEntry="VerifyRuntimeImage" Execute="deferred" Return="check"/>
     <CustomAction Id="LsmCommitUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CommitLiveRuntime" Return="check"/>
     <CustomAction Id="LsmCancelUpgrade" BinaryKey="LsmMsiHandoff" DllEntry="CancelLiveRuntime" Execute="rollback" Return="ignore"/>
     <CustomAction Id="LsmSetRollbackRoot" Property="LsmCancelUpgrade" Value="[INSTALLDIR]"/>
@@ -30,6 +35,8 @@
       <Custom Action="LsmCleanUninstall" After="CostFinalize">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="LsmSetRollbackRoot" After="RemoveExistingProducts">NOT (REMOVE~="ALL")</Custom>
       <Custom Action="LsmCancelUpgrade" After="LsmSetRollbackRoot">NOT (REMOVE~="ALL")</Custom>
+      <Custom Action="LsmSetVerifySlot" After="DuplicateFiles">$LsmRuntimeCopy=3</Custom>
+      <Custom Action="LsmVerifyRuntimeImage" After="LsmSetVerifySlot">$LsmRuntimeCopy=3</Custom>
       <Custom Action="LsmCommitUpgrade" After="InstallFinalize">NOT (REMOVE~="ALL")</Custom>
     </InstallExecuteSequence>
   </Fragment>

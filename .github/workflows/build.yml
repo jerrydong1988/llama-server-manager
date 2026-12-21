@@ -150,6 +150,7 @@ jobs:
           $msi = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi/*.msi' -File)
           if ($msi.Count -ne 1) { throw 'Expected one Windows MSI' }
           ./scripts/check-windows-installer-sequence.ps1 -Msi $msi[0].FullName
+          ./scripts/test-windows-machine-upgrade.ps1 -Msi $msi[0].FullName -SameVersionOnly
       - name: Upload unsigned Windows installers for signing
         id: upload-unsigned-windows
         if: startsWith(github.ref, 'refs/tags/v')
