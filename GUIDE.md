@@ -877,7 +877,6 @@ No. Guide images ship under `docs/guide` in the frontend bundle and are shared w
 ## 帮助与反馈 / Guide and Support
 
 - [在线文档 / Online documentation](https://docs.cnzone.net/docs)
-- [东京备用官网 / Tokyo mirror](https://mirror.cnzone.net/)
 - [下载中心 / Download Center](https://download.cnzone.net/)
 - [当前版本说明 / Release notes](https://docs.cnzone.net/release-notes)
 - [GitHub Releases](https://github.com/jerrydong1988/llama-server-manager/releases/latest)
