@@ -81,7 +81,7 @@ async function main() {
     }
     if (location.endsWith('node_modules/brace-expansion')) assert.equal(metadata.version, '5.0.12')
     if (location.endsWith('node_modules/source-map-js')) assert.equal(metadata.version, '1.2.2')
-    if (location.endsWith('node_modules/postcss-selector-parser')) assert.equal(metadata.version, '7.1.6')
+    if (location.endsWith('node_modules/postcss-selector-parser')) assert.equal(metadata.version, '7.1.8')
     if (location.endsWith('node_modules/zod')) assert.equal(metadata.version, '4.6.6')
   }
 
