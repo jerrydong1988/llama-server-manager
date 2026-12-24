@@ -124,6 +124,25 @@ const InstanceManager = () => {
     search, statusFilter, engineFilter, filteredInstances, selectedInstance, setSelectedInstanceId, selectedRowRef,
   } = useInstanceSelection(instances, defaultEngineId, engineNameFor)
 
+  const [menuId, setMenuId] = useState<string | null>(null)
+  const activeMenu = useRef<HTMLDetailsElement>(null)
+  useEffect(() => { setMenuId(null) }, [selectedInstance?.id])
+  useEffect(() => {
+    if (!menuId) return
+    const close = () => setMenuId(null)
+    const dismissOutside = (event: Event) => {
+      if (!activeMenu.current?.contains(event.target as Node)) close()
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    document.addEventListener('focusin', dismissOutside, true)
+    window.addEventListener('blur', close)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true)
+      document.removeEventListener('focusin', dismissOutside, true)
+      window.removeEventListener('blur', close)
+    }
+  }, [menuId])
+
   const runningCount = instances.filter(inst => inst.status === 'running').length
   const stoppedCount = instances.filter(inst => inst.status === 'stopped').length
   const erroredCount = instances.filter(inst => inst.status === 'error').length
@@ -505,15 +524,23 @@ const InstanceManager = () => {
                             <span>{lifecyclePhase === 'starting' ? t.instance.starting : t.instance.start}</span>
                           </Button>
                         )}
-                        <details className="group relative">
+                        <details className="group relative" open={menuId === inst.id} ref={menuId === inst.id ? activeMenu : undefined}
+                          onKeyDown={event => {
+                            if (event.key !== 'Escape' || menuId !== inst.id) return
+                            event.stopPropagation()
+                            setMenuId(null)
+                            event.currentTarget.querySelector('summary')?.focus()
+                          }}>
                           <summary
+                            onClick={event => { event.preventDefault(); setMenuId(menuId === inst.id ? null : inst.id) }}
                             className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border border-ui-line text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink [&::-webkit-details-marker]:hidden"
                             title={labels.more}
                             aria-label={labels.more}
                           >
                             <MoreHorizontal className="h-4 w-4" />
                           </summary>
-                          <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-lg border border-ui-line bg-ui-surface py-1 text-sm shadow-xl">
+                          <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-lg border border-ui-line bg-ui-surface py-1 text-sm shadow-xl"
+                            onClick={() => setMenuId(null)}>
                             <button type="button" className="console-menu-item" disabled={!isRunning}
                               onClick={() => openBrowser(inst.id, inst.config.host, inst.config.port, Boolean(inst.config.ssl_key_file && inst.config.ssl_cert_file), inst.config.api_prefix)}>
                               <Globe size={14} />{t.instance.openBrowser}
