@@ -12,7 +12,7 @@ export function useInstanceSelection(instances: Instance[], defaultEngineId: str
   const matches = useMemo(() => {
     const query = search.trim().toLowerCase()
     return {
-      status: (inst: Instance) => statusFilter === 'all' || (statusFilter === 'running') === (inst.status === 'running'),
+      status: (inst: Instance) => statusFilter === 'all' || inst.status === statusFilter,
       engine: (inst: Instance) => engineFilter === 'all' || pathsEqual(inst.config.engine_id || defaultEngineId || '', engineFilter),
       search: (inst: Instance) => !query || inst.name.toLowerCase().includes(query)
         || inst.model.toLowerCase().includes(query) || engineNameFor(inst).toLowerCase().includes(query)

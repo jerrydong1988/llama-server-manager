@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react'
+import { formatHostPort } from '../utils/network'
 import { formatPathForDisplay } from '../utils/path'
 
 // Opaque panels avoid extra compositor layers during long WebView2 scrolls.
@@ -262,6 +263,18 @@ function middleTruncate(value: string, maxLength: number) {
   const head = Math.max(12, Math.floor(maxLength * 0.42))
   const tail = Math.max(12, maxLength - head - 3)
   return `${value.slice(0, head)}...${value.slice(-tail)}`
+}
+
+/** Reserve the port at narrow widths, even for a bracketed IPv6 host. */
+export function InstanceEndpoint({ host, port, className }: { host: string; port: number; className?: string }) {
+  const endpoint = formatHostPort(host, port)
+  const separator = endpoint.lastIndexOf(':')
+  return (
+    <code dir="ltr" className={joinClassNames('instance-endpoint flex min-w-0 font-mono text-xs', className)} title={endpoint}>
+      <span className="min-w-0 truncate">{endpoint.slice(0, separator)}</span>
+      <span className="shrink-0">{endpoint.slice(separator)}</span>
+    </code>
+  )
 }
 
 export function PathText({

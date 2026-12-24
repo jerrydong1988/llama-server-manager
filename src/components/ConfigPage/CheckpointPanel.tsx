@@ -5,7 +5,7 @@ import type { Translations } from '../../i18n'
 import { useAppStore, type CheckpointEligibility, type InstanceConfig, type KvCheckpointConfig } from '../../store'
 import { invokeApp as invoke } from '../../lib/ipc'
 import { Badge, Button, InsetSurface, SectionHeader, Surface, TextInput } from '../ui'
-import { Toggle } from './shared'
+import { Toggle, matchesParameter } from './shared'
 import { CheckpointValidation } from './CheckpointValidation'
 
 const REQUIRED_SETTING_REASONS = new Set([
@@ -27,12 +27,14 @@ const boundedInteger = (value: string, minimum: number, maximum: number) => {
 export function CheckpointPanel({
   config,
   engineExe,
+  searchQuery = '',
   instanceId,
   labels,
   onCheckpointChange,
   onApplyRequirements,
 }: {
   config: InstanceConfig
+  searchQuery?: string
   engineExe?: string
   instanceId: string
   labels: Translations['checkpoint']
@@ -99,7 +101,7 @@ export function CheckpointPanel({
   }
 
   return (
-    <Surface as="section" id="config-checkpoint" className="p-5">
+    <Surface as="section" id="config-checkpoint" data-config-field="kv_checkpoint" data-config-search-match={matchesParameter(searchQuery, labels.configTitle, 'kv_checkpoint') || undefined} className="p-5">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <div className="rounded-lg border border-ui-line bg-ui-muted p-3 text-ui-body">
@@ -126,10 +128,10 @@ export function CheckpointPanel({
       </div>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <Toggle label={labels.enabled} value={policy.enabled} onChange={value => update('enabled', value)} title={labels.enabledTip} />
-        <Toggle label={labels.autoSave} value={policy.auto_save} onChange={value => update('auto_save', value)} title={labels.autoSaveTip} disabled={!policy.enabled} />
-        <Toggle label={labels.autoRestore} value={policy.auto_restore} onChange={value => update('auto_restore', value)} title={labels.autoRestoreTip} disabled={!policy.enabled} />
-        <label className={!policy.enabled ? 'opacity-50' : ''} title={labels.storageLimitTip}>
+        <Toggle searchMatch={matchesParameter(searchQuery, labels.enabled, 'enabled')} label={labels.enabled} value={policy.enabled} onChange={value => update('enabled', value)} title={labels.enabledTip} />
+        <Toggle searchMatch={matchesParameter(searchQuery, labels.autoSave, 'auto_save')} label={labels.autoSave} value={policy.auto_save} onChange={value => update('auto_save', value)} title={labels.autoSaveTip} disabled={!policy.enabled} />
+        <Toggle searchMatch={matchesParameter(searchQuery, labels.autoRestore, 'auto_restore')} label={labels.autoRestore} value={policy.auto_restore} onChange={value => update('auto_restore', value)} title={labels.autoRestoreTip} disabled={!policy.enabled} />
+        <label className={!policy.enabled ? 'opacity-50' : ''} title={labels.storageLimitTip} data-config-search-match={matchesParameter(searchQuery, labels.storageLimit, 'storage_limit_gib') || undefined}>
           <span className="mb-1 block text-xs font-medium text-ui-muted">{labels.storageLimit}</span>
           <TextInput
             type="number"
@@ -142,7 +144,7 @@ export function CheckpointPanel({
             className="h-10 w-full"
           />
         </label>
-        <label className={!policy.enabled ? 'opacity-50' : ''} title={labels.minimumTokensTip}>
+        <label className={!policy.enabled ? 'opacity-50' : ''} title={labels.minimumTokensTip} data-config-search-match={matchesParameter(searchQuery, labels.minimumTokens, 'minimum_prompt_tokens') || undefined}>
           <span className="mb-1 block text-xs font-medium text-ui-muted">{labels.minimumTokens}</span>
           <TextInput
             type="number"
@@ -158,7 +160,7 @@ export function CheckpointPanel({
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <label className={!policy.enabled || !policy.auto_save ? 'opacity-50' : ''} title={labels.idleSaveTip}>
+        <label className={!policy.enabled || !policy.auto_save ? 'opacity-50' : ''} title={labels.idleSaveTip} data-config-search-match={matchesParameter(searchQuery, labels.idleSave, 'idle_save_seconds') || undefined}>
           <span className="mb-1 block text-xs font-medium text-ui-muted">{labels.idleSave}</span>
           <TextInput type="number" min={0} max={86_400} step={1}
             value={policy.idle_save_seconds ?? 0} disabled={!policy.enabled || !policy.auto_save}
@@ -166,7 +168,7 @@ export function CheckpointPanel({
             className="h-10 w-full" />
           <span className="mt-1 block text-xs text-ui-muted">{labels.idleSaveTip}</span>
         </label>
-        <Toggle label={labels.preserveLonger} value={policy.preserve_longer ?? false}
+        <Toggle searchMatch={matchesParameter(searchQuery, labels.preserveLonger, 'preserve_longer')} label={labels.preserveLonger} value={policy.preserve_longer ?? false}
           onChange={value => update('preserve_longer', value)} title={labels.preserveLongerTip}
           disabled={!policy.enabled} />
       </div>

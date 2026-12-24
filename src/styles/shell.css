@@ -21,7 +21,8 @@
 }
 .shell-nav-item svg { width: 17px; height: 17px; flex: none; color: var(--ui-muted); stroke-width: 1.8; }
 .shell-nav-item:hover { background: var(--ui-hover); color: var(--ui-ink); }
-.shell-nav-item[aria-current=page] { background: var(--ui-action); color: var(--ui-action-ink); font-weight: 620; }
+.shell-nav-item[aria-current=page] { background: var(--ui-primary); color: var(--ui-on-primary); font-weight: 620; }
+html.dark .shell-nav-item[aria-current=page] { background: var(--ui-action); color: var(--ui-ink); }
 .shell-nav-item:is(:hover,[aria-current=page]) svg { color: currentColor; }
 .shell-nav-count {
   margin-inline-start: auto; min-width: 1.35rem; padding: 1px 5px; border-radius: 5px;

@@ -1,3 +1,5 @@
+import { ConfigInstanceTitle } from './ConfigInstanceTitle'
+import { EngineParameterSearch } from './ParameterSearch'
 import { useId, useState, type ReactNode } from 'react'
 import { Eye, LoaderCircle, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
 import { useAppStore } from '../../store'
@@ -170,7 +172,7 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
   return <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="fastflowlm-config-page">
     <header className="console-heading-row">
       <div className="min-w-0">
-        <h2 className="console-title break-words" aria-label={`${copy.title} · ${instance.name}`}>{instance.name}</h2>
+        <ConfigInstanceTitle instance={instance} disabled={busy} title={`${copy.title} · ${instance.name}`} />
         <p className="mt-1 text-sm text-ui-muted">{copy.title}{!engine && ` · ${copy.missing}`}</p>
       </div>
       <div className="console-action-row">
@@ -181,12 +183,13 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
           disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>
       </div>
     </header>
+    <EngineParameterSearch labels={labels} />
     {error && <p role="alert" className="break-words text-sm text-ui-danger">{error}</p>}
     {saved && <p role="status" className="text-sm text-ui-positive">{copy.saved}</p>}
     {running && <p role="status" className="text-sm text-ui-warn">{copy.running}</p>}
     {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-4 text-xs text-ui-ink">{command}</pre>}
     <Surface>
-      <fieldset disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
+      <fieldset data-engine-editor disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
         <Section id={`${id}-role`} title={copy.roleSection}>
           <div role="radiogroup" aria-label={copy.role} className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
             {ROLES.map(item => <Button key={item} variant="secondary" role="radio" aria-checked={role === item}

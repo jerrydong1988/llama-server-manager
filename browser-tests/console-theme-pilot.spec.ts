@@ -17,11 +17,11 @@ for (const dark of [false, true]) {
       await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
     }
     const primary = dark ? 'rgb(137, 180, 255)' : 'rgb(42, 92, 214)'
-    const action = dark ? 'rgb(32, 57, 99)' : 'rgb(226, 236, 255)'
+    const navigation = dark ? 'rgb(32, 57, 99)' : primary
     const surface = dark ? 'rgb(19, 27, 40)' : 'rgb(255, 255, 255)'
     const selected = dark ? 'rgb(26, 48, 79)' : 'rgb(237, 244, 255)'
     await expect(page.locator('.shell-header')).toHaveCSS('background-color', surface)
-    await expect(page.locator('[data-nav-id=instances]')).toHaveCSS('background-color', action)
+    await expect(page.locator('[data-nav-id=instances]')).toHaveCSS('background-color', navigation)
     await expect(page.locator('[data-guide=instance-create]')).toHaveCSS('background-color', primary)
     await expect(page.locator('.instance-list-row[aria-selected=true]')).toHaveCSS('background-color', selected)
     await page.locator('.instance-inspector').getByRole('button', { name: '配置参数', exact: true }).click()

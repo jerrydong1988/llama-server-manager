@@ -133,11 +133,11 @@ Dashboard is the launch-time control surface. It shows system CPU, memory, and a
 ### 主要区域 / Main Areas
 
 - 资源总览显示 CPU、内存、GPU 和显存读数，以及运行实例、传输和排队数量。
-- 资源下方会列出可处理的问题。选择「新建实例」直接打开表单。实例列表支持筛选和启停，点击实例名称可查看该实例的性能。
+- 资源下方会列出可处理的问题。选择「新建实例」直接打开表单。列表支持搜索、按引擎筛选和启停。点击实例名称可查看速览与最近一分钟的速率，点击速率可进入性能监控。速览中的「查看日志」会定位到对应实例。
 - “今日路由概览”按 UTC 展示请求结果。底部的“资源统计”和“近期下载”汇总本地资源与传输进展。
 
 - Resource Overview shows CPU, RAM, GPU and VRAM readings with running instance, transfer and queue counts.
-- Follow the suggested actions below the resource meters. New Instance opens the creation form. Filter, start or stop services from the list, or select a name to inspect its performance.
+- Follow the suggested actions below the resource meters. New Instance opens the creation form. Select a name for a one-minute overview, select its rate to inspect performance, or open its logs from the detail panel.
 - Today's routing summary uses UTC. Resource counts and recent downloads appear together at the bottom.
 
 如果总览提示“未登记运行引擎”或“模型仓库为空”，先按提示按钮跳转并完成资源扫描，不要直接在实例页反复启动。
@@ -289,17 +289,19 @@ An instance combines a model, engine, port, and independent configuration into a
 ### 运行控制 / Runtime Controls
 
 - 启动前会生成命令、检查端口和必要路径。
-- 名称下方的实心“运行中”标签标记正在运行的进程。健康检查结果单独显示，整行底色表示当前操作对象。启动或停止期间，标签会显示相应进度。
+- 状态列的实心“运行中”标签标记活跃进程。运行时上报进程号后，端口列会显示 PID。健康检查结果单独显示，整行底色表示当前操作对象。启动或停止期间，标签会显示相应进度。
 - 在参数配置中点击“返回实例列表”，可回到之前选中的行。搜索、状态和引擎筛选会随列表恢复。若刚修改的端口或引擎使该行被隐藏，应用会清除冲突的筛选条件。
 - “测试连接”使用实例鉴权设置检查健康或模型接口。
+- 「生成预览」按已保存配置生成脱敏命令。修改参数时，参数配置页的预览随草稿更新。
 - “打开 API 页面”会把通配监听地址转换为本机可访问地址。
 - 实例管理的“生成命令”按组展示实际启动参数。已保存的引擎能力缺失或过期时，会先重新检测该引擎；无法完整检测时显示错误，不把保守模式的最小命令当作完整预览。继承的默认值不会被强行写入命令。
 - 可重命名、排序或删除实例；删除前会原生确认。
 
 - Startup generates the command and validates ports and required paths.
-- A filled Running label below the name identifies a live process. Its health check appears separately, and the row background marks the current selection. The label also shows when a start or stop is in progress.
+- The status column identifies a running process. The port column includes the PID when available. Its health check appears separately, and the row background marks the current selection. The label also shows when a start or stop is in progress.
 - Choose Back to instances in Configuration to reveal the selected row again. Search, status and engine filters are restored. A filter that would hide the row after an edit is cleared.
 - Test Connection checks health or model endpoints using the instance authentication settings.
+- Generate preview uses the saved configuration and masks sensitive arguments. The Configuration preview follows the active draft.
 - Open API maps wildcard bind hosts to a local browser address.
 - In Instances, Command Preview groups actual launch arguments. If engine capability evidence is missing or stale, the manager probes the selected engine first. Incomplete detection produces an error rather than a misleading minimal command. Inherited defaults are not added to the command.
 - Instances can be renamed, reordered, or deleted with confirmation.
@@ -417,6 +419,16 @@ The v0.7.0 controls add MoE expert GPU cache under Hardware, and draft physical 
 The manager passes the instance port explicitly; new instances still default to 8080. Upstream v0.7.0 itself defaults to 9931. When a manual command omits `--port`, the manager appends the instance port shown on the configuration page so listening and health monitoring agree. An explicit port in the command takes priority.
 
 ![参数搜索、预设、分组和校验提示 / Configuration search, presets, groups, and validation](public/docs/guide/06-configuration.png)
+
+### 参数视图 / Parameter Views
+
+llama.cpp 的托管配置默认打开「全部参数」。选择「常用参数」集中编辑基础、推理和性能设置。选择「高级参数」查看当前模型和引擎可用的扩展选项、KV 缓存、推测解码、自定义参数与检查点。「已修改参数」区分未保存改动和明确指定的参数，「兼容性检查」列出校验提示和未生效的指定参数。
+
+在任何视图搜索都会回到完整表单。按 Enter 跳到下一项，Shift+Enter 跳到上一项，Esc 清空。可通过顶部实例名称切换目标，各实例分别保留本次会话的草稿。Gufo 和 FastFlowLM 在各自的专属表单中搜索。
+
+Managed llama.cpp configurations open in All parameters. Common groups basic, inference and performance settings. Advanced includes engine-specific options, KV cache, speculative decoding, custom arguments and checkpoints when applicable. Modified distinguishes draft changes from explicit overrides. Compatibility shows validation findings and inactive overrides.
+
+Search returns to the full form. Enter moves forward, Shift+Enter moves back and Esc clears the search. Switching instances from the heading retains a separate draft for each instance in this session. Gufo and FastFlowLM search their own editors.
 
 ### 推荐操作 / Recommended Workflow
 

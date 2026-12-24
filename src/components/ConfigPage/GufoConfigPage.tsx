@@ -1,3 +1,5 @@
+import { ConfigInstanceTitle } from './ConfigInstanceTitle'
+import { EngineParameterSearch } from './ParameterSearch'
 import { useId, useState, type ReactNode } from 'react'
 import { ChevronDown, Eye, FolderOpen, LoaderCircle, Save } from 'lucide-react'
 import { useAppStore } from '../../store'
@@ -188,7 +190,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   return <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="gufo-config-page">
     <header className="console-heading-row gufo-actions">
       <div className="min-w-0">
-        <h2 className="console-title break-words" aria-label={`${copy.title} · ${instance.name}`}>{instance.name}</h2>
+        <ConfigInstanceTitle instance={instance} disabled={busy} title={`${copy.title} · ${instance.name}`} />
         <p className="mt-1 text-sm text-ui-muted">{copy.title}{!engine && ` · ${copy.missing}`}</p>
       </div>
       <div className="console-action-row">
@@ -199,12 +201,13 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
           disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>
       </div>
     </header>
+    <EngineParameterSearch labels={labels} />
     {error && <p role="alert" className="break-words text-sm text-ui-danger">{error}</p>}
     {saved && <p role="status" className="text-sm text-ui-positive">{copy.saved}</p>}
     {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-4 text-xs text-ui-ink">{command}</pre>}
     {running && <p role="status" className="text-sm text-ui-warn">{copy.running}</p>}
     <Surface>
-      <fieldset disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
+      <fieldset data-engine-editor disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
         <GufoSection id={`${id}-files`} title={copy.filesSection}>
           {pathField('model_path')}{family !== 'nemochonk_nano' && pathField('mmproj_path')}
         </GufoSection>

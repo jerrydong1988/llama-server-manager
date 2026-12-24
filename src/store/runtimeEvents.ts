@@ -299,6 +299,7 @@ export function registerGlobalStoreListeners(
           return {
             ...instance,
             status: 'running',
+            pid: runtime.pid,
             startTime: runtime.startTime > 0 ? runtime.startTime * 1000 : instance.startTime,
             healthCheck: event.payload.health ? reportedHealth(event.payload.health[instance.id]) : instance.healthCheck,
           }
@@ -307,6 +308,7 @@ export function registerGlobalStoreListeners(
           return {
             ...instance,
             status: 'stopped',
+            pid: undefined,
             healthCheck: 'pending',
           }
         }
@@ -391,6 +393,7 @@ export function registerGlobalStoreListeners(
     state.updateInstance(event.payload.instanceId, {
       status: 'running',
       healthCheck: 'pending',
+      pid: event.payload.pid,
       startTime: Date.now(),
       ...(instance && event.payload.effectiveConfig
         ? { config: { ...instance.config, ...event.payload.effectiveConfig } }
@@ -410,6 +413,7 @@ export function registerGlobalStoreListeners(
       const isError = event.payload.expected !== true
       state.updateInstance(event.payload.instanceId, {
         status: isError ? 'error' : 'stopped',
+        pid: undefined,
         healthCheck: isError ? 'fail' : 'pending',
       })
     }
@@ -422,6 +426,7 @@ export function registerGlobalStoreListeners(
     const state = store.getState()
     state.updateInstance(event.payload.instanceId, {
       status: 'error',
+      pid: undefined,
       healthCheck: 'fail',
     })
   })

@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 async function expectContainedLayout(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const issues: string[] = []
-    for (const element of document.querySelectorAll<HTMLElement>('main div, main section, main aside, main p, main h2, main h3, main label, main button, main input, main select, main textarea')) {
+    for (const element of document.querySelectorAll<HTMLElement>('main div, main section, main aside, main dl, main dt, main dd, main code, main p, main h2, main h3, main label, main button, main input, main select, main textarea')) {
       const box = element.getBoundingClientRect()
       const style = getComputedStyle(element)
       if (!box.width || !box.height || style.visibility === 'hidden') continue
@@ -13,7 +13,7 @@ async function expectContainedLayout(page: Page) {
       if (!control && style.overflowX === 'visible' && element.scrollWidth > element.clientWidth + 2) {
         issues.push(`${element.tagName}: ${element.textContent?.slice(0, 70)}`)
       }
-      if (control && element.parentElement) {
+      if ((control || element.matches('[data-worker-actions] > button')) && element.parentElement) {
         const parent = element.parentElement.getBoundingClientRect()
         if (box.left < parent.left - 2 || box.right > parent.right + 2) issues.push(`control: ${element.getAttribute('aria-label') || element.tagName}`)
       }
@@ -102,6 +102,81 @@ for (const language of ['zh-CN', 'en-US']) {
     await dialog.locator('input[type="text"]').last().fill(`C:\\Models\\${'LongPath'.repeat(35)}\\rpc-server.exe`)
     await dialog.getByRole('button', { name: zh ? '下一步' : 'Next', exact: true }).click()
     await dialog.getByRole('button', { name: zh ? '下一步' : 'Next', exact: true }).click()
+    await expectContainedLayout(page)
+  })
+}
+
+// The displayed filename is derived from the instance model path. Changing
+// model inventory names alone does not exercise a long inspector value.
+for (const lang of ['zh-CN', 'en-US']) {
+  test(`long model metadata stays inside the inspector and preserves ports in ${lang}`, async ({ page }) => {
+    await page.addInitScript(locale => {
+      localStorage.setItem('lang', locale)
+      localStorage.setItem('lastTab', 'dashboard')
+    }, lang)
+    await page.goto('/?scenario=docs-screenshots')
+    const inspector = page.getByTestId('dashboard-inspector')
+    await expect(inspector).toBeVisible()
+    const filename = 'Local-Flash-Next-Multilingual-Q4_K_M-00001-of-00003.gguf'
+    const longName = 'MultilingualModel'.repeat(16)
+    const host = '2001:0db8:0000:1234:5678:0000:abcd:ef12'
+    await page.evaluate(async ({ filename, longName, host }) => {
+      const path = '/src/store.ts'
+      const { useAppStore } = await import(/* @vite-ignore */ path)
+      const state = useAppStore.getState()
+      useAppStore.setState({
+        instances: state.instances.map((row: {config: object}, i: number) => ({
+          ...row, name: i ? longName + i : 'Local Flash', model: i ? longName + '.gguf' : filename,
+          status: 'stopped', healthCheck: 'pending', config: { ...row.config, host, port: 18081 + i },
+        })),
+        engines: state.engines.map((engine: object) => ({ ...engine, name: longName })),
+        downloadTasks: {}, downloadQueue: [],
+      })
+    }, { filename, longName, host })
+    await expect(page.getByTestId('dashboard-actions')).toContainText(lang === 'zh-CN' ? '当前没有运行中的实例' : 'No running instances')
+    const checkPorts = async () => {
+      const endpoints = page.locator('.instance-endpoint')
+      await expect(endpoints.first()).toBeVisible()
+      expect(await endpoints.evaluateAll(elements => elements.every(el => {
+        const port = el.lastElementChild!
+        const rect = port.getBoundingClientRect()
+        const container = el.getBoundingClientRect()
+        return rect.right <= container.right + 1 && rect.left >= container.left - 1
+          && port.scrollWidth <= port.clientWidth + 1 && /^:1808\d$/.test(port.textContent ?? '')
+      }))).toBe(true)
+    }
+    for (const [width, height] of [[2560, 1363], [1024, 720], [1280, 800], [1536, 864]]) {
+      await page.setViewportSize({ width, height })
+      for (const index of [0, 1]) {
+        await page.locator('.dashboard-select').nth(index).click()
+        await expect(inspector.locator('dd').nth(1)).toHaveAttribute('title', index ? longName + '.gguf' : filename)
+        await expectContainedLayout(page)
+        await checkPorts()
+        const bounds = await inspector.evaluate(el => {
+          const list = el.querySelector('dl')!.getBoundingClientRect()
+          const rows = Array.from(el.querySelectorAll('dl > div, dt, dd'))
+          const values = Array.from(el.querySelectorAll('dd'))
+          return {
+            inside: rows.every(row => {
+              const box = row.getBoundingClientRect()
+              return box.left >= list.left - 1 && box.right <= list.right + 1
+            }),
+            aligned: values.every(value => Math.abs(value.getBoundingClientRect().right - list.right) < 1),
+            modelVisible: values[1].scrollHeight <= values[1].clientHeight + 1,
+          }
+        })
+        expect(bounds.inside).toBe(true)
+        expect(bounds.aligned).toBe(true)
+        if (!index) expect(bounds.modelVisible).toBe(true)
+      }
+    }
+    await page.locator('[data-nav-id=instances]').click()
+    await expect(page.locator('.instance-inspector')).toBeVisible()
+    await checkPorts()
+    await expectContainedLayout(page)
+    await page.locator('.instance-inspector').getByRole('button', { name: lang === 'zh-CN' ? '配置参数' : 'Configure', exact: true }).click()
+    await expect(page.locator('#config-page-actions [title="' + longName + '"]')).toBeVisible()
+    await expect(page.locator('[data-guide=config-save]')).toBeInViewport()
     await expectContainedLayout(page)
   })
 }

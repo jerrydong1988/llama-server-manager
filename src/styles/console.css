@@ -196,11 +196,36 @@ input, textarea { caret-color: var(--ui-accent); }
   .instance-workspace-grid { grid-template-columns: minmax(0,1fr) minmax(265px,25%); }
   .instance-inspector { position: sticky; top: 10px; }
 }
-@media (min-width: 1340px) {
-  .config-workspace-grid { grid-template-columns: minmax(0,1fr) minmax(255px,24%); }
+/* The column names and the controls use the same tracks. Keep menus outside
+   clipped scroll containers so the final row remains operable. */
+.instance-workspace-main { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.instance-preview-request { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px; justify-content: space-between; }
+.instance-preview-request h3 { color: var(--ui-ink); font-size: .925rem; font-weight: 620; }
+.instance-preview-request p { font-size: .8125rem; margin-top: 4px; color: var(--ui-muted); }
+.instance-columns { display: none; }
+.instance-state-cell { font-size: .75rem; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.instance-links { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+.instance-links .console-btn { white-space: normal; padding-inline: 6px; }
+.instance-inspector > div > div:first-child > div { max-width: 100%; }
+@container (min-width: 36rem) {
+  .instance-list-container :is(.instance-list-row, .instance-columns) {
+    display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,.95fr) minmax(0,1fr) 84px 146px;
+    align-items: center; gap: 8px; padding: 10px 12px;
+  }
+  .instance-list-container .instance-columns {
+    padding-block: 8px; background: var(--ui-inset); color: var(--ui-muted); font-size: .75rem; font-weight: 550;
+  }
+  .instance-columns > span:last-child { display: flex; gap: 12px; justify-content: space-between; }
+  .instance-state-cell { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .instance-list-row button[role=switch] { margin-inline-end: 2px; }
+  .instance-list-row .console-btn { font-size: .8125rem; }
 }
-@container (min-width: 43rem) {
-  .instance-list-container .instance-list-row { grid-template-columns: minmax(0,1.45fr) minmax(100px,.75fr) minmax(95px,.6fr) auto; }
+@container (max-width: 42rem) {
+  .instance-tools { padding: 10px; }
+  .instance-search-tools { max-width: none; }
+}
+@media (min-width: 1024px) {
+  .instance-inspector { max-height: calc(100dvh - 94px); overflow: auto; }
 }
 @media (max-width: 600px) {
   .instance-search-tools { max-width: none; flex-basis: 100%; }

@@ -1,0 +1,73 @@
+/* Size the editor from the available workspace, including the guided-tour split. */
+[data-workspace=config] { container: editor / inline-size; }
+[data-workspace=config] .console-heading-row > :first-child { max-width: 100%; }
+.config-instance-title { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; position: relative; }
+.config-instance-title svg { color: var(--ui-action-ink); flex: none; }
+.config-instance-title select { cursor: pointer; position: absolute; inset: 0; width: 100%; opacity: 0; }
+.config-instance-title:focus-within { outline: 2px solid var(--ui-focus); outline-offset: 3px; border-radius: 4px; }
+.config-instance-title:hover { color: var(--ui-action-ink); }
+.parameter-views { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1/-1; }
+.parameter-views .console-filter { min-height: 32px; padding: 5px 10px; gap: 6px; }
+.parameter-views .console-filter[aria-pressed=true] { color: var(--ui-on-primary); background: var(--ui-primary); }
+.config-workspace-tools { align-items: start; }
+.config-editor .config-launch { padding: 10px 14px; }
+.config-launch .console-heading-row { gap: 6px; }
+.config-launch .console-filter { min-height: 29px; }
+.config-launch > div:nth-child(2):not(.space-y-4) { margin-top: 5px; padding-top: 4px; }
+.config-editor .config-layout-container { padding: 12px 15px; }
+.config-editor .config-form-grid { gap: 12px 16px; }
+.config-editor .config-form-grid > [data-config-field] > div:first-child:not(:only-child) { min-height: 24px; }
+.config-editor [data-config-field] :is(input, select).console-input:not(:disabled) { background-color: var(--ui-surface); }
+.config-editor .config-form-grid > [data-config-field] :is(input, select).console-input { min-height: 34px; height: 36px; }
+.config-editor .config-parameter-label { overflow-wrap: anywhere; }
+.config-editor section[id^=config-] > button[aria-expanded] { padding-block: 10px; background: var(--ui-surface); }
+.config-editor section[id^=config-] > button[aria-expanded] > svg { color: var(--ui-accent); }
+.config-editor section[id^=config-] > button[aria-expanded] > span:first-of-type { font-weight: 620; font-size: .94rem; }
+.config-context { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0,1fr); align-content: start; }
+.config-context > *, .config-validation, .override-index { min-width: 0; overflow-wrap: anywhere; }
+.config-validation, .config-command, .config-details, .override-index, .config-review { padding: 14px; font-size: .8125rem; }
+.config-validation h4, .config-command h3, .override-index h3, .config-details summary { font-weight: 620; font-size: .925rem; }
+.config-details > div, .config-validation > div:not(:empty), .config-review > div + div, .config-review > p { margin-top: 9px; }
+.config-validation > div:empty { display: none; }
+.config-validation > div > div { font-size: .8125rem; line-height: 1.55; }
+.config-command header, .config-command h3 { display: flex; align-items: center; gap: 6px; }
+.config-command header { justify-content: space-between; flex-wrap: wrap; }
+.config-command header .console-btn { font-size: .75rem; padding: 3px; color: var(--ui-action-ink); }
+.config-command pre { margin-top: 8px; font: .78rem/1.6 Consolas, monospace; overflow: auto; max-height: 14rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 7px; color: var(--ui-body); background: var(--ui-inset); user-select: text; }
+.config-command p { font-size: .8rem; color: var(--ui-muted); margin-top: 5px; }
+.config-context .config-review { background: var(--ui-surface); border-radius: 12px; }
+.config-context .config-review > div:first-child p + p { font-size: .78rem; line-height: 1.5; }
+.config-context .config-review > div:first-child p:first-child { font-weight: 620; font-size: .925rem; }
+.config-context .review-items { max-height: min(30vh, 260px); }
+.config-context .review-items > p { padding: 5px 0; border: 0; background: none; font-size: .8125rem; }
+.config-context .review-items > div { padding: 8px; }
+.config-context .config-review > p { line-height: 1.45; }
+.config-editor .config-review { background: var(--ui-surface); }
+.override-index h3 { margin-bottom: 10px; }
+.override-index button { display: flex; width: 100%; align-items: center; gap: 10px; text-align: start; padding: 9px 6px; border-top: 1px solid var(--ui-line); }
+.override-index button:hover { color: var(--ui-action-ink); background: var(--ui-hover); }
+.override-index code { margin-inline-start: auto; color: var(--ui-muted); }
+[data-workspace=config] [data-config-search-current=true] { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+[data-engine-editor] > section { padding: 17px 20px; }
+[data-engine-editor] > section > h3 { color: var(--ui-action-ink); }
+[data-engine-editor] [role=radio][aria-checked=true] { background: var(--ui-selected); color: var(--ui-action-ink); font-weight: 600; }
+@container editor (min-width: 55rem) {
+  .config-workspace-grid { grid-template-columns: minmax(0,1fr) clamp(270px, 29%, 360px); }
+  .config-context { position: sticky; top: 12px; max-height: calc(100dvh - 98px); overflow-y: auto; overscroll-behavior: contain; }
+  .config-context .config-validation { max-height: 245px; overflow: auto; }
+}
+@container editor (max-width: 54.99rem) {
+  .config-workspace-grid { grid-template-columns: minmax(0,1fr); }
+  .config-context { grid-template-columns: repeat(auto-fit,minmax(min(100%, 260px),1fr)); align-items: start; }
+}
+@container editor (min-width: 57rem) {
+  .config-workspace-tools { grid-template-columns: auto minmax(170px, 1fr) 145px; }
+  .parameter-views { grid-column: auto; }
+}
+@container editor (max-width: 34rem) {
+  .config-workspace-tools { grid-template-columns: minmax(0,1fr); }
+}
+@container (min-width: 35rem) {
+  .config-editor .config-form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .config-editor .config-grid-span-full { grid-column: 1 / -1; }
+}

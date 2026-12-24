@@ -31,6 +31,9 @@ import { beginOperationTiming, type OperationOutcome } from '../operationTiming'
 import { useConfigSaveShortcut } from './ConfigPage/useConfigSaveShortcut'
 import { CheckpointPanel } from './ConfigPage/CheckpointPanel'
 import { applyCheckpointRequirements } from './ConfigPage/checkpointRequirements'
+import { SYSTEM_MANAGED_PARAMETER_KEYS, parameterDependencyActive } from '../parameterCatalog'
+import { ConfigInstanceTitle } from './ConfigPage/ConfigInstanceTitle'
+import { ParameterViews, OverrideIndex, CommandSummary, type ParameterView } from './ConfigPage/ParameterViews'
 import { useConfigDraft } from './ConfigPage/useConfigDraft'
 import { useGuideTourStore } from './guide/guideTourStore'
 import { BackToInstancesButton } from './ConfigPage/BackToInstancesButton'
@@ -41,7 +44,7 @@ import { GufoConfigPage } from './ConfigPage/GufoConfigPage'
 const ConfigPage = () => {
   const instance = useAppStore(state => state.instances.find(item => item.id === state.activeConfigInstanceId))
   if (instance?.config.engine_kind === 'fastflowlm') return <FastFlowLmConfigPage key={instance.id} instance={instance} />
-  return instance?.config.engine_kind === 'gufo' ? <GufoConfigPage key={instance.id} instance={instance} /> : <LlamaConfigPage />
+  return instance?.config.engine_kind === 'gufo' ? <GufoConfigPage key={instance.id} instance={instance} /> : <LlamaConfigPage key={instance?.id} />
 }
 
 const LlamaConfigPage = () => {
@@ -68,6 +71,7 @@ const LlamaConfigPage = () => {
   const [pickerCollapsed, setPickerCollapsed] = useState<Set<string>>(new Set())
   const [saveWarnings, setSaveWarnings] = useState<Warning[]>([])
   const [vectorCleanupChanges, setVectorCleanupChanges] = useState<VectorCleanupChange[]>([])
+  const [view, setView] = useState<ParameterView>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [appliedTemplateId, setAppliedTemplateId] = useState<string | null>(null)
   const [showPresetAssistant, setShowPresetAssistant] = useState(false)
@@ -339,6 +343,7 @@ const LlamaConfigPage = () => {
     fixedValue: labels.valueModeFixed,
   }
   const locateParameter = (key: keyof InstanceConfig) => {
+    setView('all')
     setSearchQuery(fieldLabel(key, t))
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -346,6 +351,8 @@ const LlamaConfigPage = () => {
           .forEach(element => element.removeAttribute('data-config-search-current'))
         const target = document.querySelector<HTMLElement>(`[data-config-field="${String(key)}"]`)
         if (!target) return
+        const details = target.querySelector('details')
+        if (details && key === 'engine_options') details.open = true
         target.dataset.configSearchCurrent = 'true'
         target.scrollIntoView({ behavior: 'smooth', block: 'center' })
         target.querySelector<HTMLElement>('input, select, textarea, button')?.focus({ preventScroll: true })
@@ -469,16 +476,92 @@ const LlamaConfigPage = () => {
     },
     { id: 'config-checkpoint', title: t.checkpoint.configTitle },
   ]
+  const activeView = manualMode || searchQuery.trim() ? 'all' : view
+  const common = activeView === 'all' || activeView === 'common'
+  const advanced = activeView === 'all' || activeView === 'advanced'
+  const reviewing = activeView === 'modified'
+  const checking = activeView === 'compatibility'
+  const showAll = () => {
+    setView('all')
+    setSearchQuery('')
+  }
+  const previewCurrent = compatibilityConfig && currentEngine
+    && canReuseConfigPreflight(commandPreviewKey, createConfigPreflightKey(compatibilityConfig, currentEngine.exe))
+  const previewBusy = previewingCommand || probingEngineCompatibility || capabilityProbeRequired
+  const inactive = reviewOverrideKeys.filter(key => !SYSTEM_MANAGED_PARAMETER_KEYS.has(key)
+    && (!parameterDependencyActive(key, local, isEmbedding, { version: currentEngine?.version, capabilities: currentEngine?.capabilities })
+      || (previewCurrent && !emittedParams.has(key))))
+  const review = (
+    <ConfigChangePanel
+      changes={configChanges}
+      emittedKeys={[...emittedParams]}
+      currentOverrideKeys={reviewOverrideKeys}
+      baselineOverrideKeys={baselineOverrideKeys}
+      previewing={previewingCommand}
+      labels={labels}
+      t={t}
+      onLocate={locateParameter}
+      onUndo={undoChange}
+    />
+  )
+  const validation = (
+    <Surface as="section" className="config-validation">
+      <h4 id="config-validation" tabIndex={-1} className="text-sm font-semibold text-ui-ink">{labels.validationSummary}</h4>
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ui-muted">
+        {warningCounts.high > 0 && <span className="text-ui-danger">{labels.high} {warningCounts.high}</span>}
+        {warningCounts.medium > 0 && <span className="text-ui-warn">{labels.medium} {warningCounts.medium}</span>}
+        {warningCounts.low > 0 && <span>{labels.low} {warningCounts.low}</span>}
+      </div>
+      <div className="mt-4 space-y-2">
+        {checkMessages.length === 0 && visibleWarnings.length === 0 ? (
+          <div className="rounded-lg border border-ui-line bg-ui-selected px-3 py-2 text-sm text-ui-positive">
+            {!manualMode && previewBusy ? labels.previewPending : labels.checkPassed}
+          </div>
+        ) : checkMessages.map((message, index) => (
+          <div
+            key={`${message.text}-${index}`}
+            className={`rounded-lg px-3 py-2 text-sm ${
+              message.tone === 'red' ? 'bg-ui-danger-bg text-ui-danger'
+                : message.tone === 'amber' ? 'bg-ui-warn-bg text-ui-warn'
+                  : 'bg-ui-info-bg text-ui-info'
+            }`}
+          >
+            {message.text}
+          </div>
+        ))}
+      </div>
+
+      {visibleWarnings.length > 0 && (
+        <div className="mt-4 space-y-2">
+          {visibleWarnings.map((warning, index) => (
+            <div
+              key={`${warning.key}-${index}`}
+              className={`rounded-lg px-3 py-2 text-sm ${
+                warning.severity === 'high'
+                  ? 'bg-ui-danger-bg text-ui-danger'
+                  : warning.severity === 'medium'
+                    ? 'bg-ui-warn-bg text-ui-warn'
+                    : 'bg-ui-info-bg text-ui-info'
+              }`}
+            >
+              {t.configPage[warning.key] || warning.key}
+            </div>
+          ))}
+        </div>
+      )}
+    </Surface>
+  )
+
   const saveDisabled = !inst || saving || (!manualMode && (probingEngineCompatibility || capabilityProbeRequired || unsupportedEngineFlags.length > 0))
   const savingLabel = saveStage === 'validating' ? t.configPage.validating : saveStage === 'persisting' ? t.configPage.persisting : t.configPage.saving
 
   return (
     <div className="console-page space-y-4" data-workspace="config">
       <header id="config-page-actions" className="console-heading-row">
-        <div className="min-w-0">
-          <h2 className="console-title break-words">{inst?.name || t.configPage.title}</h2>
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ui-muted">
-            {currentEngine && <span>{currentEngine.name}</span>}
+        <div className="min-w-0 flex-1 basis-60">
+          {inst ? <ConfigInstanceTitle instance={inst} disabled={saving} /> : <h2>{t.configPage.title}</h2>}
+          <div className="mt-1 flex min-w-0 items-center gap-3 text-sm text-ui-muted">
+            {currentEngine && <span className="truncate" title={currentEngine.name}>{currentEngine.name}</span>}
             {currentModel && <span className="max-w-full truncate" title={currentModel.path}>{pathBasename(currentModel.path)}</span>}
             {isEmbedding && <Badge>{labels.embeddingMode}</Badge>}
           </div>
@@ -502,11 +585,12 @@ const LlamaConfigPage = () => {
       </header>
 
       {!manualMode && <div className="config-workspace-tools">
-        <ParameterSearch query={searchQuery} onQueryChange={setSearchQuery} labels={labels} />
-        <ConfigDirectory title={labels.parameterGroups} groups={directoryGroups} />
+        <ParameterViews labels={labels} view={activeView} onChange={next => { setSearchQuery(''); setView(next) }} />
+        <ParameterSearch query={searchQuery} onQueryChange={query => { setView('all'); setSearchQuery(query) }} labels={labels} />
+        <ConfigDirectory onJump={showAll} title={labels.parameterGroups} groups={directoryGroups} />
       </div>}
-      <div className="config-workspace-grid">
-        <div className="space-y-4">
+      <div className="config-workspace-grid" data-view={activeView}>
+        <div className="config-editor min-w-0 space-y-4">
           {saved && (
             <div className="flex items-start gap-3 rounded-lg border border-ui-line bg-ui-selected px-4 py-3 text-sm text-ui-positive">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
@@ -576,7 +660,17 @@ const LlamaConfigPage = () => {
             </div>
           )}
 
-          {!manualMode && (
+          {reviewing && <>
+            {review}
+            <OverrideIndex title={labels.configuredOverrides} fields={reviewOverrideKeys} empty={labels.noExplicitOverrides}
+              onLocate={locateParameter} t={t} />
+          </>}
+          {checking && <>
+            {validation}
+            <OverrideIndex title={labels.inactiveOverrides} fields={inactive}
+              empty={previewBusy ? labels.previewPending : labels.noInactive} onLocate={locateParameter} t={t} />
+          </>}
+          {!manualMode && (common || advanced) && (
             <FieldRuntimeProvider
               config={local}
               isEmbedding={isEmbedding}
@@ -601,21 +695,28 @@ const LlamaConfigPage = () => {
               }}
               onInherit={inherit}
             >
-              <BasicSection {...sectionProps} />
-              {!isEmbedding && <ReasoningSection {...sectionProps} />}
-              <PerformanceSection {...sectionProps} />
-              {!isEmbedding && local.launch_mode !== 'manual' && <EngineOptions config={local} lang={lang} engine={currentEngine} change={value => set('engine_options', value)} />}
-              <AdvancedSection {...sectionProps} />
+              {common && <>
+                <BasicSection {...sectionProps} />
+                {!isEmbedding && <ReasoningSection {...sectionProps} />}
+                <PerformanceSection {...sectionProps} />
+              </>}
+              {advanced && !isEmbedding && local.launch_mode !== 'manual' && <EngineOptions searchQuery={searchQuery} config={local} lang={lang} engine={currentEngine} change={value => set('engine_options', value)} />}
+              {advanced && <AdvancedSection {...sectionProps} />}
             </FieldRuntimeProvider>
           )}
-          <CheckpointPanel config={local} engineExe={currentEngine?.exe} instanceId={configInstanceId || local.id} labels={t.checkpoint}
-            onCheckpointChange={next => set('kv_checkpoint', next)}
-            onApplyRequirements={reasons => applyCheckpointRequirements(local, reasons, set)} />
+          <div hidden={!advanced}>
+            <CheckpointPanel searchQuery={searchQuery} config={local} engineExe={currentEngine?.exe} instanceId={configInstanceId || local.id} labels={t.checkpoint}
+              onCheckpointChange={next => set('kv_checkpoint', next)}
+              onApplyRequirements={reasons => applyCheckpointRequirements(local, reasons, set)} />
+          </div>
         </div>
 
-        <Surface as="aside" id="config-context" className="config-context min-w-0 p-4">
-          <h3 className="mb-3 text-base font-semibold text-ui-ink">{labels.configContext}</h3>
-          <div className="grid min-w-0 gap-4">
+        <aside id="config-context" className="config-context">
+          {!checking && validation}
+          {!manualMode && !reviewing && review}
+          {!manualMode && <CommandSummary command={previewCurrent ? commandPreview?.command : undefined} labels={labels} pending={previewBusy} />}
+          <details className="console-surface config-details" open={checking || manualMode || undefined}>
+            <summary>{labels.configContext}</summary>
             <div className="space-y-2 text-sm">
               {[
                 { label: labels.primaryModel, value: primaryModelPath || '--', path: !!primaryModelPath },
@@ -638,83 +739,10 @@ const LlamaConfigPage = () => {
                 </div>
               ))}
             </div>
-
-            <div className="border-t border-ui-line pt-3">
-              <h4 id="config-validation" tabIndex={-1} className="text-sm font-semibold text-ui-ink">{labels.validationSummary}</h4>
-              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ui-muted">
-                {warningCounts.high > 0 && <span className="text-ui-danger">{labels.high} {warningCounts.high}</span>}
-                {warningCounts.medium > 0 && <span className="text-ui-warn">{labels.medium} {warningCounts.medium}</span>}
-                {warningCounts.low > 0 && <span>{labels.low} {warningCounts.low}</span>}
-              </div>
-              <div className="mt-4 space-y-2">
-                {checkMessages.length === 0 && visibleWarnings.length === 0 ? (
-                  <div className="rounded-lg border border-ui-line bg-ui-selected px-3 py-2 text-sm text-ui-positive">
-                    {labels.checkPassed}
-                  </div>
-                ) : checkMessages.map((message, index) => (
-                  <div
-                    key={`${message.text}-${index}`}
-                    className={`rounded-lg px-3 py-2 text-sm ${
-                      message.tone === 'red' ? 'bg-ui-danger-bg text-ui-danger'
-                        : message.tone === 'amber' ? 'bg-ui-warn-bg text-ui-warn'
-                          : 'bg-ui-info-bg text-ui-info'
-                    }`}
-                  >
-                    {message.text}
-                  </div>
-                ))}
-              </div>
-
-              {visibleWarnings.length > 0 && (
-                <div className="mt-4 space-y-2">
-                  {visibleWarnings.slice(0, 6).map((warning, index) => (
-                    <div
-                      key={`${warning.key}-${index}`}
-                      className={`rounded-lg px-3 py-2 text-sm ${
-                        warning.severity === 'high'
-                          ? 'bg-ui-danger-bg text-ui-danger'
-                          : warning.severity === 'medium'
-                            ? 'bg-ui-warn-bg text-ui-warn'
-                            : 'bg-ui-info-bg text-ui-info'
-                      }`}
-                    >
-                      {t.configPage[warning.key] || warning.key}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {!manualMode && (
-              <ConfigChangePanel
-                changes={configChanges}
-                emittedKeys={[...emittedParams]}
-                currentOverrideKeys={reviewOverrideKeys}
-                baselineOverrideKeys={baselineOverrideKeys}
-                previewing={previewingCommand}
-                labels={labels}
-                t={t}
-                onLocate={locateParameter}
-                onUndo={undoChange}
-              />
-            )}
-
-            <InsetSurface className="p-4">
-              <div className="flex items-start gap-3">
-                <div className="rounded-lg border border-ui-line bg-ui-info-bg p-3 text-ui-info">
-                  <Activity className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-ui-ink">{labels.performanceLink}</p>
-                  <p className="mt-1 text-sm leading-5 text-ui-muted">{labels.performanceLinkDesc}</p>
-                  <Button onClick={() => setActiveTab('perf')} variant="secondary" className="mt-3 w-full" icon={<Activity className="h-4 w-4" />}>
-                    {labels.openPerformance}
-                  </Button>
-                </div>
-              </div>
-            </InsetSurface>
-          </div>
-        </Surface>
+          </details>
+          <Button onClick={() => setActiveTab('perf')} variant="secondary" title={labels.performanceLinkDesc}
+            className="w-full" icon={<Activity size={16} />}>{labels.openPerformance}</Button>
+        </aside>
       </div>
 
       <ConfigFloatingActions

@@ -284,6 +284,7 @@ export interface Instance {
   port: number
   healthCheck: 'ok' | 'fail' | 'pending'
   startTime?: number
+  pid?: number
   config: InstanceConfig
 }
 
@@ -727,11 +728,12 @@ export interface AppState {
     createRequested?: boolean
     selectedId: string | null
     search: string
-    statusFilter: 'all' | 'running' | 'stopped'
+    statusFilter: 'all' | Instance['status']
     engineFilter: string
   }
   monitoringInstanceId: string
   activeConfigInstanceId: string | null
+  logInstanceId?: string
   activeTab: string
   darkMode: boolean
   workers: WorkerInfo[]
@@ -744,7 +746,7 @@ export interface AppState {
   monitoringCurrentByInstance: Record<string, MonitoringFrame>
   runningTasksByInstance: Record<string, RunningInferenceTask[]>
   lastCompletedTaskByInstance: Record<string, RunningInferenceTask | null>
-  setActiveTab: (tab: string) => void
+  setActiveTab: (tab: string, context?: { logsFor: string }) => void
   setDarkMode: (dm: boolean) => void
   setMonitoringInstanceId: (id: string) => void
   setActiveConfigInstanceId: (id: string | null) => void

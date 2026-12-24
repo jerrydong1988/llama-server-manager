@@ -143,7 +143,7 @@ test('transfer totals open and focus the right section without operating on file
   await expect(target).toBeInViewport()
 })
 
-test('the first dashboard action opens the creator once and a name opens monitoring', async ({ page }) => {
+test('the first dashboard action opens the creator once and the rate opens monitoring', async ({ page }) => {
   await open(page, 'dashboard')
   const meters = page.locator('.dashboard-meter')
   await expect(meters).toHaveCount(4)

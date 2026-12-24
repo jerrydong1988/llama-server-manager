@@ -1,14 +1,15 @@
+import { getConfigPageLabels } from '../i18n/configPageCopy'
+import { CommandSummary } from './ConfigPage/ParameterViews'
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
-import { Activity, Play, Square, Plus, Trash2, Globe, X, Terminal, Settings, FolderOpen, Wifi, ArrowUp, ArrowDown, Pencil, Search, MoreHorizontal, LoaderCircle } from 'lucide-react'
+import { Activity, ScrollText, Play, Square, Plus, Trash2, Globe, X, Terminal, Settings, FolderOpen, Wifi, ArrowUp, ArrowDown, Pencil, Search, MoreHorizontal, LoaderCircle } from 'lucide-react'
 import { useAppStore, defaultInstanceConfig } from '../store'
 import { exportShellCommand } from '../store/commandFormatting'
 import { AppInvokeError, invokeApp as invoke } from '../lib/ipc'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { formatMessage, useI18n } from '../i18n'
-import { formatHostPort } from '../utils/network'
 import { normalizeInstanceConfig } from '../modelPolicy'
 import type { Instance, InstanceLifecyclePhase } from '../store/types'
-import { Button, EmptyState, PathText, SelectInput, Surface, TextInput } from './ui'
+import { Button, EmptyState, InstanceEndpoint, PathText, SelectInput, Surface, TextInput } from './ui'
 import { ModelAssetPicker } from './ModelAssetPicker'
 import { findMatchingProjector } from '../modelProjector'
 import { CommandFeedbackModal, MissingEngineBanner } from './InstanceManager/CommandFeedbackModal'
@@ -54,6 +55,8 @@ const InstanceManager = () => {
   }, [])
   const [showCmdModal, setShowCmdModal] = useState('')
   const [preparingCommand, setPreparingCommand] = useState('')
+  const [inlinePreview, setInlinePreview] = useState<{ config: Instance['config']; engineExe: string; command: string[] } | null>(null)
+  const commandLabels = getConfigPageLabels(lang)
   const commandInFlight = useRef(false)
   const [cmdArgs, setCmdArgs] = useState<string[]>([])
   const [cmdRaw, setCmdRaw] = useState('')
@@ -122,10 +125,13 @@ const InstanceManager = () => {
   } = useInstanceSelection(instances, defaultEngineId, engineNameFor)
 
   const runningCount = instances.filter(inst => inst.status === 'running').length
-  const stoppedCount = instances.length - runningCount
+  const stoppedCount = instances.filter(inst => inst.status === 'stopped').length
   const erroredCount = instances.filter(inst => inst.status === 'error').length
   const autoStartCount = instances.filter(inst => inst.config.auto_start).length
   const missingEngineInstances = useMemo(() => instances.filter(engineMissingFor), [engineMissingFor, instances])
+  const selectedPreview = selectedInstance && inlinePreview?.config === selectedInstance.config
+    && inlinePreview.engineExe === resolveEffectiveEngine(selectedInstance.config, engines, defaultEngineId)?.exe
+    ? inlinePreview.command : null
   const selectedIndex = selectedInstance ? filteredInstances.findIndex(inst => inst.id === selectedInstance.id) : -1
   const filteredInstanceIds = useMemo(() => filteredInstances.map(inst => inst.id), [filteredInstances])
 
@@ -211,7 +217,7 @@ const InstanceManager = () => {
     }
   }
 
-  const handleShowCommand = async (id: string) => {
+  const handleShowCommand = async (id: string, inline = false) => {
     if (commandInFlight.current) return
     const inst = instances.find(i => i.id === id)
     if (!inst) return
@@ -226,6 +232,8 @@ const InstanceManager = () => {
     try {
       const { command: cmd } = await generateCommand(inst.config, engine.exe, true)
       if (!mountedRef.current) return
+      setInlinePreview({ config: inst.config, engineExe: engine.exe, command: cmd })
+      if (inline) return
       const raw = exportShellCommand(cmd, exportShell)
       setCmdRaw(raw)
       setCmdArgs(cmd)
@@ -331,241 +339,264 @@ const InstanceManager = () => {
       </header>
 
       <div className="instance-workspace-grid">
-        <Surface as="section" className="instance-list-container relative z-10 min-w-0" aria-label={labels.listTitle}>
-          <div className="instance-tools">
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={labels.listTitle}>
-              {(['all', 'running', 'stopped'] as const).map(filter => {
-                const label = filter === 'all' ? labels.all : filter === 'running' ? t.instance.running : t.instance.stopped
-                const count = filter === 'all' ? instances.length : filter === 'running' ? runningCount : stoppedCount
-                return <button key={filter} type="button" className="console-filter" aria-pressed={statusFilter === filter}
-                  onClick={() => updateInstanceListView({ statusFilter: filter })}>
-                  {label}<span className="console-filter-count">{count}</span>
-                </button>
-              })}
+        <div className="instance-workspace-main">
+          <Surface as="section" className="instance-list-container relative z-10 min-w-0" aria-label={labels.listTitle}>
+            <div className="instance-tools">
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={labels.listTitle}>
+                {(['all', 'running', 'stopped', 'error'] as const).map(filter => {
+                  const label = filter === 'all' ? labels.all : filter === 'running' ? t.instance.running : filter === 'error' ? labels.errored : t.instance.stopped
+                  const count = filter === 'all' ? instances.length : filter === 'running' ? runningCount : filter === 'error' ? erroredCount : stoppedCount
+                  return <button key={filter} type="button" className="console-filter" aria-pressed={statusFilter === filter}
+                    onClick={() => updateInstanceListView({ statusFilter: filter })}>
+                    {label}<span className="console-filter-count">{count}</span>
+                  </button>
+                })}
+              </div>
+              <div className="instance-search-tools">
+                <TextInput type="search" value={search} onChange={e => updateInstanceListView({ search: e.target.value })}
+                  aria-label={labels.searchPlaceholder} placeholder={labels.searchPlaceholder} leadingIcon={<Search size={15} />} className="min-w-0" />
+                <SelectInput value={engineFilter} aria-label={labels.allEngines} onChange={e => updateInstanceListView({ engineFilter: e.target.value })}>
+                  <option value="all">{labels.allEngines}</option>
+                  {engines.map(engine => <option key={engine.id} value={engine.id}>{engine.name}</option>)}
+                </SelectInput>
+              </div>
             </div>
-            <div className="instance-search-tools">
-              <TextInput type="search" value={search} onChange={e => updateInstanceListView({ search: e.target.value })}
-                aria-label={labels.searchPlaceholder} placeholder={labels.searchPlaceholder} leadingIcon={<Search size={15} />} className="min-w-0" />
-              <SelectInput value={engineFilter} aria-label={labels.allEngines} onChange={e => updateInstanceListView({ engineFilter: e.target.value })}>
-                <option value="all">{labels.allEngines}</option>
-                {engines.map(engine => <option key={engine.id} value={engine.id}>{engine.name}</option>)}
-              </SelectInput>
-            </div>
-          </div>
 
-          {filteredInstances.length === 0 ? (
-            instances.length ? <div className="grid min-h-36 place-content-center justify-items-center gap-2 p-4 text-sm text-ui-muted">
-              <p>{labels.noMatches}</p>
-              <Button size="sm" variant="subtle" onClick={() => updateInstanceListView({ search: '', engineFilter: 'all', statusFilter: 'all' })}>{labels.clearFilters}</Button>
-            </div> : <EmptyState icon={<Play className="h-10 w-10" />} title={t.instance.noInstances} className="rounded-none border-0 shadow-none" />
-          ) : (
-            <div className="divide-y divide-ui-line">
-              {filteredInstances.map((inst, index) => {
-                const selected = selectedInstance?.id === inst.id
-                const isRunning = inst.status === 'running'
-                const lifecyclePhase = instanceLifecycle[inst.id]
-                const processState = lifecyclePhase ?? inst.status
-                const isLifecycleBusy = Boolean(lifecyclePhase)
-                return (
-                  <div
-                    key={inst.id}
-                    ref={selected ? selectedRowRef : undefined}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedInstanceId(inst.id)}
-                    onKeyDown={event => {
-                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                        event.preventDefault()
-                        setSelectedInstanceId(inst.id)
-                      }
-                    }}
-                    aria-selected={selected}
-                    aria-current={selected ? 'true' : undefined}
-                    data-selected={selected}
-                    className="console-list-row instance-list-row relative grid min-w-0 items-center gap-3 px-4 py-3 text-left last:rounded-b-lg"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-center gap-2">
-                          {editingId === inst.id ? (
-                            <input
-                              type="text"
-                              aria-label={labels.rename}
-                              value={editName}
-                              onClick={e => e.stopPropagation()}
-                              onChange={e => setEditName(e.target.value)}
-                              onKeyDown={e => {
-                                if (e.nativeEvent.isComposing) return
-                                if (e.key === 'Enter') commitRename(inst)
-                                if (e.key === 'Escape') { editingCanceledRef.current = true; setEditingId('') }
-                              }}
-                              onBlur={() => {
-                                if (editingCanceledRef.current) {
-                                  editingCanceledRef.current = false
-                                  return
-                                }
-                                commitRename(inst)
-                              }}
-                              autoFocus
-                              className="min-w-0 flex-1 border-b border-ui-action-line bg-transparent px-1 text-sm font-medium text-ui-ink outline-none"
-                            />
-                          ) : (
-                            <>
-                              <div className={`min-w-0 truncate text-ui-ink ${processState === 'running' ? 'font-semibold' : 'font-medium'}`} title={inst.name}>{inst.name}</div>
-                              <Button
-                                onClick={e => { e.stopPropagation(); editingCanceledRef.current = false; setEditingId(inst.id); setEditName(inst.name) }}
-                                variant="subtle"
-                                size="icon"
-                                className="h-7 w-7 shrink-0 rounded-md"
-                                title={labels.rename}
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ui-muted">
-                          <div className="flex min-w-0 max-w-full items-center gap-2">
-                            {renderProcessStatus(processState)}
-                            {isRunning && <span className={`shrink-0 ${inst.healthCheck === 'fail' ? 'text-ui-danger' : inst.healthCheck === 'ok' ? 'text-ui-muted' : 'text-ui-warn'}`}>{healthText(inst)}</span>}
-                            <span className="min-w-0 max-w-[320px] truncate" title={inst.model}>{inst.model}</span>
+            {filteredInstances.length === 0 ? (
+              instances.length ? <div className="grid min-h-36 place-content-center justify-items-center gap-2 p-4 text-sm text-ui-muted">
+                <p>{labels.noMatches}</p>
+                <Button size="sm" variant="subtle" onClick={() => updateInstanceListView({ search: '', engineFilter: 'all', statusFilter: 'all' })}>{labels.clearFilters}</Button>
+              </div> : <EmptyState icon={<Play className="h-10 w-10" />} title={t.instance.noInstances} className="rounded-none border-0 shadow-none" />
+            ) : (
+              <div className="divide-y divide-ui-line">
+                <div className="instance-columns" aria-hidden="true">
+                  <span>{labels.name} / {t.instance.model}</span>
+                  <span>{labels.engine}</span>
+                  <span>{t.configPage.portLabel} / PID</span>
+                  <span>{labels.status}</span>
+                  <span><span>{labels.autoStart}</span>{labels.actions}</span>
+                </div>
+                {filteredInstances.map((inst, index) => {
+                  const selected = selectedInstance?.id === inst.id
+                  const isRunning = inst.status === 'running'
+                  const lifecyclePhase = instanceLifecycle[inst.id]
+                  const processState = lifecyclePhase ?? inst.status
+                  const isLifecycleBusy = Boolean(lifecyclePhase)
+                  return (
+                    <div
+                      key={inst.id}
+                      ref={selected ? selectedRowRef : undefined}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedInstanceId(inst.id)}
+                      onKeyDown={event => {
+                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                          event.preventDefault()
+                          setSelectedInstanceId(inst.id)
+                        }
+                      }}
+                      aria-selected={selected}
+                      aria-current={selected ? 'true' : undefined}
+                      data-selected={selected}
+                      className="console-list-row instance-list-row relative grid min-w-0 items-center gap-3 px-4 py-3 text-left last:rounded-b-lg"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            {editingId === inst.id ? (
+                              <input
+                                type="text"
+                                aria-label={labels.rename}
+                                value={editName}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => setEditName(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.nativeEvent.isComposing) return
+                                  if (e.key === 'Enter') commitRename(inst)
+                                  if (e.key === 'Escape') { editingCanceledRef.current = true; setEditingId('') }
+                                }}
+                                onBlur={() => {
+                                  if (editingCanceledRef.current) {
+                                    editingCanceledRef.current = false
+                                    return
+                                  }
+                                  commitRename(inst)
+                                }}
+                                autoFocus
+                                className="min-w-0 flex-1 border-b border-ui-action-line bg-transparent px-1 text-sm font-medium text-ui-ink outline-none"
+                              />
+                            ) : (
+                              <>
+                                <div className={`min-w-0 truncate text-ui-ink ${processState === 'running' ? 'font-semibold' : 'font-medium'}`} title={inst.name}>{inst.name}</div>
+                                <Button
+                                  onClick={e => { e.stopPropagation(); editingCanceledRef.current = false; setEditingId(inst.id); setEditName(inst.name) }}
+                                  variant="subtle"
+                                  size="icon"
+                                  className="h-7 w-7 shrink-0 rounded-md"
+                                  title={labels.rename}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
                           </div>
-                          {renderTestResult(inst.id)}
+                          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ui-muted">
+                            <div className="flex min-w-0 max-w-full items-center gap-2">
+                              <span className="min-w-0 max-w-[320px] truncate" title={inst.model || inst.config.fastflowlm?.primary_tag}>{inst.model || inst.config.fastflowlm?.primary_tag}</span>
+                            </div>
+                            {renderTestResult(inst.id)}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex min-w-0">
-                      <Button
-                        onClick={e => { e.stopPropagation(); setEnginePickerForId(inst.id) }}
-                        variant={engineMissingFor(inst) ? 'danger' : 'secondary'}
-                        size="sm"
-                        className="h-8 max-w-[150px] justify-start px-2"
-                        title={engineNameFor(inst)}
-                      >
-                        <span className="min-w-0 truncate">{engineNameFor(inst)}</span>
-                      </Button>
-                    </div>
-
-                    <div className="min-w-0 text-xs text-ui-muted">
-                      <div className="truncate font-mono text-ui-body" title={formatHostPort(inst.config.host, inst.config.port)}>{formatHostPort(inst.config.host, inst.config.port)}</div>
-                      <div className="mt-1">{isRunning ? formatUptime(inst.startTime) : '--'}</div>
-                    </div>
-
-                    <div className="flex min-w-0 items-center justify-end gap-1.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={!!inst.config.auto_start}
-                        onClick={() => toggleAutoStart(inst)}
-                        className="console-switch"
-                        aria-label={labels.autoStartHint}
-                        title={labels.autoStartHint}
-                      />
-                      {isRunning ? (
+                      <div className="flex min-w-0">
                         <Button
-                          onClick={() => void stopInstance(inst.id).catch(() => {})}
-                          disabled={isLifecycleBusy}
-                          variant="secondary"
+                          onClick={e => { e.stopPropagation(); setEnginePickerForId(inst.id) }}
+                          variant={engineMissingFor(inst) ? 'danger' : 'secondary'}
                           size="sm"
-                          className="h-8 w-[70px]"
-                          icon={isLifecycleBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5" />}
+                          className="h-8 max-w-full justify-start px-2"
+                          title={engineNameFor(inst)}
                         >
-                          <span>{lifecyclePhase === 'stopping' ? t.instance.stopping : t.instance.stop}</span>
+                          <span className="min-w-0 truncate">{engineNameFor(inst)}</span>
                         </Button>
-                      ) : (
-                        <Button
-                          onClick={() => void startInstance(inst.id).catch(() => {})}
-                          disabled={isLifecycleBusy}
-                          variant="success"
-                          size="sm"
-                          className="h-8 w-[70px]"
-                          icon={isLifecycleBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                        >
-                          <span>{lifecyclePhase === 'starting' ? t.instance.starting : t.instance.start}</span>
-                        </Button>
-                      )}
-                      <details className="group relative">
-                        <summary
-                          className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border border-ui-line text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink [&::-webkit-details-marker]:hidden"
-                          title={labels.more}
-                          aria-label={labels.more}
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </summary>
-                        <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-lg border border-ui-line bg-ui-surface py-1 text-sm shadow-xl">
-                          <button type="button" className="console-menu-item" disabled={!isRunning}
-                            onClick={() => openBrowser(inst.id, inst.config.host, inst.config.port, Boolean(inst.config.ssl_key_file && inst.config.ssl_cert_file), inst.config.api_prefix)}>
-                            <Globe size={14} />{t.instance.openBrowser}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleTestConnection(inst)}
-                            disabled={!isRunning}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
-                          >
-                            <Wifi className="h-3.5 w-3.5" />
-                            <span>{t.instance.testConnection}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleShowCommand(inst.id)}
-                            aria-disabled={Boolean(preparingCommand)}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover"
-                          >
-                            <Terminal className="h-3.5 w-3.5" />
-                            <span>{preparingCommand === inst.id ? labels.preparingCommand : t.instance.genCommand}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => { setActiveConfigInstanceId(inst.id); setActiveTab('config') }}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover"
-                          >
-                            <Settings className="h-3.5 w-3.5" />
-                            <span>{t.instance.configParams}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => moveInstance(inst.id, 'up', filteredInstanceIds)}
-                            disabled={index === 0}
-                            className="flex w-full items-center gap-2 border-t border-ui-line px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                            <span>{labels.moveUp}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => moveInstance(inst.id, 'down', filteredInstanceIds)}
-                            disabled={index === filteredInstances.length - 1}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                            <span>{labels.moveDown}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(inst.id)}
-                            className="flex w-full items-center gap-2 border-t border-ui-line px-3 py-2 text-left text-ui-danger hover:bg-ui-danger-bg"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>{t.instance.delete}</span>
-                          </button>
+                      </div>
+
+                      <div className="min-w-0 text-xs text-ui-muted">
+                        <InstanceEndpoint host={inst.config.host} port={inst.config.port} className="text-ui-body" />
+                        <div className="mt-1 truncate" title={isRunning ? formatUptime(inst.startTime) : undefined}>
+                          {isRunning && inst.pid ? 'PID ' + inst.pid : isRunning ? formatUptime(inst.startTime) : '—'}
                         </div>
-                      </details>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </Surface>
+                      </div>
+                      <div className="instance-state-cell">
+                        {renderProcessStatus(processState)}
+                        {isRunning && <span className={inst.healthCheck === 'fail' ? 'text-ui-danger' : 'text-ui-muted'}>{healthText(inst)}</span>}
+                      </div>
 
-        <Surface as="aside" className="instance-inspector min-w-0 p-4">
+                      <div className="flex min-w-0 items-center justify-end gap-1.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!!inst.config.auto_start}
+                          onClick={() => toggleAutoStart(inst)}
+                          className="console-switch"
+                          aria-label={labels.autoStartHint}
+                          title={labels.autoStartHint}
+                        />
+                        {isRunning ? (
+                          <Button
+                            onClick={() => void stopInstance(inst.id).catch(() => {})}
+                            disabled={isLifecycleBusy}
+                            variant="secondary"
+                            size="sm"
+                            className="h-8 w-[70px]"
+                            icon={isLifecycleBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5" />}
+                          >
+                            <span>{lifecyclePhase === 'stopping' ? t.instance.stopping : t.instance.stop}</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            onClick={() => void startInstance(inst.id).catch(() => {})}
+                            disabled={isLifecycleBusy}
+                            variant="success"
+                            size="sm"
+                            className="h-8 w-[70px]"
+                            icon={isLifecycleBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                          >
+                            <span>{lifecyclePhase === 'starting' ? t.instance.starting : t.instance.start}</span>
+                          </Button>
+                        )}
+                        <details className="group relative">
+                          <summary
+                            className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border border-ui-line text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink [&::-webkit-details-marker]:hidden"
+                            title={labels.more}
+                            aria-label={labels.more}
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </summary>
+                          <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-lg border border-ui-line bg-ui-surface py-1 text-sm shadow-xl">
+                            <button type="button" className="console-menu-item" disabled={!isRunning}
+                              onClick={() => openBrowser(inst.id, inst.config.host, inst.config.port, Boolean(inst.config.ssl_key_file && inst.config.ssl_cert_file), inst.config.api_prefix)}>
+                              <Globe size={14} />{t.instance.openBrowser}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleTestConnection(inst)}
+                              disabled={!isRunning}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <Wifi className="h-3.5 w-3.5" />
+                              <span>{t.instance.testConnection}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleShowCommand(inst.id)}
+                              aria-disabled={Boolean(preparingCommand)}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover"
+                            >
+                              <Terminal className="h-3.5 w-3.5" />
+                              <span>{preparingCommand === inst.id ? labels.preparingCommand : t.instance.genCommand}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setActiveConfigInstanceId(inst.id); setActiveTab('config') }}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover"
+                            >
+                              <Settings className="h-3.5 w-3.5" />
+                              <span>{t.instance.configParams}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveInstance(inst.id, 'up', filteredInstanceIds)}
+                              disabled={index === 0}
+                              className="flex w-full items-center gap-2 border-t border-ui-line px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                              <span>{labels.moveUp}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveInstance(inst.id, 'down', filteredInstanceIds)}
+                              disabled={index === filteredInstances.length - 1}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui-body hover:bg-ui-hover disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                              <span>{labels.moveDown}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(inst.id)}
+                              className="flex w-full items-center gap-2 border-t border-ui-line px-3 py-2 text-left text-ui-danger hover:bg-ui-danger-bg"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>{t.instance.delete}</span>
+                            </button>
+                          </div>
+                        </details>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </Surface>
+        {selectedInstance && (selectedPreview
+          ? <CommandSummary command={selectedPreview} labels={commandLabels} pending={false} />
+          : <Surface as="section" className="instance-preview-request">
+              <div>
+                <h3>{commandLabels.previewTitle}</h3>
+                <p>{commandLabels.previewHint}</p>
+              </div>
+              <Button size="sm" variant="secondary" icon={<Terminal size={14} />} disabled={!!preparingCommand}
+                onClick={() => void handleShowCommand(selectedInstance.id, true)}>
+                {commandLabels.previewRequest}
+              </Button>
+            </Surface>)}
+        </div>
+        <Surface as="aside" className="instance-inspector min-w-0 p-4" aria-label={labels.operationTarget}>
           {selectedInstance ? (
             <div className="space-y-4">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="mb-1 text-xs text-ui-muted">{labels.operationTarget}</p>
                   <h3 className="truncate text-lg font-semibold text-ui-ink" title={selectedInstance.name}>{selectedInstance.name}</h3>
                 </div>
                 {renderProcessStatus(instanceLifecycle[selectedInstance.id] ?? selectedInstance.status)}
@@ -590,20 +621,31 @@ const InstanceManager = () => {
                   {preparingCommand === selectedInstance.id ? labels.preparingCommand : t.instance.genCommand}
                 </Button>
               </div>
-              <Button size="sm" className="w-full" icon={<Activity size={15} />} data-instance-monitor
-                aria-label={t.nav.perf + ' · ' + selectedInstance.name}
-                onClick={() => { monitorInstance(selectedInstance.id); setActiveTab('perf') }}>
-                {t.nav.perf}
-              </Button>
+              <div className="instance-links">
+                <Button size="sm" className="w-full" icon={<Activity size={15} />} data-instance-monitor
+                  aria-label={t.nav.perf + ' · ' + selectedInstance.name}
+                  onClick={() => { monitorInstance(selectedInstance.id); setActiveTab('perf') }}>
+                  {t.nav.perf}
+                </Button>
+                <Button size="sm" icon={<ScrollText size={15} />} onClick={() => setActiveTab('logs', { logsFor: selectedInstance.id })}>
+                  {t.nav.logs}
+                </Button>
+              </div>
               <div className="grid grid-cols-2 gap-2 border-t border-ui-line pt-3 text-xs text-ui-muted">
                 <div>{labels.health}<div className="mt-1 flex items-center gap-1.5 text-sm text-ui-ink"><span className={`h-2 w-2 rounded-full ${healthDotClass(selectedInstance)}`} />{healthText(selectedInstance)}</div></div>
                 <div>{labels.uptime}<div className="mt-1 text-sm text-ui-ink">{selectedInstance.status === 'running' ? formatUptime(selectedInstance.startTime) : '—'}</div></div>
               </div>
 
               <div className="space-y-2 border-t border-ui-line pt-3 text-sm">
+                {selectedInstance.status === 'running' && Boolean(selectedInstance.pid) && (
+                  <div className="grid min-w-0 grid-cols-[86px_minmax(0,1fr)] gap-3 text-xs">
+                    <span className="text-ui-muted">PID</span>
+                    <span className="font-mono text-ui-body">{selectedInstance.pid}</span>
+                  </div>
+                )}
                 <div className="grid min-w-0 grid-cols-[86px_minmax(0,1fr)] gap-3">
                   <span className="text-xs text-ui-muted">{labels.endpoint}</span>
-                  <span className="truncate font-mono text-xs text-ui-body" title={formatHostPort(selectedInstance.config.host, selectedInstance.config.port)}>{formatHostPort(selectedInstance.config.host, selectedInstance.config.port)}</span>
+                  <InstanceEndpoint host={selectedInstance.config.host} port={selectedInstance.config.port} className="text-ui-body" />
                 </div>
                 <div className="grid min-w-0 grid-cols-[86px_minmax(0,1fr)] gap-3">
                   <span className="text-xs text-ui-muted">{labels.engine}</span>
@@ -618,7 +660,7 @@ const InstanceManager = () => {
                 </div>
                 <div className="grid min-w-0 grid-cols-[86px_minmax(0,1fr)] gap-3">
                   <span className="text-xs text-ui-muted">{t.instance.model}</span>
-                  <span className="truncate text-xs text-ui-body" title={selectedInstance.model}>{selectedInstance.model}</span>
+                  <span className="truncate text-xs text-ui-body" title={selectedInstance.model || selectedInstance.config.fastflowlm?.primary_tag}>{selectedInstance.model || selectedInstance.config.fastflowlm?.primary_tag || '—'}</span>
                 </div>
                 <div className="grid min-w-0 grid-cols-[86px_minmax(0,1fr)] gap-3">
                   <span className="text-xs text-ui-muted">{labels.modelPath}</span>

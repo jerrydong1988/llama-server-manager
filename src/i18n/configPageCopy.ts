@@ -16,6 +16,24 @@ export type ConfigTemplate = {
 export function getConfigPageLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
+    parameterViews: zh ? '参数视图' : 'Parameter views',
+    viewAll: zh ? '全部参数' : 'All parameters',
+    viewCommon: zh ? '常用参数' : 'Common',
+    viewModified: zh ? '已修改参数' : 'Modified',
+    viewCompatibility: zh ? '兼容性检查' : 'Compatibility',
+    viewAdvanced: zh ? '高级参数' : 'Advanced',
+    inactiveOverrides: zh ? '未生效的指定参数' : 'Inactive overrides',
+    configuredOverrides: zh ? '已指定的参数' : 'Explicit overrides',
+    noInactive: zh ? '当前没有未生效的指定参数。' : 'No inactive overrides.',
+    previewRequest: zh ? '生成预览' : 'Generate preview',
+    previewHint: zh ? '按已保存的实例配置生成，未保存的改动不计入。' : 'Uses the saved instance configuration. Unsaved edits are excluded.',
+    previewTitle: zh ? '启动命令预览' : 'Launch preview',
+    previewUnavailable: zh ? '暂无命令预览，请核对模型和引擎。' : 'Preview unavailable. Check the model and engine.',
+    previewPending: zh ? '正在重新校验…' : 'Checking changes…',
+    previewMasked: zh ? '敏感值已隐藏' : 'Sensitive values hidden',
+    previewCopy: zh ? '复制预览' : 'Copy preview',
+    previewCopied: zh ? '已复制' : 'Copied',
+    previewCopyError: zh ? '复制失败，请手动选择文本。' : 'Copy failed. Select the text manually.',
     subtitle: zh
       ? '\u96c6\u4e2d\u8c03\u6574\u542f\u52a8\u53c2\u6570\u3001\u6a21\u578b\u884c\u4e3a\u548c\u8fd0\u884c\u786c\u4ef6\uff0c\u5e76\u4fdd\u7559\u5f53\u524d\u751f\u6548\u914d\u7f6e\u7684\u53ef\u89c1\u6027\u3002'
       : 'Tune server startup, model behavior, and runtime hardware in one place without losing visibility into what is actually active.',

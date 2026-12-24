@@ -102,11 +102,16 @@ const SearchCtx = createContext<SearchContextValue>({
   changedLabel: '',
   emittedLabel: '',
 })
+export function matchesParameter(query: string, ...terms: string[]) {
+  const term = query.trim().toLowerCase()
+  return term.length > 0 && terms.some(value => value.toLowerCase().includes(term))
+}
+
 const useSearchQuery = () => useContext(SearchCtx).query
 const useFieldState = (label: string, fieldKey?: FieldKey) => {
   const context = useContext(SearchCtx)
   return {
-    match: !!(context.query && label.toLowerCase().includes(context.query.toLowerCase())),
+    match: matchesParameter(context.query, label, fieldKey ?? '', ...(fieldKey ? parameterFlags(fieldKey) : [])),
     changed: !!(fieldKey && context.changedKeys.has(fieldKey)),
     emitted: !!(fieldKey && context.emittedKeys.has(fieldKey)),
     changedLabel: context.changedLabel,
@@ -545,8 +550,8 @@ export const IntentNum = ({
   )
 }
 
-export const Toggle = ({ label, value, onChange, title, disabled }: { label: string; value: boolean; onChange: (v: boolean) => void; title?: string; disabled?: boolean }) => (
-  <label className={`flex items-center gap-2 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={title}>
+export const Toggle = ({ label, value, onChange, title, disabled, searchMatch }: { searchMatch?: boolean; label: string; value: boolean; onChange: (v: boolean) => void; title?: string; disabled?: boolean }) => (
+  <label data-config-search-match={searchMatch || undefined} className={`flex items-center gap-2 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={title}>
     <input type="checkbox" checked={value} onChange={e => onChange(e.target.checked)} disabled={disabled} className="w-4 h-4 rounded" />
     <span className="text-sm">{label}</span>
   </label>

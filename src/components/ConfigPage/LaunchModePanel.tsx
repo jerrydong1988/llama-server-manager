@@ -21,7 +21,7 @@ export function LaunchModePanel({ config, engine, labels, overrideKeys, inheritK
   const manualMode = config.launch_mode === 'manual'
   const manualRecommended = Boolean(engine && getEngineCompatibilityMode(engine.capabilities) !== 'full')
   return (
-    <Surface className="p-4">
+    <Surface className="config-launch p-4">
       <div className="console-heading-row">
         <h3 className="text-sm font-semibold text-ui-ink">{labels.launchPolicy}</h3>
         <div className="flex flex-wrap gap-1" role="group" aria-label={labels.launchPolicy}>

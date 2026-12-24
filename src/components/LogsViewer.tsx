@@ -17,7 +17,7 @@ function logLevel(text: string) {
 }
 
 const LogsViewer = () => {
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string>('')
+  const [selectedInstanceId, setSelectedInstanceId] = useState(() => useAppStore.getState().logInstanceId ?? '')
   const instances = useAppStore(state => state.instances)
   const instanceLogs = useAppStore(state => (
     selectedInstanceId ? (state.logs[selectedInstanceId] || EMPTY_LOGS) : EMPTY_LOGS
