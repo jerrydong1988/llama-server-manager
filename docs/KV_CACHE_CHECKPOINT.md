@@ -6,7 +6,19 @@ KV / Prefill Cache Checkpoint is an opt-in experimental feature. It saves the qu
 
 ## 支持范围 / Supported Scope
 
-当前资格分为“标准支持范围”“兼容候选，尚需本机验证”“本机自检通过（实验性）”和“不支持”。内置审阅范围与本机验证是两条准入路径；具体模型、引擎完整运行库、配置、设备和环境必须匹配。历史帮助文字或相同版本号不能单独授予资格。
+每个实例可以选择以下三档策略。旧配置默认沿用原策略，不会自动开启强制模式。
+
+| 检查点兼容性策略 | 行为 |
+| --- | --- |
+| 仅标准支持（推荐） | 默认选项，仅使用标准支持范围。 |
+| 允许本机验证的组合 | 在标准范围之外，允许持有有效本机验证记录的组合。选择此档不会自动运行验证。 |
+| 强制启用（风险自负） | 确认后尝试使用未经验证的构建、架构、推测解码、KV 类型和上下文配置。可能发生缓存无效、输出异常、额外磁盘占用或崩溃。 |
+
+强制模式不产生验证记录。检查点按独立指纹存放，与前两档共用实例容量上限。可选用明确指定的本地投影器，文件内容和图像参数参与指纹。远程地址及无法确定文件的自动查找仍会被阻止。所有档位都要求受管本机引擎、必要的 slot 接口、完整文件和匹配指纹，并保留损坏检测与失败隔离。切回标准或本机验证不会读取强制模式的文件。
+
+Choose standard support, local validation or explicit force enable per instance. Force enable skips qualification at the owner's risk. It uses a distinct storage fingerprint, including any local projector by content, and keeps all file verification and recovery safeguards. See the [policy and configuration fields](CHECKPOINT_ADMISSION_POLICY.md).
+
+以下验证范围适用于前两档。
 
 - 使用本机、受管、结构化启动的 llama.cpp 文本模型；完整 GGUF 分片集作为一个逻辑模型校验。Gufo 使用自己的缓存，不适用本功能。
 - 默认范围为单 slot。多 slot 必须命中精确内置范围或通过本机验证；当前本机验证器面向符合条件的 Windows/ROCm 组合，可评估 1、2、4 个 slot。四 slot 内置范围除早期 b11849 外还包含后续已审阅构建，具体模型和参数见各验收记录。
@@ -32,11 +44,19 @@ An ineligible configuration disables checkpointing only for that run and reports
 2. 打开实例的“参数配置”，找到“KV / Prefill 缓存检查点”。
 3. 启用功能，并保持“受控停止时保存”和“路由前恢复”开启。
 4. 如果资格检查列出可修复的缓存/slot 条件，审阅内存影响后点击“应用必需设置”。
-5. 按当前资格处理 SWA、并行数和上下文要求。兼容候选需启用本机验证选项并运行隔离验证，确认“本机自检通过（实验性）”后再使用；不要直接套用另一模型组合的结果。
+5. 按当前资格处理 SWA、并行数和上下文要求。可选择本机验证并运行隔离测试，也可在明确接受风险后选择强制启用。页面会继续列出无法跳过的条件。
 6. 保存配置，从实例管理页启动实例。
 7. 让 DeepSeek Harness 使用“实例路由”页面提供的管理器代理地址，例如 `http://127.0.0.1:<proxy-port>/v1`，不要使用实例的直连端口。
 
 The restore-before-first-request guarantee applies only to traffic through the manager proxy. A client that connects directly to the `llama-server` port can race the restore operation and is outside this guarantee.
+
+### 恢复后的命中量 / Measured reuse
+
+在实例管理的“检查点状态”中查看“恢复后实际缓存命中”。管理器保留首次和最近一次有明确计数的成功代理响应。例如 100 / 101 表示复用 100 个输入 token，命中率约 99%。恢复文件中的 token 数单独展示。没有计数时显示等待，明确报告 0 时显示未命中。恢复后命中也可能来自进程内缓存。
+
+各恢复 slot 的首次采样会随同一任务的预填充进度更新。采样可能漏掉短请求，且可能与代理响应重叠，两者不能相加。新进程不会沿用上次的观测。
+
+The instance panel reports cached tokens divided by request input tokens using explicit proxy counters, including successful streaming responses. Slot samples can overlap with response counters. Missing data stays pending. A zero is a measured miss. Later hits can include in-process reuse.
 
 ## 单 slot Harness 路径 / Single-slot Harness Path
 
@@ -58,9 +78,9 @@ A controlled stop saves each qualified slot; the longer-prefix policy retains ol
 
 `--spec-type` is a comma-separated candidate set. The configuration page presents the selected engine's reported choices in a dropdown and emits one normalized value in llama.cpp runtime-priority order. A mixed `ngram-mod,draft-mtp` chain is checkpoint-eligible only when the engine explicitly confirms context-checkpoint persistence; older engines still fall back cold.
 
-本机 B10679 与三分片 Qwen3.8-Flash-Next 验收确认：普通同进程 prompt cache 可把 4805-token prefill 从约 15.11 秒降到约 135 毫秒，`ngram-mod` 也能正常启动和生成；但该 GGUF 的 `qwen4exp` 架构使用 hybrid recurrent memory。跨 PID restore 虽成功读回 4808/4831 token，后续相同前缀仍为 `cache_n = 0`、约 14.54 秒 prefill；引擎同时明确报告 `swa_full` 不适用于该模型。因此它可以使用普通 KV/prompt cache 和 n-gram 推测解码，但当前不能使用持久化 KV checkpoint，管理器会在哈希与 restore 前安全回退冷启动。
+本机 B10679 与三分片 Qwen3.8-Flash-Next 的历史测试中，普通同进程 prompt cache 可把 4805-token prefill 从约 15.11 秒降到约 135 毫秒，`ngram-mod` 也能正常生成。该 GGUF 的 `qwen4exp` 架构使用 hybrid recurrent memory。跨 PID 恢复读回 4808/4831 token 后，相同前缀仍为 `cache_n = 0`、约 14.54 秒 prefill。引擎报告 `swa_full` 不适用。这个结果只适用于当次组合。其他构建可通过强制模式试用并观察实际命中。
 
-Local B10679 testing with the three-shard Qwen3.8-Flash-Next confirmed working in-process prompt reuse and `ngram-mod`, but its `qwen4exp` architecture uses hybrid recurrent memory. Cross-process slot restore read the saved state successfully while the next identical prompt still reported `cache_n = 0`; the engine also disabled unsupported `swa_full`. This model can use ordinary KV/prompt caching and n-gram speculation, but not persistent checkpoint reuse in the current implementation.
+Local B10679 testing with the three-shard Qwen3.8-Flash-Next confirmed working in-process prompt reuse and `ngram-mod`. Cross-process slot restore read the saved state successfully while the next identical prompt still reported `cache_n = 0`. The result applies to that tested configuration. Other builds can be tried using force enable and the measured counters above.
 
 本机基于当前 `master` B10688 重放并加固 llama.cpp PR #26004 后，使用 `Qwen3.8-27B-UD-Q8_K_XL.gguf` 与外部 `Qwen3.8-27B-DFlash2-Q4_K_M.gguf` 完成了真实跨进程验收：slot 文件同时恢复 3 个 context checkpoint，冷启动处理 5610 个 prompt token、约 17.81 秒；同进程复用和进程重启恢复后均处理 1028 个，重启后约 4.36 秒。DFlash2 在恢复后实际生成 16 个并接受 12 个 draft token。保存返回值、磁盘文件大小和恢复读取量均为 1,122,352,516 bytes。该模型的 DFlash block size 为 8，因此 `--spec-draft-n-max 15` 会被引擎安全收敛为 7，这与检查点恢复无关。
 

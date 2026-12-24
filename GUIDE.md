@@ -466,7 +466,9 @@ Search returns to the full form. Enter moves forward, Shift+Enter moves back and
 
 The experimental KV / Prefill Cache Checkpoint is off by default for qualified local llama.cpp text-generation instances. It saves the qualified slot set rather than all historical Cache RAM prefixes. Every slot is restored and verified before manager routing opens, with matching model, engine, configuration, and environment identity. Gufo uses its own cache.
 
-先看配置页的资格状态：
+启用检查点后，在“检查点兼容性策略”选择“仅标准支持（推荐）”“允许本机验证的组合”或“强制启用（风险自负）”。第三档需确认风险并保存实例配置。它跳过兼容性验证，可能出现缓存无效、输出异常、额外磁盘占用或引擎崩溃。切回前两档时不会读取强制模式的检查点。
+
+Select standard support, local validation, or force enable for this instance. Confirm the warning and save the configuration to use unverified checkpoints. These can cause cache misses, incorrect output, higher disk usage or crashes. Switching back keeps unverified files out of standard and locally validated restores.
 
 | 状态 / State | 处理方式 / Action |
 |---|---|
@@ -474,16 +476,18 @@ The experimental KV / Prefill Cache Checkpoint is off by default for qualified l
 | 兼容候选，尚需本机验证 / Local validation required | 开启本机验证选项并运行隔离验证，通过前持久化保持禁用。 / Opt in and run isolated validation before enabling persistence. |
 | 本机自检通过（实验性） / Locally validated | 仅适用于此次验证记录的机器和组合。 / Applies only to the machine and tuple recorded by the test. |
 | 当前组合不支持本机验证 / Unsupported | 按资格原因调整配置，保持冷启动。 / Follow the reported reasons and use a cold start. |
+| 未验证模式 · 独立存储 / Unverified | 允许试用范围外的架构、推测模式和本地投影器。文件和关键参数仍需匹配。 / Try additional architectures, speculation modes and local projectors. Files and key settings must still match. |
+| 缺少检查点必需条件 / Blocked | 按提示处理缺失的接口或文件等问题。 / Address the listed missing capabilities or files. |
 
-- 单 slot 默认要求 prompt cache、slots、idle-slot cache，以及正数或 `-1` 的 Cache RAM。多 slot 仅在精确支持范围或本机验证通过后使用；多 slot 要关闭 idle-slot cache，并完整保存、恢复整组 slot。
+- 单 slot 默认要求 prompt cache、slots、idle-slot cache，以及正数或 `-1` 的 Cache RAM。多 slot 要关闭 idle-slot cache，并完整保存、恢复整组 slot。
 - 本机验证面向满足条件的 Windows/ROCm 组合，可评估 1、2 或 4 个 slot。验证使用独立目录、端口和真实 GPU 推理，需预留内存与显存；仅打开开关或通过 HTTP 健康检查不会取得资格。
-- `draft-*` 要求 target/draft context 持久化能力、正数 `ctx_checkpoints`，以及内置支持范围或本机验证凭据。帮助文字和版本号本身不能证明兼容；混合推测组合也要单独验证。
+- 前两档的 `draft-*` 要求 target/draft context 持久化能力、正数 `ctx_checkpoints`，以及内置支持范围或本机验证凭据。强制模式也要求引擎支持所选推测方式。
 - 使用完整文本 GGUF 文件集和本机受管 loopback HTTP 引擎。多模态、LoRA、RPC、向量业务、未知参数或未验证的混合架构仍可能阻止准入；具体原因以当前页面为准。
 - 修改模型、运行库、配置、驱动或 `LLAMA_KV_ROWS_DISABLE` 的存在与值后，原资格可能失效。该变量即使为空或 `0` 也会禁用 KV rows；旧版未绑定此环境的凭据需重新验证。
 - 启动时必须先完成全组恢复，管理器代理才开放流量。restore 发送后失败会隔离旧进程并用新进程冷启动；重建失败时保持不可路由。客户端直连实例端口不受此路由保护。
-- 在实例页区分 `Ready (file verified)`、`Ready (cold)` 和实际请求复用量。文件验证通过不等于已获得加速；用相同前缀的新进程请求核对缓存 Token 和 Prefill。只有实例完全停止时才能清除检查点。
+- 在实例页查看“恢复后实际缓存命中”。例如 100 / 101 表示本次 101 个输入 token 中复用了 100 个。首次和最近一次有计数的代理响应与各恢复 slot 的首次采样分开显示，不能相加。等待计数表示暂无数据，0 表示实测未命中。后续请求也可能命中进程内缓存。只有实例完全停止时才能清除检查点。
 
-One slot normally needs prompt caching, slots, idle-slot caching, and positive or unlimited Cache RAM. Multiple slots require an exact supported scope or a successful local test, with idle-slot caching disabled and complete-set save/restore. The Windows/ROCm validator can evaluate eligible one-, two-, or four-slot candidates using isolated directories, ports, and real GPU inference; reserve memory before running it. Draft modes require target/draft context persistence, positive `ctx_checkpoints`, and reviewed or locally validated evidence. A help marker, version number, or successful startup is insufficient.
+One slot normally needs prompt caching, slots, idle-slot caching, and positive or unlimited Cache RAM. Multiple slots require idle-slot caching disabled and complete-set save/restore. The Windows/ROCm validator can evaluate eligible one-, two-, or four-slot candidates using isolated directories, ports, and real GPU inference. Reserve memory before running it. In the first two policies draft modes require target/draft context persistence, positive `ctx_checkpoints`, and reviewed or locally validated evidence. After restore the instance panel shows cached tokens divided by input tokens. The first and latest measured proxy responses and the first sample per restored slot can overlap. A pending measurement differs from an explicit zero. Hits may include in-process reuse.
 
 Receipts bind model files, runtime libraries, configuration, drivers, and environment. Changes to `LLAMA_KV_ROWS_DISABLE`, including absence versus an empty value or `0`, invalidate the recorded environment; legacy receipts must be revalidated. Failed restores require a fresh healthy process before routing. File verification and observed request reuse are separate. Checkpoint files contain prompt-derived state and are not portable conversation backups. See [检查点使用与排障 / Checkpoint guide](https://github.com/jerrydong1988/llama-server-manager/blob/master/docs/KV_CACHE_CHECKPOINT.md) and [本机验证范围 / Local qualification](https://github.com/jerrydong1988/llama-server-manager/blob/master/docs/CHECKPOINT_ADMISSION_POLICY.md) for exact requirements.
 

@@ -60,6 +60,7 @@ impl Drop for QueueTimer {
 }
 
 struct Observation {
+    checkpoint: Option<(Arc<crate::checkpoint::CheckpointCoordinator>, u32)>,
     quota: Option<super::usage_quota::QuotaPermit>,
     record: UsageRecord,
     parser: UsageAccumulator,
@@ -109,6 +110,13 @@ impl Observation {
         }
         self.record.source = self.parser.source.into();
         self.record.finish_reason = self.parser.finish_reason.clone();
+        if self.record.forwarded && self.record.outcome == "success" {
+            if let (Some((coordinator, pid)), Some((cached, input))) =
+                (self.checkpoint.take(), self.parser.measured_reuse())
+            {
+                coordinator.observe_restored_response(&self.record.instance_id, pid, cached, input);
+            }
+        }
         if let Some(permit) = self.quota.take() {
             permit.finish(&self.record);
         }
@@ -131,6 +139,7 @@ impl UsageHandle {
         super::usage_store::begin_recording();
         let started_at = super::telemetry::current_time_ms();
         Some(Self(Arc::new(Mutex::new(Observation {
+            checkpoint: None,
             quota: None,
             record: UsageRecord {
                 request_id: format!("usage_{}", uuid::Uuid::new_v4().simple()),
@@ -203,6 +212,9 @@ impl UsageHandle {
         s.record.instance_id = instance.into();
         // Never persist upstream file paths or undeclared client model selectors.
         s.record.model = public_model.chars().take(512).collect();
+    }
+    pub fn track_checkpoint(&self, coordinator: Arc<crate::checkpoint::CheckpointCoordinator>, pid: u32) {
+        self.0.lock().unwrap().checkpoint = Some((coordinator, pid));
     }
     pub fn queue(&self, ms: u64) {
         let mut observation = self.0.lock().unwrap();

@@ -1,5 +1,5 @@
 // Real-engine checkpoint round trip through CLI/MCP and the managed router.
-// --bin DIR --root DIR --engine FILE --model FILE [--gpu-layers 0] [--id checkpoint-real]
+// --bin DIR --root DIR --engine FILE --model FILE [--gpu-layers 0] [--id checkpoint-real] [--unverified true]
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
@@ -8,6 +8,7 @@ const args = Object.fromEntries(Array.from({ length: (process.argv.length - 2) /
 for (const key of ['bin', 'root', 'engine', 'model']) assert.ok(args[key] && path.isAbsolute(args[key]), `--${key} must be absolute`)
 const extension = process.platform === 'win32' ? '.exe' : ''
 const data = path.join(args.root, 'data'), id = args.id || 'checkpoint-real'
+const unverified = args.unverified === 'true'
 const client = managementClient({ cli: path.join(args.bin, `lsm${extension}`), app: path.join(args.bin, `llama-server-manager${extension}`), data, timeout: 600000 })
 const reportPath = path.join(args.root, `${id}.json`)
 const report = { started_at: new Date().toISOString(), model: args.model, engine: args.engine, checks: [] }
@@ -47,13 +48,15 @@ async function main() {
     launch_mode: 'managed', ctx_size: 2048, ctx_size_auto: false, gpu_layers: Number(args['gpu-layers'] || 0), gpu_layers_auto: false,
     fit_mode: 'off', warmup: false, parallel: 1, cache_prompt: true, cache_idle_slots: true, cache_ram: 256, ctx_checkpoints: 64,
     slots_enabled: true, metrics: true, props: true, mmproj_auto: false,
-    kv_checkpoint: { enabled: true, auto_save: true, auto_restore: true, storage_limit_gib: 1, minimum_prompt_tokens: 64 } }
+    kv_checkpoint: { enabled: true, auto_save: true, auto_restore: true, storage_limit_gib: 1, minimum_prompt_tokens: 64,
+      allow_local_validation: false, accept_unverified_risk: unverified } }
   const current = await client.call('instances.get', { id }, { allowFailure: true })
   await client.mutate(current.ok ? 'instances.update' : 'instances.create', { id, revision: (await client.call('service.status')).revision, [current.ok ? 'patch' : 'config']: config })
   mcp = await client.mcp()
   const eligibility = await mcp.tool('checkpoints.eligibility', { id })
   record('eligibility', eligibility)
   assert.equal(eligibility.eligible, true, JSON.stringify(eligibility))
+  assert.equal(eligibility.qualification, unverified ? 'unverified' : 'reviewed')
   await mcp.mutate('checkpoints.clear', { id })
   await client.mutate('routes.update', { revision: (await client.call('routes.get')).revision, patch: { host: '127.0.0.1', port: 18185, default_instance_id: id, strict_model_routing: true, health_check_interval_ms: 1000, routes: [{ id: 'checkpoint-route', enabled: true, model_alias: 'checkpoint-test', target_instance_id: id, priority: 0, weight: 1, max_concurrent_requests: 1 }] } })
   const cold = await start()
@@ -68,6 +71,8 @@ async function main() {
   record('controlled-stop-saves-real-slot-state', saved)
   const restored = await start()
   assert.equal(restored.last_operation, 'restore'); assert.equal(restored.last_outcome, 'success', JSON.stringify(restored))
+  assert.equal(restored.unverified, unverified)
+  assert.equal(restored.restore_reuse.measured_responses, 0)
   const secondPid = (await client.call('instances.health', { id })).running.pid
   assert.notEqual(firstPid, secondPid)
   const second = await completion()
@@ -76,11 +81,16 @@ async function main() {
   let observed
   for (let i = 0; i < 30; i++) {
     observed = await mcp.tool('checkpoints.status', { id })
-    if (observed.reuse_observation?.cached_tokens > 0) break
+    if (observed.restore_reuse?.first_response) break
     await sleep(500)
   }
-  // Tiny requests can finish between monitor samples. The response is the exact
-  // first-request evidence; a missing sample must remain unavailable, not zero.
+  // Tiny requests can finish between slot polls. The proxy must retain the
+  // explicit response counters independently of any samples.
+  assert.deepEqual(observed.restore_reuse?.first_response, {
+    cached_tokens: second.usage.prompt_tokens_details.cached_tokens,
+    input_tokens: second.usage.prompt_tokens,
+  })
+  assert.equal(observed.restore_reuse.measured_responses, 1)
   if (observed.reuse_observation) assert.ok(observed.reuse_observation.cached_tokens > 0, JSON.stringify(observed))
   record('cross-process-restore-and-first-request-cache-reuse', { status: observed, usage: second.usage, output: second.choices[0].text, old_pid: firstPid, new_pid: secondPid })
   // Preserve a rollback copy, then corrupt only this test instance's saved payload.

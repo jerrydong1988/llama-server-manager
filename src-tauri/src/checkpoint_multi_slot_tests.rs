@@ -425,19 +425,16 @@ mod multi_slot {
                 .phase,
             CheckpointPhase::Ready
         );
-        fresh.observe_restored_request(
-            "instance-1",
-            901,
-            &crate::commands::telemetry::SlotSnapshotRecord {
-                slot_id: 3,
-                is_processing: true,
-                n_ctx: 4096,
-                n_past: None,
-                task_id: Some(99),
-                cached_tokens: Some(515),
-                processed_tokens: Some(1),
-            },
-        );
+        let sample = crate::commands::telemetry::SlotSnapshotRecord {
+            slot_id: 3,
+            is_processing: true,
+            n_ctx: 4096,
+            n_past: None,
+            task_id: Some(99),
+            cached_tokens: Some(515),
+            processed_tokens: Some(1),
+        };
+        fresh.observe_restored_request("instance-1", 901, &sample);
         assert_eq!(
             fresh
                 .status("instance-1")
@@ -447,5 +444,17 @@ mod multi_slot {
                 .slot_id,
             3
         );
+        let mut other = sample.clone();
+        other.slot_id = 0;
+        other.task_id = Some(100);
+        other.cached_tokens = Some(0);
+        fresh.observe_restored_request("instance-1", 901, &other);
+        fresh.observe_restored_request("instance-1", 901, &sample);
+        let status = fresh.status("instance-1").unwrap();
+        assert_eq!(status.reuse_observation.unwrap().slot_id, 0);
+        let reuse = status.restore_reuse.unwrap();
+        assert_eq!(reuse.restored_slots, vec![3]);
+        assert_eq!(reuse.first_by_slot.len(), 1);
+        assert_eq!(reuse.first_by_slot[&3].cached_tokens, 515);
     }
 }

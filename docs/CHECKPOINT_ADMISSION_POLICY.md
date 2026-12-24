@@ -5,8 +5,19 @@ embedded reviewed profiles remain available at their recorded scope. Additional
 compatible Windows/ROCm configurations can earn a local, experimental
 qualification without adding their model or runtime hashes to source code.
 
-`kv_checkpoint.allow_local_validation` defaults to `false`. Enabling it alone
-does not qualify a configuration, start an instance, or change its engine.
+Checkpointing is off by default. With `kv_checkpoint.enabled` set, the instance
+owner chooses one policy. Existing configurations keep their original behavior.
+
+| Policy | `allow_local_validation` | `accept_unverified_risk` | Admission |
+| --- | --- | --- | --- |
+| Standard (default) | false | false | Reviewed scope only |
+| Local validation | true | false | Reviewed scope or a valid local receipt |
+| Force enable | false | true | Skip compatibility qualification after explicit acknowledgement |
+
+Omitted fields default to false. If both are true, local validation takes
+precedence and normalization clears the risk acknowledgement. Switching policies
+does not run a test or change engines. The GUI requires confirmation before
+selecting force enable. For CLI updates, send both fields explicitly.
 
 | Eligibility | Behavior |
 | --- | --- |
@@ -14,6 +25,33 @@ does not qualify a configuration, start an instance, or change its engine.
 | `needs_validation` | A compatible candidate; persistence stays disabled until its isolated test passes and local validation is enabled. |
 | `local_validated` | This exact configuration has a current local receipt. It remains experimental. |
 | `unsupported` | A structural requirement is missing; the current local validator cannot admit it. |
+| `unverified` | The owner accepted the risk for this instance. No qualification receipt is issued. |
+| `blocked` | Force enable cannot satisfy a required setting or runtime capability. |
+
+## Force enable
+
+An unreviewed build, hybrid architecture, advertised speculative combination,
+KV type, or context size can be tried without an isolated validation run.
+This includes configurations that previously failed a compatibility experiment.
+Incorrect generation, ineffective caching, extra storage use and crashes are
+possible. A successful restore does not promote the configuration.
+
+The manager still requires a managed local inference engine, slot save/restore
+capabilities, a supported slot topology and cache retention settings. It rejects
+unmanaged lookup state, custom paths to slot storage and unknown file identities.
+A selected local projector is included by content hash. Remote and unbound
+automatic projectors are unavailable. The additional fingerprint material
+selects a separate generation directory even for a text-only model. Both sets
+count toward the instance quota. File integrity, re-save verification, routing
+gates, rejection markers and cold process replacement are unchanged.
+
+After successful restore, `checkpoints.status.restore_reuse` records the first
+and latest successfully delivered proxy responses with explicit cache and
+input counters, plus the first observed task on each restored slot. Slot polls
+can update a task during prefill and miss short requests. The two sources
+overlap. Never sum them or infer hits from the number of tokens in a file.
+An absent counter is unknown. A measured zero with positive input is a miss.
+Counts can include process-local caching. A new process starts with no samples.
 
 The UI exposes **Run isolated validation** and cancellation. The owner CLI/MCP
 operation is `checkpoints.validate` with an instance `id`; it returns a durable
@@ -134,7 +172,7 @@ completed, unblocked receipt and cannot revive one blocked by an earlier failure
   `kv-checkpoints/.qualification-runs`. Dotted names cannot be instance IDs.
   These directories use the existing private-directory and reparse protections.
 - Both direct launch and the background runtime recheck admission. The runtime
-  advertises `kv_checkpoint_v4_local_qualification`; older runtime owners cannot
+  advertises `kv_checkpoint_v5_unverified_reuse`; older runtime owners cannot
   silently consume the new eligibility contract.
 
 Checksums, immutable generations, atomic latest-pointer replacement, complete

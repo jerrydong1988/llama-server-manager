@@ -3,7 +3,7 @@ import { LoaderCircle, Trash2 } from 'lucide-react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../store'
-import type { Instance } from '../../store/types'
+import type { CheckpointStatus, Instance } from '../../store/types'
 import {
   canClearCheckpoint,
   checkpointOperationLabel,
@@ -14,13 +14,68 @@ import {
 } from '../../checkpointView'
 import { Badge, Button } from '../ui'
 
+function HitCount({ label, cached, input }: { label: string; cached: number; input: number }) {
+  const rate = (cached / input).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })
+  return (
+    <div className="min-w-0">
+      <span className="block text-ui-muted">{label}</span>
+      <span className="block break-words text-sm tabular-nums">
+        <strong className={cached ? 'text-ui-positive' : 'text-ui-ink'}>{cached.toLocaleString()}</strong>
+        {' / '}{input.toLocaleString()} · {rate}
+      </span>
+    </div>
+  )
+}
+
+function RestoreHits({ status }: { status: CheckpointStatus }) {
+  const { t } = useI18n()
+  const labels = t.checkpoint
+  const reuse = status.restore_reuse
+  const first = reuse?.first_response
+  const latest = reuse?.latest_response
+  const samples = Object.values(reuse?.first_by_slot ?? {})
+  const observation = status.reuse_observation
+  const lastTask = useAppStore(state => state.lastCompletedTaskByInstance[status.instance_id])
+  const prefillMs = observation && lastTask?.task_id === observation.task_id
+    && lastTask.slot_id === observation.slot_id && lastTask.started_at_ms >= status.updated_at
+    ? lastTask.prompt_time_ms : undefined
+  const slotDetails = (
+    <div className="space-y-1">
+      {observation?.slot_id !== undefined && <div>Slot {observation.slot_id}</div>}
+      <div>{labels.observedCachedTokens}: {observation?.cached_tokens.toLocaleString() ?? '--'}</div>
+      <div>{labels.observedProcessedTokens}: {observation?.processed_tokens.toLocaleString() ?? '--'}</div>
+      <div>{labels.observedPrefill}: {prefillMs == null ? '--' : `${prefillMs.toLocaleString()} ms`}</div>
+    </div>
+  )
+  return (
+    <div className="space-y-2 border-t border-ui-line pt-3 text-xs leading-5">
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <strong className="text-ui-ink">{labels.reuseTitle}</strong>
+        <span className="text-ui-muted">{labels.hitUnit}</span>
+      </div>
+      {!first && !observation && <p className="text-ui-muted">{labels.waitingForReuse}</p>}
+      {first && <HitCount label={labels.firstResponse} cached={first.cached_tokens} input={first.input_tokens} />}
+      {latest && reuse && reuse.measured_responses > 1 && (
+        <HitCount label={labels.latestResponse} cached={latest.cached_tokens} input={latest.input_tokens} />
+      )}
+      {samples.map(sample => (
+        <HitCount key={sample.slot_id} label={`Slot ${sample.slot_id} · ${labels.firstSlot}`}
+          cached={sample.cached_tokens} input={sample.cached_tokens + sample.processed_tokens} />
+      ))}
+      {reuse ? observation && (
+        <details open={!first}>
+          <summary className="cursor-pointer text-ui-muted">{labels.slotDetails}</summary>
+          {slotDetails}
+        </details>
+      ) : slotDetails}
+      <p className="text-ui-muted">{labels.observationHint}</p>
+    </div>
+  )
+}
+
 export function CheckpointStatusCard({ instance }: { instance: Instance }) {
   const { t } = useI18n()
   const status = useAppStore(state => state.checkpointStatuses[instance.id])
-  const lastTask = useAppStore(state => state.lastCompletedTaskByInstance[instance.id])
-  const observation = status?.phase === 'ready' ? status.reuse_observation : undefined
-  const prefillMs = observation && lastTask?.task_id === observation.task_id && lastTask.started_at_ms >= (status?.updated_at ?? Infinity)
-    ? lastTask.prompt_time_ms : undefined
   const lifecycle = useAppStore(state => state.instanceLifecycle[instance.id])
   const clearCheckpoint = useAppStore(state => state.clearCheckpoint)
   const [clearing, setClearing] = useState(false)
@@ -46,14 +101,15 @@ export function CheckpointStatusCard({ instance }: { instance: Instance }) {
 
   return (
     <div className="space-y-3 rounded-lg border border-ui-line bg-ui-inset p-3 text-sm">
-      <div className="flex items-center justify-between gap-3">
-        <div className="text-xs font-semibold text-ui-body">{t.checkpoint.statusTitle}</div>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="shrink-0 text-xs font-semibold text-ui-body">{t.checkpoint.statusTitle}</div>
         {status && (
           <Badge tone={status.last_outcome === 'failed' ? 'red' : status.phase === 'ready' ? 'emerald' : status.phase === 'ready_cold' ? 'amber' : 'violet'}>
             {checkpointPhaseLabel(status.phase, t.checkpoint)}
           </Badge>
         )}
       </div>
+      {status?.unverified && <Badge tone="amber">{t.checkpoint.unverifiedBadge}</Badge>}
       {status ? (
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
           <div>
@@ -89,7 +145,7 @@ export function CheckpointStatusCard({ instance }: { instance: Instance }) {
           </div>
           <div>
             <div className="text-ui-muted">{t.checkpoint.updatedAt}</div>
-            <div className="mt-0.5 text-ui-ink">{status.updated_at > 0 ? new Date(status.updated_at).toLocaleString() : '--'}</div>
+            <div className="mt-0.5 break-words text-ui-ink">{status.updated_at > 0 ? new Date(status.updated_at).toLocaleString() : '--'}</div>
           </div>
           <div className="col-span-2">
             <div className="text-ui-muted">{t.checkpoint.reason}</div>
@@ -99,16 +155,7 @@ export function CheckpointStatusCard({ instance }: { instance: Instance }) {
       ) : (
         <p className="text-xs leading-5 text-ui-muted">{t.checkpoint.noData}</p>
       )}
-      {status?.phase === 'ready' && (
-        <div className="space-y-2 border-t border-ui-line pt-2 text-xs">
-          <p className="text-ui-muted">{t.checkpoint.restoreVerifiedHint}</p>
-          {observation?.slot_id !== undefined && <div>Slot {observation.slot_id}</div>}
-          <div>{t.checkpoint.observedCachedTokens}: {observation?.cached_tokens.toLocaleString() ?? '--'}</div>
-          <div>{t.checkpoint.observedProcessedTokens}: {observation?.processed_tokens.toLocaleString() ?? '--'}</div>
-          <div>{t.checkpoint.observedPrefill}: {prefillMs == null ? '--' : `${prefillMs.toLocaleString()} ms`}</div>
-          <p className="text-ui-muted">{t.checkpoint.observationHint}</p>
-        </div>
-      )}
+      {status?.phase === 'ready' && <RestoreHits status={status} />}
       <Button
         onClick={() => void handleClear()}
         disabled={!canClear || clearing}

@@ -2,9 +2,9 @@ mod launch_plan;
 
 use launch_plan::{LaunchPlan, LaunchPurpose};
 use crate::checkpoint::{
-    build_checkpoint_fingerprint, evaluate_checkpoint_eligibility, CheckpointEligibility,
+    evaluate_checkpoint_eligibility, CheckpointEligibility,
     CheckpointEligibilityContext, CheckpointFingerprint, CheckpointReasonCode,
-    EngineCheckpointCapabilities, FingerprintMaterials, LlamaSlotClient, SlotBackend,
+    EngineCheckpointCapabilities, LlamaSlotClient, SlotBackend,
     CHECKPOINT_SLOT_OPERATION_TIMEOUT,
 };
 use crate::commands::adlx;
@@ -2355,6 +2355,21 @@ async fn assess_checkpoint_eligibility(
         ))
         .is_ok();
     let model_artifacts_complete = main_model_artifacts_complete && draft_model_artifacts_complete;
+    if config.kv_checkpoint.unverified() {
+        let flags = engine_capabilities.map(|caps| {
+            EngineCheckpointCapabilities::from_supported_flags(&caps.supported_flags)
+        }).unwrap_or_default();
+        return evaluate_checkpoint_eligibility(CheckpointEligibilityContext {
+            config,
+            workload,
+            managed_local_engine: true,
+            engine_capabilities: flags,
+            engine_speculative_types: engine_capabilities.map_or(&[], |caps| caps.speculative_types.as_slice()),
+            model_architecture: model_architecture.as_deref(),
+            model_artifacts_complete,
+            model_has_swa,
+        });
+    }
     let model_identities = if let Some(fingerprint) = final_fingerprint {
         Some((fingerprint.model_sha256.clone(), fingerprint.draft_model_sha256.clone().unwrap_or_default()))
     } else if engine_capabilities.is_some_and(|caps| {
@@ -2681,33 +2696,9 @@ async fn prepare_checkpoint_launch_plan(
     let store = state.checkpoint_coordinator.store().clone();
     let fingerprint_config = config.clone();
     let model_path = std::path::PathBuf::from(&config.model_path);
-    let draft_model_path = (!config.draft_model_path.trim().is_empty())
-        .then(|| std::path::PathBuf::from(&config.draft_model_path));
     let engine_path = std::path::PathBuf::from(engine_exe);
-    let template_path = (!config.chat_template_file.trim().is_empty())
-        .then(|| std::path::PathBuf::from(&config.chat_template_file));
     let fingerprint = tokio::task::spawn_blocking(move || {
-        let model_sha256 = store.effective_model_sha256(&model_path, &fingerprint_config.model_extra_files)?;
-        let draft_model_sha256 = draft_model_path
-            .as_deref()
-            .map(|path| store.model_artifact_sha256(path))
-            .transpose()?;
-        let engine_sha256 = store.engine_artifact_sha256(&engine_path)?;
-        let chat_template_file_sha256 = template_path
-            .as_deref()
-            .map(|path| store.content_sha256(path))
-            .transpose()?;
-        build_checkpoint_fingerprint(
-            &fingerprint_config,
-            &FingerprintMaterials {
-                model_sha256,
-                draft_model_sha256,
-                engine_sha256,
-                engine_version,
-                backend,
-                chat_template_file_sha256,
-            },
-        )
+        store.build_fingerprint(&fingerprint_config, &model_path, &engine_path, &engine_version, &backend)
     })
     .await;
     let fingerprint = match fingerprint {
@@ -4060,9 +4051,13 @@ fn monitor_loop(
                     slot,
                 );
             }
-            if let Some(status) = state.checkpoint_coordinator.status(instance_id) {
-                emit_checkpoint_status(&app, &status);
-            }
+        }
+        // Proxy counters can arrive even when a slot poll is unavailable.
+        if let Some(status) = app.state::<AppState>().checkpoint_coordinator.status(instance_id)
+            .filter(|status| status.expected_pid == Some(expected_pid)
+                && (sample.slots.is_some() || status.restore_reuse.is_some()))
+        {
+            emit_checkpoint_status(&app, &status);
         }
 
         crate::commands::monitoring::update_metrics(

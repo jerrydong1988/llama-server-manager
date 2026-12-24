@@ -173,8 +173,8 @@ export function CheckpointPanel({
           disabled={!policy.enabled} />
       </div>
 
-      <CheckpointValidation config={config} engineExe={engineExe ?? ''} eligibility={eligibility} labels={labels}
-        onChange={value => update('allow_local_validation', value)}
+      <CheckpointValidation key={instanceId} config={config} engineExe={engineExe ?? ''} eligibility={loading ? null : eligibility} labels={labels}
+        onChange={onCheckpointChange}
         onValidated={() => setValidationRevision(value => value + 1)} />
 
       {policy.enabled && (
@@ -182,8 +182,9 @@ export function CheckpointPanel({
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               <p className="text-xs font-semibold uppercase tracking-wide text-ui-muted">{labels.eligibility}</p>
-              <p className={`mt-1 text-sm font-medium ${eligibility?.eligible ? 'text-ui-positive' : 'text-ui-warn'}`}>
-                {loading ? labels.checking : eligibility?.eligible ? labels.eligible : labels.ineligible}
+              <p className={`mt-1 text-sm font-medium ${eligibility?.eligible && !policy.accept_unverified_risk ? 'text-ui-positive' : 'text-ui-warn'}`}>
+                {loading ? labels.checking : !eligibility?.eligible ? labels.ineligible
+                  : eligibility.qualification === 'unverified' ? labels.unverifiedEligible : labels.eligible}
               </p>
               {!loading && reasons.length > 0 && (
                 <ul className="mt-2 space-y-1 text-xs text-ui-muted">

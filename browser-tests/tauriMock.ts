@@ -1165,6 +1165,9 @@ mockIPC((command, payload) => {
         OkCancelCustom?: [string, string]
         OkCustom?: string
       } | undefined
+      if (BROWSER_SCENARIO === 'checkpoint-local-validation-decline' && args.title === '强制启用（风险自负）') {
+        return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
+      }
       if (BROWSER_SCENARIO === 'updater-maintenance-defer' && args.title === '现在重启运行中的任务？') return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
       if (['删除记录', '清理全部已结束任务', 'Delete record', 'Clear all finished tasks'].includes(String(args.title))
         && !window.__MANAGEMENT_TASK_TEST__.confirmation()) return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
@@ -1206,6 +1209,11 @@ mockIPC((command, payload) => {
     }
     case 'get_checkpoint_eligibility': {
       const config = args.config as InstanceConfig
+      if (config.kv_checkpoint.accept_unverified_risk && !config.kv_checkpoint.allow_local_validation) {
+        const reasons = config.slots_enabled ? [] : ['slots_required']
+        return { eligible: !reasons.length, can_validate: false, qualification: reasons.length ? 'blocked' : 'unverified',
+          reason_code: reasons[0] ?? 'none', reasons }
+      }
       if (BROWSER_SCENARIO?.startsWith('checkpoint-local-validation')) {
         const eligible = localCheckpointValidated && config.kv_checkpoint.allow_local_validation === true
         return { eligible, can_validate: true, qualification: eligible ? 'local_validated' : 'needs_validation',

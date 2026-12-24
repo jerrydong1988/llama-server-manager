@@ -48,7 +48,8 @@ function debugExecutable() {
   const executable = process.platform === 'win32'
     ? 'llama-server-manager.exe'
     : 'llama-server-manager'
-  return path.resolve(__dirname, '..', 'src-tauri', 'target', 'debug', executable)
+  const target = process.env.CARGO_TARGET_DIR || path.resolve(__dirname, '..', 'src-tauri', 'target')
+  return path.resolve(target, 'debug', executable)
 }
 
 async function readToken(dataDir) {
@@ -487,7 +488,7 @@ async function main() {
       || !status.reply.payload?.capabilities?.includes('background_detach_v1')
       || !status.reply.payload?.capabilities?.includes('config_sync_ack_v1')
       || !status.reply.payload?.capabilities?.includes('runtime_error_ack_v1')
-      || !status.reply.payload?.capabilities?.includes('kv_checkpoint_v4_local_qualification')
+      || !status.reply.payload?.capabilities?.includes('kv_checkpoint_v5_unverified_reuse')
       || !status.reply.payload?.capabilities?.includes('router_usage_v6')
       || !status.reply.payload?.capabilities?.includes('router_listener_no_inherit_v2_authorized_replay')
       || typeof status.reply.payload?.checkpoints !== 'object') {
@@ -959,7 +960,7 @@ async function main() {
   }
 }
 
-module.exports = { spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit }
+module.exports = { debugExecutable, spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit }
 
 if (require.main === module) main().catch(error => {
   console.error(error)

@@ -1384,6 +1384,7 @@ mod tests {
                 engine_version: "local-test".into(),
                 backend: "ROCm".into(),
                 chat_template_file_sha256: None,
+                projector_sha256: None,
             },
         )
         .unwrap()

@@ -183,7 +183,12 @@ fn prepare_runtime_checkpoint_launch(
     if !checkpoint.eligibility.eligible {
         return (checkpoint.eligibility, checkpoint.fingerprint);
     }
-    if !spec.config.model_extra_files.is_empty() && checkpoint.eligibility.qualification.as_deref() != Some("local_validated") {
+    let unverified = checkpoint.eligibility.qualification.as_deref() == Some("unverified");
+    if unverified != spec.config.kv_checkpoint.unverified()
+        || (unverified && !spec.config.kv_checkpoint.enabled)
+        || (!unverified && !spec.config.model_extra_files.is_empty()
+            && checkpoint.eligibility.qualification.as_deref() != Some("local_validated"))
+    {
         return downgrade_runtime_checkpoint(spec, CheckpointReasonCode::LocalValidationRequired);
     }
     if checkpoint.eligibility_revision != crate::checkpoint::CHECKPOINT_ELIGIBILITY_REVISION {
@@ -2150,6 +2155,10 @@ impl RuntimeSupervisor {
 }
 
 impl ProxyDataSource for RuntimeSupervisor {
+    fn checkpoint_coordinator(&self) -> Option<Arc<CheckpointCoordinator>> {
+        Some(self.checkpoint_coordinator.clone())
+    }
+
     fn proxy_snapshot(&self) -> ProxyRuntimeSnapshot {
         let state = self.state.lock().unwrap();
         let proxy_status = self.proxy_status.lock().unwrap();
@@ -2598,6 +2607,28 @@ mod tests {
         assert!(eligibility.eligible);
         assert_eq!(fingerprint, Some(checkpoint_fingerprint()));
         assert_eq!(spec.command.len(), 3);
+    }
+
+    #[test]
+    fn runtime_checkpoint_requires_matching_unverified_consent() {
+        let directory = TestDirectory::new();
+        let coordinator = CheckpointCoordinator::new(CheckpointStore::new(directory.path()));
+        let expected = coordinator.store().prepare_instance("instance-1").unwrap();
+        for (risk, forced) in [(false, true), (true, false), (true, true)] {
+            let mut spec = detach_spec();
+            spec.config.kv_checkpoint.enabled = true;
+            spec.config.kv_checkpoint.accept_unverified_risk = risk;
+            spec.command = vec!["llama-server".into(), "--slot-save-path".into(), expected.to_string_lossy().into()];
+            let mut checkpoint = eligible_checkpoint();
+            if forced {
+                checkpoint.eligibility.qualification = Some("unverified".into());
+            }
+            spec.checkpoint = Some(checkpoint);
+            let (eligibility, fingerprint) = prepare_runtime_checkpoint_launch(&coordinator, &mut spec);
+            assert_eq!(eligibility.eligible, risk && forced);
+            assert_eq!(fingerprint.is_some(), risk && forced);
+            assert_eq!(spec.command.len(), if risk && forced { 3 } else { 1 });
+        }
     }
 
     #[test]

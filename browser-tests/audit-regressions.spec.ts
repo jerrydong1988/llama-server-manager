@@ -50,6 +50,32 @@ test('portable executables do not request an incompatible installer update', asy
   expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.updaterCheckCount)).toBe(0)
 })
 
+test('checkpoint hits keep first measurements and separate proxy results from slot samples', async ({ page }, testInfo) => {
+  await openTab(page, 'instances', 'checkpoint-observation')
+  await expect(page.getByText('检查点状态', { exact: true })).toBeVisible()
+  const emit = (measured: boolean) => page.evaluate(measured => window.__TAURI_BROWSER_TEST__.emitEvent('checkpoint-status', {
+    instance_id: 'browser-test-instance', phase: 'ready', routable: true, unverified: true,
+    expected_pid: 1234, last_operation: 'restore', last_outcome: 'success', prompt_tokens: 8192,
+    slot_count: 4, checkpoint_slots: [3], reason_code: 'none', updated_at: Date.now(),
+    restore_reuse: {
+      restored_slots: [3], measured_responses: measured ? 2 : 0,
+      first_response: measured ? { cached_tokens: 0, input_tokens: 20 } : null,
+      latest_response: measured ? { cached_tokens: 750, input_tokens: 1000 } : null,
+      first_by_slot: measured ? { 3: { slot_id: 3, task_id: 7, cached_tokens: 750, processed_tokens: 250, observed_at: Date.now() } } : {},
+    },
+  }), measured)
+  await emit(false)
+  await expect(page.getByText('等待引擎报告请求的缓存用量')).toBeVisible()
+  await expect(page.getByText('强制启用 · 未验证')).toBeVisible()
+  await emit(true)
+  await expect(page.getByText('等待引擎报告请求的缓存用量')).toHaveCount(0)
+  const row = (label: string) => page.getByText(label, { exact: true }).locator('..')
+  await expect(row('首次有计数的代理响应')).toContainText('0 / 20 · 0%')
+  await expect(row('最近有计数的代理响应')).toContainText(/750 \/ 1,?000 · 75%/)
+  await expect(row('Slot 3 · 首次观测')).toContainText(/750 \/ 1,?000 · 75%/)
+  await page.getByText('检查点状态', { exact: true }).locator('../..').screenshot({ path: testInfo.outputPath('checkpoint-actual-hits.png') })
+})
+
 test('checkpoint file verification does not invent request cache hits', async ({ page }) => {
   await openTab(page, 'instances', 'checkpoint-observation')
   await expect(page.getByText('检查点状态', { exact: true })).toBeVisible()

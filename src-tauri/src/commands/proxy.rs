@@ -217,6 +217,7 @@ mod flm;
 
 #[derive(Clone)]
 struct ResolvedProxyTarget {
+    checkpoint_pid: Option<u32>,
     flm: Option<Arc<InstanceConfig>>,
     flm_role: String,
     public: ProxyTarget,
@@ -269,6 +270,10 @@ pub(crate) struct ProxyRuntimeSnapshot {
 pub(crate) trait ProxyDataSource: Send + Sync {
     fn proxy_snapshot(&self) -> ProxyRuntimeSnapshot;
 
+    fn checkpoint_coordinator(&self) -> Option<Arc<crate::checkpoint::CheckpointCoordinator>> {
+        None
+    }
+
     fn proxy_config(&self) -> ProxyConfig {
         self.proxy_snapshot().config
     }
@@ -305,6 +310,10 @@ struct TauriProxyDataSource {
 }
 
 impl ProxyDataSource for TauriProxyDataSource {
+    fn checkpoint_coordinator(&self) -> Option<Arc<crate::checkpoint::CheckpointCoordinator>> {
+        Some(self.app.state::<AppState>().checkpoint_coordinator.clone())
+    }
+
     fn proxy_snapshot(&self) -> ProxyRuntimeSnapshot {
         let state = self.app.state::<AppState>();
         let config = state.proxy_config.lock().unwrap().clone();
@@ -980,6 +989,7 @@ fn resolved_target_for_id(
     }
     let workload = stored_instance_workload(config, &running_info.workload);
     Some(ResolvedProxyTarget {
+        checkpoint_pid: config.kv_checkpoint.enabled.then_some(running_info.pid),
         flm:crate::fastflowlm::is_flm(config).then(||Arc::new(config.clone())),
         flm_role:String::new(),
         engine_kind: config.engine_kind,
@@ -3497,6 +3507,11 @@ async fn proxy_upstream(
     let response_model =
         public_response_model(&proxy_config, &target.public, requested_model.as_deref());
     usage.target(&target.public.instance_id, &response_model);
+    if let Some(pid) = target.checkpoint_pid {
+        if let Some(coordinator) = router_state.source.checkpoint_coordinator() {
+            usage.track_checkpoint(coordinator, pid);
+        }
+    }
     global_permit.target(&response_model, &target.public.instance_id);
     let upstream_body = if target.flm.is_some(){
         if let Err(message)=flm::resolve_live(&mut target,&proxy_config).await {
@@ -5780,6 +5795,7 @@ mod tests {
     #[test]
     fn target_url_brackets_ipv6_and_preserves_prefix_and_query() {
         let target = super::ResolvedProxyTarget {
+            checkpoint_pid: None,
             flm: None, flm_role: String::new(),
             engine_kind: crate::gufo::EngineKind::LlamaCpp,
             public: ProxyTarget {

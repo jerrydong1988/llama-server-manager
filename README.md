@@ -141,7 +141,7 @@ Inspect resources, history, and diagnostics with workload-aware metrics: separat
 - AMD ADLX、NVIDIA NVML 和系统指标自适应降级。
 - 实例 API Key 与 API Key 文件支持；统一路由支持摘要持久化的多 Key、推理/发现权限、独立限流和精确 Origin CORS。
 - 同一统一路由原生支持 OpenAI Chat Completions / Responses 与 Anthropic Messages，并提供严格模型边界、健康探测、熔断、四种调度策略、安全 `/slots` 发现和 Prometheus 指标。
-- 可选的实验性 KV / Prefill Cache Checkpoint 保存已获资格的 slot 集合；标准支持范围之外的兼容 Windows/ROCm 组合可运行隔离本机验证。`draft-*` 需要 target/draft context 持久化能力、正数 `ctx_checkpoints` 及匹配的资格证据；多 slot 需要验证整组保存与恢复。资格绑定模型、运行库、配置和环境，修改 `LLAMA_KV_ROWS_DISABLE` 或使用旧凭据时需重新验证。恢复失败后通过新进程隔离，文件验证与实际请求复用指标分别展示。
+- 实验性 KV / Prefill Cache Checkpoint 默认关闭。按实例选择标准支持、本机验证（Windows/ROCm）或强制启用（风险自负）。前两档使用 `draft-*` 时要求引擎确认主模型与草稿模型的上下文持久化能力，并通过对应范围的验证。更改模型、引擎、关键参数或 `LLAMA_KV_ROWS_DISABLE` 后需重新进行本机验证。强制模式使用独立缓存，仍校验文件指纹和整组 slot 状态。实例页显示恢复后实际命中的 token 数与比例。详见[检查点说明](docs/KV_CACHE_CHECKPOINT.md)。
 - 任务中心统一查看 CLI/MCP 管理操作的结果与历史；存储维护区分可清理暂存、需重启的缓存、目录授权和仅供盘点的外部输出。
 - CLI/MCP 通过本机管理接口共享状态；先打开应用或显式执行 `lsm service start`，连接本身不会自动唤醒已退出的宿主。
 - 独立后台运行时可在管理界面退出后继续托管实例与路由，并在当前用户登录后恢复。
@@ -154,7 +154,7 @@ Inspect resources, history, and diagnostics with workload-aware metrics: separat
 - AMD ADLX, NVIDIA NVML, and system-metric fallback.
 - Inline or file-based instance keys plus hashed, scoped multi-key routing authentication, per-key limits, and exact-origin CORS.
 - Native OpenAI Chat Completions / Responses and Anthropic Messages on one listener, with strict model boundaries, active probes, circuit breaking, four schedulers, safe `/slots` discovery, and Prometheus metrics.
-- Optional experimental KV / Prefill Cache Checkpoint saves the qualified slot set. Compatible Windows/ROCm configurations outside reviewed profiles may run isolated local validation. Draft state requires target/draft context persistence, positive `ctx_checkpoints`, and matching qualification evidence; multiple slots must pass complete-set save and restore. Model, runtime, configuration and environment identity are bound together. Changes to `LLAMA_KV_ROWS_DISABLE` or legacy receipts require revalidation. Failed restores require a fresh process; file verification and observed request reuse are separate.
+- Experimental KV / Prefill Cache Checkpoint is off by default. Choose standard support, local validation (Windows/ROCm), or force enable at your own risk per instance. The first two policies require confirmed target/draft context persistence and matching qualification for draft modes. Revalidate local receipts after changing models, the engine, key settings or `LLAMA_KV_ROWS_DISABLE`. Forced checkpoints use separate storage with file and full-slot verification. The instance page shows measured cached tokens and hit rates after restore. See the [checkpoint guide](docs/KV_CACHE_CHECKPOINT.md).
 - The task center shares CLI/MCP management results and history. Storage maintenance separates cleanup, restart-only caches, directory permissions, and external-file inventory.
 - CLI/MCP shares local management state. Open the app or explicitly run `lsm service start`; connecting does not wake a host after an explicit exit.
 - An independent background runtime that keeps instances and routing alive after the management UI exits and restores them at user login.

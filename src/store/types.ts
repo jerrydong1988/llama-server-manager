@@ -153,6 +153,7 @@ export interface KvCheckpointConfig {
   idle_save_seconds: number
   preserve_longer: boolean
   allow_local_validation?: boolean
+  accept_unverified_risk?: boolean
 }
 
 export type CheckpointPhase =
@@ -162,6 +163,19 @@ export type CheckpointPhase =
 
 export type CheckpointOperation = 'none' | 'save' | 'restore' | 'clear'
 export type CheckpointOutcome = 'none' | 'success' | 'skipped' | 'failed'
+
+export interface CheckpointReuseObservation {
+  slot_id?: number
+  task_id: number
+  cached_tokens: number
+  processed_tokens: number
+  observed_at: number
+}
+
+interface ResponseReuse {
+  cached_tokens: number
+  input_tokens: number
+}
 
 export interface CheckpointStatus {
   instance_id: string
@@ -178,18 +192,20 @@ export interface CheckpointStatus {
   prompt_tokens?: number
   bytes?: number
   duration_ms?: number
-  reuse_observation?: {
-    slot_id?: number
-    task_id: number
-    cached_tokens: number
-    processed_tokens: number
-    observed_at: number
+  unverified?: boolean
+  reuse_observation?: CheckpointReuseObservation
+  restore_reuse?: {
+    restored_slots: number[]
+    first_by_slot: Record<number, CheckpointReuseObservation>
+    first_response: ResponseReuse | null
+    latest_response: ResponseReuse | null
+    measured_responses: number
   }
   updated_at: number
 }
 
 export interface CheckpointEligibility {
-  qualification?: 'reviewed' | 'local_validated' | 'needs_validation' | 'unsupported'
+  qualification?: 'reviewed' | 'local_validated' | 'needs_validation' | 'unsupported' | 'unverified' | 'blocked'
   can_validate?: boolean
   slot_count?: number
   eligible: boolean

@@ -381,11 +381,21 @@ pub struct KvCheckpointConfig {
     pub preserve_longer: bool,
     /// Local qualification is opt-in and never changes the saved-cache identity.
     pub allow_local_validation: bool,
+    /// Explicit per-instance acknowledgement. Never inferred from an old opt-in.
+    pub accept_unverified_risk: bool,
 }
 
 impl KvCheckpointConfig {
+    pub fn unverified(&self) -> bool {
+        self.accept_unverified_risk && !self.allow_local_validation
+    }
+
     pub fn normalize(&mut self) -> bool {
         let before = self.clone();
+        // Conflicting settings from older clients or partial updates fail closed.
+        if self.allow_local_validation {
+            self.accept_unverified_risk = false;
+        }
         if self.idle_save_seconds != 0 {
             self.idle_save_seconds = self.idle_save_seconds.clamp(5, 86_400);
         }
@@ -417,6 +427,7 @@ impl Default for KvCheckpointConfig {
             idle_save_seconds: 0,
             preserve_longer: false,
             allow_local_validation: false,
+            accept_unverified_risk: false,
         }
     }
 }
