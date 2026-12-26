@@ -165,7 +165,8 @@ impl FlmEvent {
                 {
                     let (reused, new) = rest.split_once(" tokens, appending ")?;
                     (reused.parse().ok()?, number(new)?)
-                } else if let Some(rest) = text.strip_prefix("image prompt of ") {
+                } else {
+                    let rest = text.strip_prefix("image prompt of ")?;
                     let total = number(rest)?;
                     if let Some((_, new)) = rest.split_once(", appending ") {
                         let append = number(new)?;
@@ -173,8 +174,6 @@ impl FlmEvent {
                     } else {
                         (0, total)
                     }
-                } else {
-                    return None;
                 };
                 Some(Self::GpuInput { prefix, appended })
             }
@@ -419,9 +418,10 @@ impl From<Sample> for SlotObservation {
             } else {
                 s.prompt_ms
             },
-            draft: s.draft_proposed.zip(s.draft_accepted).or_else(|| {
-                t.draft_n.zip(t.draft_n_accepted).filter(|_| same_decode)
-            }),
+            draft: s
+                .draft_proposed
+                .zip(s.draft_accepted)
+                .or_else(|| t.draft_n.zip(t.draft_n_accepted).filter(|_| same_decode)),
         }
     }
 }
@@ -451,11 +451,9 @@ fn probe(
     endpoint: &str,
     key: &str,
 ) -> Option<(Vec<SlotObservation>, i64)> {
-    IN_FLIGHT
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < 2).then_some(n + 1)
-        })
-        .ok()?;
+    if !super::atomic_counter::reserve(&IN_FLIGHT, 1, 2) {
+        return None;
+    }
     let _permit = Permit;
     let req = client.get(format!("{endpoint}/slots")).timeout(TIMEOUT);
     let req = if key.is_empty() {
@@ -869,6 +867,27 @@ mod tests {
         meter.flm_event(FlmEvent::End(None), 11000);
         assert!(meter.view("id", 1, None, 11001, None).is_none());
         assert!(FlmEvent::parse("[FLM]  OGA generator: replaying all bad tokens").is_none());
+    }
+
+    #[test]
+    fn oga_image_input_counts_only_appended_tokens_and_rejects_invalid_totals() {
+        let parse = |text: &str| FlmEvent::parse(&format!("[FLM] OGA generator: {text}"));
+        assert!(matches!(
+            parse("image prompt of 512 tokens, appending 127"),
+            Some(FlmEvent::GpuInput {
+                prefix: 385,
+                appended: 127
+            })
+        ));
+        assert!(matches!(
+            parse("image prompt of 512 tokens"),
+            Some(FlmEvent::GpuInput {
+                prefix: 0,
+                appended: 512
+            })
+        ));
+        assert!(parse("image prompt of 127 tokens, appending 512").is_none());
+        assert!(parse("unknown prompt of 512 tokens").is_none());
     }
 
     #[test]
