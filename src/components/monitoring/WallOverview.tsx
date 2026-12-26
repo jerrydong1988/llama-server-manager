@@ -9,6 +9,8 @@ import { Button, IconButton } from '../ui'
 import { aggregateInferenceRates, currentInferenceRate, type PhasePoint } from './inferenceThroughput'
 import { FIVE_MINUTES, hostReadings, measuredFrame, numberText, observedStats, type Reading } from './readingModel'
 import { MonitorTrace } from './MonitorReadings'
+import { liveFor, liveRate, useLiveRates } from './liveRates'
+import { rateNumber } from './inferenceThroughput'
 import { WallInstruments } from './HostInstruments'
 import { FleetTable } from './FleetTable'
 import { formatTime } from './monitoringFormat'
@@ -63,8 +65,10 @@ export function WallOverview({
     fresh.length > 0 && fresh.length === running.length ? fresh.reduce((sum, f) => sum + f[key], 0) : null
   const vector = !inferenceIds.length && running.length > 0
   const vectorInstances = running.filter(i => !inferenceIds.includes(i.id))
+  const fast = useLiveRates()
   const aggregate = (phase: 'decode' | 'prefill') => aggregateInferenceRates(
-    inferenceIds.map(id => currentInferenceRate(measuredFrame(frames[id], now) ?? undefined, phase, now)))
+    inferenceIds.map(id => liveRate(liveFor(fast, running.find(i => i.id === id), frames[id], now), phase,
+      currentInferenceRate(measuredFrame(frames[id], now) ?? undefined, phase, now), now)))
   const output = aggregate('decode')
   const input = aggregate('prefill')
   const vectorSum = (key: 'itemsPerSecond' | 'inputTokensPerSecond') => {
@@ -124,13 +128,13 @@ export function WallOverview({
             <div className="wall-main-rate">
               <h2>{partial ? copy.outputRate + ' · ' + copy.subtotal : main.label}</h2>
               <strong data-wall-rate={vector ? 'items' : output.state}>
-                {numberText(main.value)}{main.value != null && <small>{main.unit}</small>}
+                {!vector && output.estimated && '≈'}{vector ? numberText(main.value) : rateNumber(main.value)}{main.value != null && <small>{main.unit}</small>}
               </strong>
               {partial && <span className="monitor-warning">{labels.coverage} {output.covered}/{output.expected}</span>}
             </div>
             <div>
               <span>{secondary.label}</span>
-              <strong data-wall-input>{numberText(secondary.value)}{secondary.value != null && <small>tok/s</small>}</strong>
+              <strong data-wall-input>{vector ? numberText(secondary.value) : rateNumber(secondary.value)}{secondary.value != null && <small>tok/s</small>}</strong>
               {!vector && input.state === 'partial' && <small className="monitor-warning">{copy.subtotal} {input.covered}/{input.expected}</small>}
             </div>
             <div><span>{copy.requests}</span><strong data-wall-active>{numberText(count('activeRequests'), 0)}</strong></div>

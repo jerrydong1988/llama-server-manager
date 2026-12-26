@@ -10,6 +10,7 @@ import type {
 } from '../../store/types'
 import { formatDate, formatDuration, formatMemory, formatMs, formatTime } from './monitoringFormat'
 import { numberText } from './readingModel'
+import { rateNumber } from './inferenceThroughput'
 
 export function RequestRecords({
   copy,
@@ -57,7 +58,7 @@ export function RequestRecords({
           r.model, r.source === 'proxy' ? 'API' : copy.engine,
           r.slot_id >= 0 ? copy.slot + ' ' + r.slot_id : null,
           r.api_format,
-          r.prompt_tps != null ? copy.prefill + ' ' + numberText(r.prompt_tps) + ' tok/s' : null,
+          r.prompt_tps != null ? copy.prefill + ' ' + rateNumber(r.prompt_tps) + ' tok/s' : null,
         ]
           .filter(Boolean)
           .join(' · '),
@@ -135,9 +136,9 @@ export function RequestRecords({
                   </td>
                   <td>{numberText(r.input, 0)}</td>
                   <td>{numberText(r.output, 0)}</td>
-                  {!vector && <td>{numberText(r.prefill)}{r.prefill != null && ' tok/s'}</td>}
+                  {!vector && <td>{rateNumber(r.prefill)}{r.prefill != null && ' tok/s'}</td>}
                   <td>
-                    {numberText(r.rate)}
+                    {vector ? numberText(r.rate) : rateNumber(r.rate)}
                     {r.rate != null && ' ' + (vector ? copy.items : 'tok/s')}
                   </td>
                   <td><span className="request-duration" title={r.duration != null ? numberText(r.duration, 2) + ' ms' : undefined}>

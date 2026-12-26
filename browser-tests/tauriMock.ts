@@ -729,6 +729,7 @@ type BrowserTestControl = {
   saveCount: number
   lastGenerated: GeneratedServerCommand | null
   commandOverride: string[] | null
+  liveRates?: () => unknown
   failProxyStatus: boolean
   downloadQueueOverride: PersistedQueueEntry[] | null
   downloadSettingsOverride: Partial<DownloadManagerSnapshot> | null
@@ -1165,6 +1166,9 @@ mockIPC((command, payload) => {
         OkCancelCustom?: [string, string]
         OkCustom?: string
       } | undefined
+      if (BROWSER_SCENARIO === 'checkpoint-local-validation-decline' && args.title === '强制启用（风险自负）') {
+        return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
+      }
       if (BROWSER_SCENARIO === 'updater-maintenance-defer' && args.title === '现在重启运行中的任务？') return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
       if (['删除记录', '清理全部已结束任务', 'Delete record', 'Clear all finished tasks'].includes(String(args.title))
         && !window.__MANAGEMENT_TASK_TEST__.confirmation()) return buttons?.OkCancelCustom?.[1] ?? 'Cancel'
@@ -1206,6 +1210,11 @@ mockIPC((command, payload) => {
     }
     case 'get_checkpoint_eligibility': {
       const config = args.config as InstanceConfig
+      if (config.kv_checkpoint.accept_unverified_risk && !config.kv_checkpoint.allow_local_validation) {
+        const reasons = config.slots_enabled ? [] : ['slots_required']
+        return { eligible: !reasons.length, can_validate: false, qualification: reasons.length ? 'blocked' : 'unverified',
+          reason_code: reasons[0] ?? 'none', reasons }
+      }
       if (BROWSER_SCENARIO?.startsWith('checkpoint-local-validation')) {
         const eligible = localCheckpointValidated && config.kv_checkpoint.allow_local_validation === true
         return { eligible, can_validate: true, qualification: eligible ? 'local_validated' : 'needs_validation',
@@ -1471,6 +1480,23 @@ mockIPC((command, payload) => {
       return index >= 0
     }
     case 'restore_download_queue': return []
+    case 'get_live_inference':
+      if (control.liveRates) return control.liveRates()
+      if (IS_DOCS_SCENARIO && !vectorDemo) {
+        const { decode, prefill } = monitoringSeries[monitoringSeries.length - 1].inference
+        const ts = monitoringNow
+        const recent = { ...decode, windowMs: 1000 }
+        return [{
+          instanceId: INSTANCE_ID, sessionId: monitoringSessionId, pid: 4243, ts, last: null, streams: [],
+          inference: {
+            prefill, decode: recent,
+            tasks: [{ slotId: 0, taskId: 785, phase: 'decode', startedAt: ts - 8600, processedTokens: 2048,
+              generatedTokens: 312, cachedTokens: 0, progress: 1, decode: recent, prefill,
+              decodeAverage: 43.27, decodeAverageEstimated: true, prefillAverage: 1456.73 }],
+          },
+        }]
+      }
+      return []
     case 'get_monitoring_series':
       return HAS_MONITORING_DATA ? clone(monitoringSeries) : []
     case 'get_system_health': return clone(systemMetrics)

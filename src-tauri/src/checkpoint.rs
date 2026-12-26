@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const CHECKPOINT_SLOT_OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-// v1.1.0 adds the Inkling2, Raon1, Zaya1 and Zonos3 hybrid families.
+// Revision 11 separates opt-in, unverified checkpoints from qualified ones.
 // Persisted eligibility must be reassessed before any checkpoint is restored.
-pub const CHECKPOINT_ELIGIBILITY_REVISION: u32 = 10;
+pub const CHECKPOINT_ELIGIBILITY_REVISION: u32 = 11;
 const MAX_CHECKPOINT_SLOTS: u32 = 4;
 fn one_slot() -> u32 {
     1
@@ -126,6 +126,7 @@ pub enum CheckpointReasonCode {
     SpeculativeDecodingUnsupported,
     LoraUnsupported,
     MultimodalUnsupported,
+    LocalProjectorRequired,
     HybridRecurrentUnsupported,
     ContextCheckpointsRequired,
     SlidingWindowRequiresFullCache,
@@ -170,6 +171,23 @@ pub struct CheckpointReuseObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseReuse {
+    pub cached_tokens: u64,
+    pub input_tokens: u64,
+}
+
+/// Bound to one successful restore, independent of subsequent idle saves.
+/// Response counters have no slot identity and must not be added to slot polls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreReuse {
+    pub restored_slots: Vec<u32>,
+    pub first_by_slot: BTreeMap<u32, CheckpointReuseObservation>,
+    pub first_response: Option<ResponseReuse>,
+    pub latest_response: Option<ResponseReuse>,
+    pub measured_responses: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckpointStatus {
     pub instance_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,6 +213,10 @@ pub struct CheckpointStatus {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse_observation: Option<CheckpointReuseObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_reuse: Option<RestoreReuse>,
+    #[serde(default)]
+    pub unverified: bool,
     pub updated_at: u64,
 }
 
@@ -216,6 +238,8 @@ impl CheckpointStatus {
             bytes: None,
             duration_ms: None,
             reuse_observation: None,
+            restore_reuse: None,
+            unverified: false,
             updated_at,
         }
     }
@@ -481,6 +505,24 @@ fn checkpoint_custom_argument_blockers(config: &InstanceConfig) -> Vec<String> {
     blockers
 }
 
+// An automatically selected or downloaded projector has no stable local file
+// identity. Never let it share a checkpoint with a text-only configuration.
+fn unverified_projector(config: &InstanceConfig) -> Result<Option<&Path>, CheckpointReasonCode> {
+    let off = config.mmproj_mode == "off" || (config.mmproj_mode.is_empty() && config.no_mmproj);
+    if off {
+        return Ok(None);
+    }
+    let emitted = |key: &str| config.explicit_overrides.as_ref()
+        .is_none_or(|fields| fields.iter().any(|name| name == key));
+    let local = emitted("mmproj_path") && !config.mmproj_path.trim().is_empty();
+    let auto = config.mmproj_mode == "on" || (config.mmproj_mode.is_empty() && config.mmproj_auto);
+    let auto_emitted = auto && ["mmproj_mode", "mmproj_auto", "no_mmproj"].into_iter().any(emitted);
+    if (emitted("mmproj_url") && !config.mmproj_url.trim().is_empty()) || (auto_emitted && !local) {
+        return Err(CheckpointReasonCode::LocalProjectorRequired);
+    }
+    Ok(local.then(|| Path::new(&config.mmproj_path)))
+}
+
 pub fn evaluate_checkpoint_eligibility(
     context: CheckpointEligibilityContext<'_>,
 ) -> CheckpointEligibility {
@@ -489,6 +531,7 @@ pub fn evaluate_checkpoint_eligibility(
         return CheckpointEligibility::from_reasons(vec![CheckpointReasonCode::Disabled]);
     }
 
+    let unverified = config.kv_checkpoint.unverified();
     let mut reasons = Vec::new();
     if !(KV_CHECKPOINT_STORAGE_LIMIT_GIB_MIN..=KV_CHECKPOINT_STORAGE_LIMIT_GIB_MAX)
         .contains(&config.kv_checkpoint.storage_limit_gib)
@@ -523,7 +566,7 @@ pub fn evaluate_checkpoint_eligibility(
         );
     }
     if config.parallel != 1
-        && !(matches!(config.parallel, 2 | 4) && context.engine_capabilities.reviewed_multi_slot)
+        && !(matches!(config.parallel, 2 | 4) && (unverified || context.engine_capabilities.reviewed_multi_slot))
     {
         push_reason(&mut reasons, CheckpointReasonCode::ParallelMustBeOne);
     }
@@ -565,16 +608,24 @@ pub fn evaluate_checkpoint_eligibility(
     if !context.engine_capabilities.complete() {
         push_reason(&mut reasons, CheckpointReasonCode::EngineCapabilityMissing);
     }
-    if (!config.draft_model_path.trim().is_empty()
-        && !checkpoint_uses_draft_state(&config.spec_type))
-        || !checkpoint_speculative_types_supported(
-            &config.spec_type,
-            context.engine_speculative_types,
-            context.engine_capabilities.context_checkpoint_persistence,
-        )
+    // Unknown checkpoint persistence is a risk the owner may accept. Missing
+    // native launch modes and unmanaged external state are still blockers.
+    let speculation_supported = if unverified {
+        crate::speculative::parse_speculative_types(&config.spec_type).iter().all(|kind| {
+            context.engine_speculative_types.iter().any(|reported| reported.eq_ignore_ascii_case(kind))
+        })
+    } else {
+        (config.draft_model_path.trim().is_empty() || checkpoint_uses_draft_state(&config.spec_type))
+            && !config.spec_default
+            && checkpoint_speculative_types_supported(
+                &config.spec_type,
+                context.engine_speculative_types,
+                context.engine_capabilities.context_checkpoint_persistence,
+            )
+    };
+    if !speculation_supported
         || !config.lookup_cache_static.trim().is_empty()
         || !config.lookup_cache_dynamic.trim().is_empty()
-        || config.spec_default
     {
         push_reason(
             &mut reasons,
@@ -587,7 +638,14 @@ pub fn evaluate_checkpoint_eligibility(
     {
         push_reason(&mut reasons, CheckpointReasonCode::LoraUnsupported);
     }
-    if !config.mmproj_path.trim().is_empty()
+    if unverified {
+        if let Err(reason) = unverified_projector(config) {
+            push_reason(&mut reasons, reason);
+        }
+        if !config.media_path.trim().is_empty() || !config.rpc_servers.trim().is_empty() {
+            push_reason(&mut reasons, CheckpointReasonCode::UnsupportedConfiguration);
+        }
+    } else if !config.mmproj_path.trim().is_empty()
         || !config.mmproj_url.trim().is_empty()
         || config.mmproj_auto
         || !config.mmproj_mode.trim().is_empty()
@@ -598,11 +656,10 @@ pub fn evaluate_checkpoint_eligibility(
     if !context.model_artifacts_complete {
         push_reason(&mut reasons, CheckpointReasonCode::ModelArtifactsIncomplete);
     }
-    if context.model_has_swa == Some(true) && !config.swa_full
-        && !(context.engine_capabilities.reviewed_swa_checkpoint_reuse
-            && context.engine_capabilities.context_checkpoint_persistence
-            && config.ctx_checkpoints > 0)
-    {
+    let windowed_allowed = config.ctx_checkpoints > 0
+        && (unverified || (context.engine_capabilities.reviewed_swa_checkpoint_reuse
+            && context.engine_capabilities.context_checkpoint_persistence));
+    if context.model_has_swa == Some(true) && !config.swa_full && !windowed_allowed {
         push_reason(
             &mut reasons,
             CheckpointReasonCode::SlidingWindowRequiresFullCache,
@@ -615,6 +672,7 @@ pub fn evaluate_checkpoint_eligibility(
         push_reason(&mut reasons, CheckpointReasonCode::EngineCapabilityMissing);
     }
     match context.model_architecture.map(str::trim) {
+        _ if unverified => {}
         None | Some("") => {
             push_reason(&mut reasons, CheckpointReasonCode::ModelArchitectureUnknown)
         }
@@ -646,6 +704,9 @@ pub fn evaluate_checkpoint_eligibility(
         CheckpointEligibility::from_reasons_and_blockers(reasons, custom_argument_blockers);
     if result.eligible {
         result.slot_count = config.parallel as u32;
+    }
+    if unverified {
+        result.qualification = Some(if result.eligible { "unverified" } else { "blocked" }.into());
     }
     result
 }
@@ -1160,12 +1221,31 @@ pub struct FingerprintMaterials {
     pub engine_version: String,
     pub backend: String,
     pub chat_template_file_sha256: Option<String>,
+    pub projector_sha256: Option<String>,
+}
+
+// The presence of this object creates a separate digest/directory even for
+// identical text-only launches. Old reviewed and qualified bytes stay stable.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnverifiedIdentity<'a> {
+    projector_sha256: Option<&'a str>,
+    mmproj_mode: &'a str,
+    mmproj_auto: bool,
+    no_mmproj: bool,
+    no_mmproj_offload: bool,
+    image_min_tokens: u32,
+    image_max_tokens: u32,
+    mtmd_batch_max_tokens: u32,
+    spec_default: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CanonicalFingerprintV3<'a> {
     fingerprint_schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unverified: Option<UnverifiedIdentity<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parameter_overrides: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1266,6 +1346,30 @@ fn canonical_fingerprint_bytes(
     config: &InstanceConfig,
     materials: &FingerprintMaterials,
 ) -> StoreResult<Vec<u8>> {
+    let unverified = if config.kv_checkpoint.unverified() {
+        let projector = unverified_projector(config)
+            .map_err(|reason| CheckpointStoreError::new(reason, "projector identity unavailable"))?;
+        if projector.is_some() != materials.projector_sha256.is_some()
+            || materials.projector_sha256.as_deref().is_some_and(|value| !is_lower_hex_digest(value))
+        {
+            return Err(CheckpointStoreError::new(
+                CheckpointReasonCode::FingerprintUnavailable, "missing or invalid projector digest",
+            ));
+        }
+        Some(UnverifiedIdentity {
+            projector_sha256: materials.projector_sha256.as_deref(),
+            mmproj_mode: &config.mmproj_mode,
+            mmproj_auto: config.mmproj_auto,
+            no_mmproj: config.no_mmproj,
+            no_mmproj_offload: config.no_mmproj_offload,
+            image_min_tokens: config.image_min_tokens,
+            image_max_tokens: config.image_max_tokens,
+            mtmd_batch_max_tokens: config.mtmd_batch_max_tokens,
+            spec_default: config.spec_default,
+        })
+    } else {
+        None
+    };
     if !is_lower_hex_digest(&materials.model_sha256)
         || materials
             .draft_model_sha256
@@ -1289,6 +1393,7 @@ fn canonical_fingerprint_bytes(
     }
     let environment_defaults_sha256 = environment_defaults_sha256();
     let mut canonical = CanonicalFingerprintV3 {
+        unverified,
         fingerprint_schema_version: if config.explicit_overrides.is_some() || environment_defaults_sha256.is_some() { 4 } else { CHECKPOINT_FINGERPRINT_SCHEMA_VERSION },
         parameter_overrides: None,
         environment_defaults_sha256,
@@ -1370,6 +1475,12 @@ fn canonical_fingerprint_bytes(
         let values = serde_json::to_value(&canonical).map_err(|_| CheckpointStoreError::manifest("fingerprint serialization failed"))?;
         let fields = values.as_object().ok_or_else(|| CheckpointStoreError::manifest("fingerprint fields unavailable"))?;
         let mut active = overrides.iter().filter_map(|field| {
+            if canonical.unverified.is_some() && matches!(field.as_str(),
+                "mmproj_path" | "mmproj_mode" | "mmproj_auto" | "no_mmproj" | "no_mmproj_offload"
+                | "image_min_tokens" | "image_max_tokens" | "mtmd_batch_max_tokens" | "spec_default")
+            {
+                return Some(field.clone());
+            }
             let key = match field.as_str() {
                 "ctx_size_auto" => "ctx_size", "gpu_layers_auto" => "gpu_layers",
                 "kv_unified_mode" => "kv_unified", "chat_template_file" => "chat_template_file_sha256",
@@ -1998,7 +2109,16 @@ impl CheckpointStore {
         } else {
             Some(self.model_artifact_sha256(Path::new(&config.draft_model_path))?)
         };
+        let projector_sha256 = if config.kv_checkpoint.unverified() {
+            unverified_projector(config)
+                .map_err(|reason| CheckpointStoreError::new(reason, "projector identity unavailable"))?
+                .map(|path| self.content_sha256(path))
+                .transpose()?
+        } else {
+            None
+        };
         let materials = FingerprintMaterials {
+            projector_sha256,
             model_sha256: self.effective_model_sha256(model_path, &config.model_extra_files)?,
             draft_model_sha256,
             engine_sha256: self.engine_artifact_sha256(engine_path)?,
@@ -3103,6 +3223,7 @@ struct CoordinatorEntry {
     cold_recovery: bool,
     slot_count: u32,
     idle_slots: BTreeMap<u32, Option<u64>>,
+    observed_slots: BTreeMap<u32, (u64, u64, u64)>,
     idle: IdleSaveSchedule,
 }
 
@@ -3281,6 +3402,8 @@ impl CheckpointCoordinator {
             bytes: None,
             duration_ms: None,
             reuse_observation: None,
+            restore_reuse: None,
+            unverified: eligibility.eligible && policy.unverified(),
             updated_at: checkpoint_now_millis(),
         };
         let mut entries = self
@@ -3298,6 +3421,7 @@ impl CheckpointCoordinator {
                 cold_recovery: false,
                 slot_count: eligibility.slot_count,
                 idle_slots: BTreeMap::new(),
+                observed_slots: BTreeMap::new(),
                 idle: IdleSaveSchedule::default(),
             },
         );
@@ -3464,6 +3588,28 @@ impl CheckpointCoordinator {
             .unwrap_or_default()
     }
 
+    pub(crate) fn observe_restored_response(
+        &self,
+        instance_id: &str,
+        expected_pid: u32,
+        cached_tokens: u64,
+        input_tokens: u64,
+    ) {
+        if input_tokens == 0 || cached_tokens > input_tokens {
+            return;
+        }
+        let Ok(mut entries) = self.entries.lock() else { return };
+        let Some(entry) = entries.get_mut(instance_id) else { return };
+        if entry.status.expected_pid != Some(expected_pid) || entry.status.phase != CheckpointPhase::Ready {
+            return;
+        }
+        let Some(reuse) = entry.status.restore_reuse.as_mut() else { return };
+        let response = ResponseReuse { cached_tokens, input_tokens };
+        reuse.first_response.get_or_insert_with(|| response.clone());
+        reuse.latest_response = Some(response);
+        reuse.measured_responses = reuse.measured_responses.saturating_add(1);
+    }
+
     pub fn observe_restored_request(
         &self,
         instance_id: &str,
@@ -3493,26 +3639,31 @@ impl CheckpointCoordinator {
         {
             return;
         }
-        if entry
-            .status
-            .reuse_observation
-            .as_ref()
-            .is_some_and(|value| {
-                value.task_id == task_id
-                    && value.slot_id == slot.slot_id
-                    && value.cached_tokens == cached_tokens
-                    && value.processed_tokens == processed_tokens
-            })
-        {
+        // An unchanged idle slot later in the poll must not displace a newer
+        // observation from another slot. The launch bounds this map to 4.
+        let counters = (task_id, cached_tokens, processed_tokens);
+        if entry.observed_slots.get(&slot.slot_id) == Some(&counters) {
             return;
         }
-        entry.status.reuse_observation = Some(CheckpointReuseObservation {
+        entry.observed_slots.insert(slot.slot_id, counters);
+        let observation = CheckpointReuseObservation {
             slot_id: slot.slot_id,
             task_id,
             cached_tokens,
             processed_tokens,
             observed_at: checkpoint_now_millis(),
-        });
+        };
+        if let Some(reuse) = entry.status.restore_reuse.as_mut() {
+            if reuse.restored_slots.contains(&slot.slot_id) {
+                // Prefill may span several polls. Refine the same task, but
+                // never replace the first observed task with a later request.
+                let first = reuse.first_by_slot.entry(slot.slot_id).or_insert_with(|| observation.clone());
+                if first.task_id == task_id {
+                    first.clone_from(&observation);
+                }
+            }
+        }
+        entry.status.reuse_observation = Some(observation);
     }
 
     pub fn blocked_phase(&self) -> Option<CheckpointPhase> {
@@ -3591,6 +3742,8 @@ impl CheckpointCoordinator {
         status.bytes = None;
         status.duration_ms = Some(0);
         status.reuse_observation = None;
+        status.restore_reuse = None;
+        status.unverified = false;
         status.updated_at = checkpoint_now_millis();
         entries.insert(
             instance_id.into(),
@@ -3602,6 +3755,7 @@ impl CheckpointCoordinator {
                 policy: crate::models::KvCheckpointConfig::default(),
                 slot_count: 1,
                 idle_slots: BTreeMap::new(),
+                observed_slots: BTreeMap::new(),
                 cold_recovery: false,
                 idle: IdleSaveSchedule::default(),
             },
@@ -3704,6 +3858,15 @@ impl CheckpointCoordinator {
             entry.status.generation_id = Some(manifest.generation_id.clone());
             entry.status.prompt_tokens = Some(manifest.prompt_tokens());
             entry.status.checkpoint_slots = manifest.slots.iter().map(|s| s.id).collect();
+            if update.operation == CheckpointOperation::Restore && update.outcome == CheckpointOutcome::Success {
+                entry.status.restore_reuse = Some(RestoreReuse {
+                    restored_slots: entry.status.checkpoint_slots.clone(),
+                    first_by_slot: BTreeMap::new(),
+                    first_response: None,
+                    latest_response: None,
+                    measured_responses: 0,
+                });
+            }
             entry.status.slot_count = Some(manifest.slot_count);
             entry.status.bytes = Some(manifest.payload_bytes());
         }
@@ -5046,6 +5209,75 @@ mod tests {
     }
 
     #[test]
+    fn unverified_policy_is_explicit_and_keeps_structural_requirements() {
+        let mut config = eligible_config();
+        config.spec_type = "draft-mtp".into();
+        config.mmproj_path = "local-projector.gguf".into();
+        config.ctx_checkpoints = 2;
+        config.cache_type_k = "q8_0".into();
+        let legacy: KvCheckpointConfig = serde_json::from_str(
+            r#"{"enabled":true,"allow_local_validation":true}"#,
+        ).unwrap();
+        assert!(legacy.allow_local_validation && !legacy.unverified());
+        let check = |config: &InstanceConfig, has_api: bool| {
+            evaluate_checkpoint_eligibility(CheckpointEligibilityContext {
+                config,
+                workload: ModelWorkload::Inference,
+                managed_local_engine: true,
+                engine_capabilities: EngineCheckpointCapabilities {
+                    slots: has_api, slot_save_path: has_api, cache_ram: true, cache_idle_slots: true,
+                    ..Default::default()
+                },
+                engine_speculative_types: &["draft-mtp".into(), "draft-dflash".into()],
+                model_architecture: Some("qwen4exp"),
+                model_artifacts_complete: true,
+                model_has_swa: Some(false),
+            })
+        };
+        let strict = check(&config, true);
+        for reason in [CheckpointReasonCode::SpeculativeDecodingUnsupported,
+            CheckpointReasonCode::MultimodalUnsupported, CheckpointReasonCode::HybridRecurrentUnsupported] {
+            assert!(strict.reasons.contains(&reason));
+        }
+        config.kv_checkpoint = legacy;
+        assert!(!check(&config, true).eligible);
+        config.kv_checkpoint.accept_unverified_risk = true;
+        assert!(!check(&config, true).eligible);
+        assert!(config.kv_checkpoint.normalize());
+        assert!(!config.kv_checkpoint.accept_unverified_risk);
+        config.kv_checkpoint.allow_local_validation = false;
+        config.kv_checkpoint.accept_unverified_risk = true;
+        let forced = check(&config, true);
+        assert!(forced.eligible && !forced.can_validate);
+        assert_eq!(forced.qualification.as_deref(), Some("unverified"));
+        assert_eq!(check(&config, false).reason_code, CheckpointReasonCode::EngineCapabilityMissing);
+        config.spec_type = "draft-dflash".into();
+        config.parallel = 4;
+        config.cache_idle_slots = false;
+        assert_eq!(check(&config, true).slot_count, 4);
+        config.slots_enabled = false;
+        assert_eq!(check(&config, true).reason_code, CheckpointReasonCode::SlotsRequired);
+        config.slots_enabled = true;
+        config.mmproj_url = "https://example.invalid/unbound".into();
+        assert_eq!(check(&config, true).reason_code, CheckpointReasonCode::LocalProjectorRequired);
+        config.mmproj_url.clear();
+        config.mmproj_path.clear();
+        config.mmproj_auto = true;
+        assert!(!check(&config, true).eligible);
+        config.mmproj_path = "stale.gguf".into();
+        config.explicit_overrides = Some(vec!["mmproj_mode".into()]);
+        assert!(!check(&config, true).eligible);
+        config.explicit_overrides = None;
+        config.mmproj_mode = "off".into();
+        assert!(check(&config, true).eligible);
+        config.lookup_cache_dynamic = "external.bin".into();
+        assert!(!check(&config, true).eligible);
+        config.lookup_cache_dynamic.clear();
+        config.host = "0.0.0.0".into();
+        assert_eq!(check(&config, true).reason_code, CheckpointReasonCode::LoopbackHttpRequired);
+    }
+
+    #[test]
     fn hybrid_support_requires_the_verified_architecture_and_context_persistence() {
         let mut config = eligible_config();
         for architecture in [
@@ -5669,6 +5901,7 @@ mod tests {
             engine_version: "b10679".into(),
             backend: "hip".into(),
             chat_template_file_sha256: None,
+            projector_sha256: None,
         }
     }
 
@@ -5912,6 +6145,42 @@ mod tests {
             .unwrap();
         store.remove_scratch_payload(instance_id, &scratch).unwrap();
         manifest
+    }
+
+    #[test]
+    fn unverified_generations_are_separate_and_require_projector_content_identity() {
+        let sandbox = TestSandbox::new("unverified-identity");
+        let store = sandbox.store();
+        let mut config = eligible_config();
+        let reviewed = test_fingerprint(&config);
+        commit_test_generation(&store, "example", &reviewed, 256, b"reviewed");
+        config.kv_checkpoint.allow_local_validation = true;
+        assert_eq!(reviewed, test_fingerprint(&config));
+        config.kv_checkpoint.allow_local_validation = false;
+        config.kv_checkpoint.accept_unverified_risk = true;
+        let forced = test_fingerprint(&config);
+        assert_ne!(reviewed.digest, forced.digest);
+        assert!(store.load_latest("example", &forced.digest).unwrap().is_none());
+        commit_test_generation(&store, "example", &forced, 512, b"unverified");
+        for (fp, count) in [(&forced, 512), (&reviewed, 256)] {
+            assert_eq!(store.load_latest("example", &fp.digest).unwrap().unwrap().manifest.prompt_tokens(), count);
+        }
+        let model = sandbox.path.join("model.gguf");
+        let engine = sandbox.path.join("llama-server.exe");
+        let projector = sandbox.path.join("projector.gguf");
+        fs::write(&model, b"model").unwrap();
+        fs::write(&engine, b"engine").unwrap();
+        config.mmproj_path = projector.to_string_lossy().into();
+        let build = |cfg: &InstanceConfig| store.build_fingerprint(cfg, &model, &engine, "test", "ROCm");
+        assert!(build(&config).is_err());
+        fs::write(&projector, b"projector-a").unwrap();
+        let before = build(&config).unwrap();
+        fs::write(&projector, b"projector-b-modified").unwrap();
+        let after = build(&config).unwrap();
+        assert_ne!(before.digest, after.digest);
+        config.image_max_tokens += 1;
+        assert_ne!(after.digest, build(&config).unwrap().digest);
+        assert!(!serde_json::to_string(&after).unwrap().contains("projector.gguf"));
     }
 
     #[test]
@@ -6930,6 +7199,62 @@ mod tests {
     }
 
     #[test]
+    fn restored_proxy_reuse_tracks_only_measured_successful_responses_from_the_same_pid() {
+        use crate::commands::proxy_usage::UsageHandle;
+        let sandbox = TestSandbox::new("response-observation");
+        let store = sandbox.store();
+        let fingerprint = test_fingerprint(&eligible_config());
+        commit_test_generation(&store, "observed", &fingerprint, 768, b"observed payload");
+        let backend = FakeSlotBackend::new(&store, "observed");
+        backend.configure(|state| state.restore_tokens = 768);
+        let coordinator = Arc::new(coordinator_with_healthy_engine(&store, "observed", 301));
+        let response = |path: &str, pid| {
+            let handle = UsageHandle::new(path).unwrap();
+            handle.target("observed", "demo");
+            handle.track_checkpoint(coordinator.clone(), pid);
+            handle.forwarded();
+            handle
+        };
+        let reuse = || coordinator.status("observed").unwrap().restore_reuse;
+        coordinator.observe_restored_response("observed", 301, 768, 769);
+        assert!(reuse().is_none());
+        coordinator.restore_or_cold("observed", 301, &fingerprint, true, &backend).unwrap();
+        for (pid, success) in [(300, true), (301, false)] {
+            let handle = response("/v1/chat/completions", pid);
+            handle.json(br#"{"timings":{"cache_n":768,"prompt_n":1}}"#);
+            handle.finish(200, success);
+        }
+        let absent = response("/v1/messages", 301);
+        absent.json(br#"{"usage":{"input_tokens":27,"output_tokens":1}}"#);
+        absent.finish(200, true);
+        let interrupted = response("/v1/chat/completions", 301);
+        interrupted.sse(r#"data: {"usage":{"prompt_tokens":77,"prompt_tokens_details":{"cached_tokens":70}}}"#);
+        interrupted.sse("");
+        interrupted.finish(200, true);
+        assert_eq!(reuse().unwrap().measured_responses, 0);
+        let miss = response("/v1/chat/completions", 301);
+        miss.json(br#"{"usage":{"prompt_tokens":27,"prompt_tokens_details":{"cached_tokens":0}}}"#);
+        miss.finish(200, true);
+        let hit = response("/v1/chat/completions", 301);
+        hit.sse(r#"data: {"timings":{"cache_n":700,"prompt_n":68}}"#);
+        hit.sse("");
+        hit.sse("data: [DONE]");
+        hit.sse("");
+        hit.finish(200, true);
+        hit.finish(200, true);
+        let observed = reuse().unwrap();
+        assert_eq!(observed.measured_responses, 2);
+        assert_eq!(observed.first_response, Some(ResponseReuse { cached_tokens: 0, input_tokens: 27 }));
+        assert_eq!(observed.latest_response, Some(ResponseReuse { cached_tokens: 700, input_tokens: 768 }));
+        assert!(observed.first_by_slot.is_empty());
+        let config = eligible_config();
+        coordinator.register_start_with_context(
+            "observed", 302, &evaluate(&config), Some(fingerprint), config.kv_checkpoint,
+        ).unwrap();
+        assert!(reuse().is_none());
+    }
+
+    #[test]
     fn reuse_observation_requires_measured_counters_from_the_restored_process() {
         let sandbox = TestSandbox::new("reuse-observation");
         let store = sandbox.store();
@@ -7021,6 +7346,10 @@ mod tests {
         slot.task_id = Some(7);
         slot.cached_tokens = None;
         coordinator.observe_restored_request("observed", 301, &slot);
+        let observed = coordinator.status("observed").unwrap().restore_reuse.unwrap();
+        assert_eq!(observed.first_by_slot[&0].task_id, 5);
+        assert_eq!(observed.first_by_slot[&0].cached_tokens, 700);
+        assert_eq!(observed.first_by_slot[&0].processed_tokens, 68);
         assert_eq!(
             coordinator
                 .status("observed")

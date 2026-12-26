@@ -67,6 +67,9 @@ fn count(value: &Value, name: &str) -> Option<u64> {
 
 #[derive(Debug)]
 pub(crate) struct UsageAccumulator {
+    // Taken by the display observer. This never contributes to billed usage.
+    pub timing: Option<super::live_rates::StreamTiming>,
+    pub flm_output: Option<super::live_rates::FlmOutput>,
     pub protocol: UsageProtocol,
     pub tokens: TokenUsage,
     pub terminal: bool,
@@ -80,6 +83,7 @@ pub(crate) struct UsageAccumulator {
     anthropic_input: Option<u64>,
     anthropic_read: Option<u64>,
     anthropic_write: Option<u64>,
+    native_reuse: Option<(u64, u64)>,
 }
 
 impl UsageAccumulator {
@@ -97,7 +101,25 @@ impl UsageAccumulator {
             anthropic_input: None,
             anthropic_read: None,
             anthropic_write: None,
+            native_reuse: None,
+            timing: None,
+            flm_output: None,
         }
+    }
+
+    /// Only explicit response measurements, never accounting defaults, slot
+    /// file sizes, or estimated prompt lengths. Does not change billed usage.
+    pub(crate) fn measured_reuse(&self) -> Option<(u64, u64)> {
+        if self.malformed || self.failed || self.protocol.kind() != "generation" {
+            return None;
+        }
+        let cached = if self.protocol == UsageProtocol::Anthropic {
+            self.anthropic_read
+        } else {
+            self.tokens.cached
+        };
+        cached.zip(self.tokens.input).or(self.native_reuse)
+            .filter(|(cached, input)| *input > 0 && cached <= input)
     }
 
     pub fn quality(&self, eligible: bool) -> &'static str {
@@ -122,6 +144,15 @@ impl UsageAccumulator {
             self.failed = true;
         }
         let response = value.get("response").unwrap_or(value);
+        if self.protocol.kind() == "generation" && !self.failed {
+            self.timing = super::live_rates::StreamTiming::read(response)
+                .or_else(|| self.flm_output.as_mut()?.observe(response));
+        }
+        if let Some(timings) = response.get("timings") {
+            if let (Some(cached), Some(processed)) = (count(timings, "cache_n"), count(timings, "prompt_n")) {
+                self.native_reuse = cached.checked_add(processed).map(|input| (cached, input));
+            }
+        }
         if matches!(
             ty,
             "response.completed" | "response.failed" | "response.incomplete" | "message_stop"

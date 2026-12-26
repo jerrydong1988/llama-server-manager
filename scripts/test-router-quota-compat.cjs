@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit } = require('./test-runtime-service.cjs')
+const { debugExecutable, spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit } = require('./test-runtime-service.cjs')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const outputFields = ['max_tokens', 'max_completion_tokens', 'max_output_tokens', 'n_predict', 'max_new_tokens']
 const coldRequestCount = 12
@@ -38,7 +38,7 @@ async function main() {
   try {
     await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve))
     const port = backend.address().port, proxyPort = await reserveLoopbackPort()
-    const executable = path.resolve(__dirname, '../src-tauri/target/debug', process.platform === 'win32' ? 'llama-server-manager.exe' : 'llama-server-manager')
+    const executable = debugExecutable()
     fs.mkdirSync(path.join(dataDir, 'configs'), { recursive: true })
     fs.writeFileSync(path.join(dataDir, 'configs', 'authorized-paths.json'), JSON.stringify({ engine_roots: [path.dirname(fs.realpathSync(process.execPath))], model_roots: [] }))
     service = spawnRuntime(executable, dataDir)

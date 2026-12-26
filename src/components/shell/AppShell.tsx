@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n'
 import { getNavigationCopy } from '../../i18n/navigation'
 import type { AppUpdateInfo } from '../../hooks/useAppUpdater'
 import { Button, IconButton, joinClassNames } from '../ui'
-import { WorkspaceActionsProvider, WorkspaceFloatingActionsHost } from './WorkspaceActions'
+import { WorkspaceActionsProvider, WorkspaceFloatingActionsHost, WorkspaceIdentityHost } from './WorkspaceActions'
 
 type NavIcon = ComponentType<{ className?: string }>
 
@@ -185,9 +185,10 @@ export function AppShell({
         </header>}
         <WorkspaceActionsProvider>
           <div data-workspace-content className="relative flex min-h-0 flex-1 flex-col">
+            <WorkspaceIdentityHost />
             <div data-workspace-scroll className={joinClassNames('console-page min-h-0 flex-1 bg-ui-canvas text-ui-ink', constrainContent ? 'overflow-hidden' : 'overflow-y-auto')}>
               <div className={joinClassNames(constrainContent ? 'flex h-full min-h-0 flex-col' : 'min-h-full',
-                !immersiveContent && 'px-4 py-4 sm:px-5', !immersiveContent && !wideContent && 'mx-auto w-full max-w-[1680px]')}>
+                !immersiveContent && 'px-4 py-3 sm:px-5', !immersiveContent && !wideContent && 'mx-auto w-full max-w-[1680px]')}>
                 {children}
               </div>
             </div>

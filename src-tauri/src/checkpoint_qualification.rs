@@ -630,7 +630,10 @@ impl Probe {
 fn draft_acceptance(output: &Value) -> Option<f64> {
     let proposed = output["timings"]["draft_n"].as_u64()?;
     let accepted = output["timings"]["draft_n_accepted"].as_u64()?;
-    (proposed > 0 && accepted <= proposed).then(|| accepted as f64 / proposed as f64)
+    if proposed == 0 || accepted > proposed {
+        return None;
+    }
+    Some(accepted as f64 / proposed as f64)
 }
 
 fn same_tokens(expected: &Value, actual: &Value) -> Result<(), String> {
@@ -1384,6 +1387,7 @@ mod tests {
                 engine_version: "local-test".into(),
                 backend: "ROCm".into(),
                 chat_template_file_sha256: None,
+                projector_sha256: None,
             },
         )
         .unwrap()

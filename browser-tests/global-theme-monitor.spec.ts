@@ -36,9 +36,9 @@ for (const dark of [false, true]) {
     if ((await page.locator('html').evaluate((el) => el.classList.contains('dark'))) !== dark) {
       await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到明亮模式' }).click()
     }
-    const canvas = dark ? 'rgb(11, 16, 25)' : 'rgb(242, 245, 250)'
-    const surface = dark ? 'rgb(19, 27, 40)' : 'rgb(255, 255, 255)'
-    const inset = dark ? 'rgb(26, 36, 52)' : 'rgb(244, 247, 251)'
+    const canvas = dark ? 'rgb(13, 20, 32)' : 'rgb(243, 246, 250)'
+    const surface = dark ? 'rgb(23, 34, 49)' : 'rgb(255, 255, 255)'
+    const inset = dark ? 'rgb(18, 30, 45)' : 'rgb(247, 249, 252)'
     const nav = page.locator('[data-nav-id]')
     const tabs = await nav.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-nav-id')!))
     expect(tabs).toHaveLength(13)

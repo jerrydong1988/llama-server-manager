@@ -52,7 +52,7 @@ export function ConfigChangePanel({
   }
 
   return (
-    <InsetSurface className="p-4">
+    <InsetSurface className="config-review p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-ui-ink">{labels.changeReview}</p>
@@ -78,7 +78,7 @@ export function ConfigChangePanel({
         ))}
       </div>
 
-      <div className="mt-3 max-h-[430px] space-y-2 overflow-y-auto pr-1">
+      <div className="review-items mt-3 max-h-[430px] space-y-2 overflow-y-auto pr-1">
         {tab === 'changes' && (changes.length === 0 ? (
           <p className="rounded-lg border border-ui-line bg-ui-inset px-3 py-3 text-sm text-ui-muted">{labels.noConfigDiff}</p>
         ) : changes.map(change => {

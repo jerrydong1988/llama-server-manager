@@ -333,7 +333,7 @@ export function createInstanceSlice(
       try {
         await stopServer(id)
         timing.mark('backend-stop')
-        get().updateInstance(id, { status: 'stopped', healthCheck: 'pending' })
+        get().updateInstance(id, { status: 'stopped', healthCheck: 'pending', pid: undefined })
         outcome = 'success'
       } catch (error) {
         console.error('stop_server error:', error)

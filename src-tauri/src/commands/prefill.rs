@@ -67,9 +67,11 @@ impl CounterSample {
         if seconds < 0.0 || (tokens > 0 && seconds == 0.0) {
             return None;
         }
-        let rate = (tokens > 0)
-            .then(|| tokens as f64 / seconds)
-            .filter(|n| n.is_finite());
+        let rate = if tokens > 0 {
+            Some(tokens as f64 / seconds).filter(|n| n.is_finite())
+        } else {
+            None
+        };
         Some((wall_ms, tokens, rate))
     }
 }

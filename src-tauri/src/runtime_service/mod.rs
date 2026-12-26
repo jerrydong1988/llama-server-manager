@@ -38,6 +38,7 @@ static CONFIG_SYNCED_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SYNC_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static RUNTIME_READY: AtomicBool = AtomicBool::new(false);
 static DEFERRED_RUNTIME: AtomicBool = AtomicBool::new(false);
+static LIVE_RATES_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static RUNTIME_START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static APP_CONFIG_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -665,9 +666,27 @@ fn has_live_work(status: &RuntimeServiceStatus) -> bool {
             .is_some_and(|a| a.queued > 0)
 }
 
+fn supports_live_rates(status: &RuntimeServiceStatus) -> bool {
+    status.capabilities.iter().any(|cap| cap == protocol::LIVE_RATES)
+}
+
+// Never start, recover or synchronize the daemon on behalf of a display poll.
+// A retained older host continues serving and the UI falls back to normal frames.
+#[tauri::command]
+pub async fn get_live_inference() -> Option<Vec<crate::commands::live_rates::LiveView>> {
+    if APP_SHUTTING_DOWN.load(Ordering::Acquire) || !LIVE_RATES_AVAILABLE.load(Ordering::Acquire) {
+        return None;
+    }
+    match tokio::time::timeout(Duration::from_millis(650), call(RuntimeCommand::LiveRates)).await {
+        Ok(Ok(RuntimeReply::LiveRates(values))) => Some(values),
+        _ => None,
+    }
+}
+
 fn can_keep_runtime(status: &RuntimeServiceStatus) -> bool {
     has_required_runtime_capabilities(status)
-        && (status.service_version == env!("CARGO_PKG_VERSION")
+        && ((status.service_version == env!("CARGO_PKG_VERSION")
+            && (supports_live_rates(status) || has_live_work(status)))
             || (status
                 .capabilities
                 .iter()
@@ -676,7 +695,8 @@ fn can_keep_runtime(status: &RuntimeServiceStatus) -> bool {
 }
 
 fn accept_runtime(status: RuntimeServiceStatus) -> RuntimeServiceStatus {
-    let older = status.service_version != env!("CARGO_PKG_VERSION");
+    let older = status.service_version != env!("CARGO_PKG_VERSION") || !supports_live_rates(&status);
+    LIVE_RATES_AVAILABLE.store(supports_live_rates(&status), Ordering::Release);
     if DEFERRED_RUNTIME.swap(older, Ordering::AcqRel) && !older {
         mark_config_sync_pending();
     }
@@ -906,6 +926,7 @@ pub(crate) fn reconcile_app_runtime(app: &tauri::AppHandle, status: &RuntimeServ
     use tauri::{Emitter, Manager};
 
     let Some(_publication) = SNAPSHOT_ORDER.accept(observation) else { return };
+    LIVE_RATES_AVAILABLE.store(supports_live_rates(status), Ordering::Release);
     let state = app.state::<crate::models::AppState>();
     let (changes, previous_managed) = {
         let mut running = state.running.lock().unwrap();
@@ -1133,6 +1154,14 @@ mod tests {
             checkpoints: Default::default(),
         };
         let previously_managed = ["stale-instance".to_string()].into_iter().collect();
+        let mut same_version = status.clone();
+        same_version.service_version = env!("CARGO_PKG_VERSION").into();
+        assert!(!can_keep_runtime(&same_version));
+        same_version.proxy.in_flight_requests = 1;
+        assert!(can_keep_runtime(&same_version));
+        same_version.proxy.in_flight_requests = 0;
+        same_version.capabilities.push(protocol::LIVE_RATES.into());
+        assert!(can_keep_runtime(&same_version));
         let mut older = status.clone();
         older.service_version = "previous".into();
         older.proxy.in_flight_requests = 1;

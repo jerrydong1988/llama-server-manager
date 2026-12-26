@@ -16,16 +16,43 @@ const clearCurrentResult = () => {
 
 const focusResult = (element: HTMLElement) => {
   clearCurrentResult()
+  let details = element.closest('details')
+  while (details) {
+    details.open = true
+    details = details.parentElement?.closest('details') ?? null
+  }
   element.dataset.configSearchCurrent = 'true'
   element.scrollIntoView({ behavior: 'smooth', block: 'center' })
   requestAnimationFrame(() => {
-    const primaryControl = element.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button[role="switch"]')
+    const primaryControl = (element instanceof HTMLLabelElement && element.control) || element.querySelector<HTMLElement>('input:not([type="hidden"], [type="range"]), select, textarea, button[role="switch"]')
     const fallbackControl = element.querySelector<HTMLElement>('button')
     ;(primaryControl ?? fallbackControl)?.focus({ preventScroll: true })
   })
 }
 
-export function ParameterSearch({ query, onQueryChange, labels }: { query: string; onQueryChange: (value: string) => void; labels: Labels }) {
+// Dedicated engine editors use native labelled inputs, not llama.cpp field keys.
+// Search the labels and stable control ids, never input values or credentials.
+const engineMatches = (query: string) => {
+  const term = query.trim().toLowerCase().replace(/^--/, '').replace(/-/g, '_')
+  if (!term) return []
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-engine-editor] :is(label, h3, summary, [role=radiogroup])'))
+    .filter(element => {
+      const control = element instanceof HTMLLabelElement ? element.control : null
+      const copy = element.cloneNode(true) as HTMLElement
+      copy.querySelectorAll('input, select, textarea, button').forEach(node => node.remove())
+      return [copy.textContent, element.getAttribute('aria-label'), control?.id, control?.getAttribute('aria-label')]
+        .some(value => value?.toLowerCase().replace(/-/g, '_').includes(term))
+    })
+}
+
+export function EngineParameterSearch({ labels }: { labels: Labels }) {
+  const [query, setQuery] = useState('')
+  return <ParameterSearch labels={labels} query={query} onQueryChange={setQuery} engineEditor />
+}
+
+export function ParameterSearch({ query, onQueryChange, labels, engineEditor }: {
+  query: string; onQueryChange: (value: string) => void; labels: Labels; engineEditor?: boolean
+}) {
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(-1)
 
@@ -38,16 +65,16 @@ export function ParameterSearch({ query, onQueryChange, labels }: { query: strin
     }
     let secondFrame = 0
     const firstFrame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => setMatchCount(matchedFields().length))
+      secondFrame = requestAnimationFrame(() => setMatchCount((engineEditor ? engineMatches(query) : matchedFields()).length))
     })
     return () => {
       cancelAnimationFrame(firstFrame)
       if (secondFrame) cancelAnimationFrame(secondFrame)
     }
-  }, [query])
+  }, [query, engineEditor])
 
   const navigate = (direction: 1 | -1) => {
-    const matches = matchedFields()
+    const matches = engineEditor ? engineMatches(query) : matchedFields()
     setMatchCount(matches.length)
     if (matches.length === 0) return
     const nextIndex = activeIndex < 0

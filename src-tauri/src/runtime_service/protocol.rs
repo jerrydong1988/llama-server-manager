@@ -9,6 +9,7 @@ pub use super::compatibility::{
 };
 pub const RUNTIME_STATE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_RUNTIME_FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub const LIVE_RATES: &str = "live_rates_v5";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeCheckpointLaunchSpec {
@@ -81,6 +82,7 @@ pub enum RuntimeCommand {
         gui_pid: u32,
     },
     GetStatus,
+    LiveRates,
     SyncConfig {
         revision: u64,
         proxy_config: ProxyConfig,
@@ -134,6 +136,7 @@ pub enum RuntimeReply {
     Instance(Box<RunningInstance>),
     CheckpointStatus(crate::checkpoint::CheckpointStatus),
     ProxyStatus(ProxyStatus),
+    LiveRates(Vec<crate::commands::live_rates::LiveView>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

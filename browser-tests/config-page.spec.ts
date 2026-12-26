@@ -107,7 +107,7 @@ test('manual mode explains and persists the fallback instance port', async ({ pa
 
 test('decimal parameter edits retain typed fractions', async ({ page }) => {
   await openConfiguration(page, 'v070-parameters')
-  const temp = page.locator('[data-config-field="temp"] input')
+  const temp = page.locator('[data-config-field="temp"] input[type=number]')
   await temp.fill('')
   await temp.pressSequentially('0.83')
   await expect(temp).toHaveValue('0.83')
@@ -126,12 +126,12 @@ test('all floating point controls accept fractions without step validation error
   const search = page.getByRole('textbox', { name: '参数搜索' })
   for (const field of fields) {
     await search.fill(`--${field.replace(/_/g, '-')}`)
-    const input = page.locator(`[data-config-field="${field}"] input`)
+    const input = page.locator(`[data-config-field="${field}"] input[type=number]`)
     await input.fill('0.51')
     expect(await input.evaluate(element => (element as HTMLInputElement).checkValidity()), field).toBe(true)
   }
   await search.fill('--temp')
-  const temp = page.locator('[data-config-field="temp"] input')
+  const temp = page.locator('[data-config-field="temp"] input[type=number]')
   for (const value of ['0.123456789', '1e-8']) {
     await temp.fill(value)
     expect(await temp.evaluate(element => (element as HTMLInputElement).validity.valid)).toBe(true)
@@ -145,7 +145,7 @@ test('integer controls accept arbitrary integers and retain incomplete intent ed
   const search = page.getByRole('textbox', { name: '参数搜索' })
   for (const [field, value] of [['reasoning_budget', '256'], ['cache_ram', '8192'], ['moe_cache_mib', '513']]) {
     await search.fill(`--${field.replace(/_/g, '-')}`)
-    const input = page.locator(`[data-config-field="${field}"] input`)
+    const input = page.locator(`[data-config-field="${field}"] input[type=number]`)
     await input.fill(value)
     expect(await input.evaluate(element => (element as HTMLInputElement).checkValidity()), field).toBe(true)
     await input.fill('256.5')
@@ -156,7 +156,7 @@ test('integer controls accept arbitrary integers and retain incomplete intent ed
   await search.fill('--ctx-size')
   const context = page.locator('[data-config-field="ctx_size"]')
   await context.getByRole('combobox').selectOption('manual')
-  const input = context.locator('input')
+  const input = context.locator('input[type=number]')
   await input.fill('2049')
   expect(await input.evaluate(element => (element as HTMLInputElement).checkValidity())).toBe(true)
   await input.fill('')
@@ -177,7 +177,7 @@ test('initial load and document reload use the current host snapshot', async ({ 
     await expect(page.getByText('External CLI instance', { exact: true }).first()).toBeVisible()
     await page.getByText('External CLI instance', { exact: true }).first().click()
     await page.getByRole('button', { name: '配置参数', exact: true }).last().click()
-    await expect(page.locator('[data-config-field="temp"] input')).toHaveValue('0.51')
+    await expect(page.locator('[data-config-field="temp"] input[type=number]')).toHaveValue('0.51')
     if (iteration === 0) {
       await page.evaluate(() => localStorage.setItem('lastTab', 'instances'))
       await page.reload()
@@ -198,13 +198,13 @@ test('decimal values survive mode switches, save, navigation and restoring inher
   await openConfiguration(page, 'v070-parameters')
   const search = page.getByRole('textbox', { name: '参数搜索' })
   const temp = page.locator('[data-config-field="temp"]')
-  await temp.locator('input').fill('0.12345679')
+  await temp.locator('input[type=number]').fill('0.12345679')
   for (const [field, flag, value] of [
     ['top_p', '--top-p', '0.95'], ['mirostat_lr', '--mirostat-lr', '0.1'],
     ['xtc_threshold', '--xtc-threshold', '0.1'], ['adaptive_decay', '--adaptive-decay', '0.9'],
   ]) {
     await search.fill(flag)
-    const input = page.locator(`[data-config-field="${field}"] input`)
+    const input = page.locator(`[data-config-field="${field}"] input[type=number]`)
     await input.fill('0.2')
     await input.fill(value)
   }
@@ -212,7 +212,7 @@ test('decimal values survive mode switches, save, navigation and restoring inher
   await page.getByRole('textbox', { name: '完整启动命令或可执行文件后的参数' }).fill('-m model.gguf --temp 0.7')
   await page.getByRole('button', { name: /托管参数模式/ }).click()
   await search.fill('--temp')
-  await expect(temp.locator('input')).toHaveValue('0.12345679')
+  await expect(temp.locator('input[type=number]')).toHaveValue('0.12345679')
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
   const saved = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance'])
@@ -220,17 +220,17 @@ test('decimal values survive mode switches, save, navigation and restoring inher
   expect(saved.explicit_overrides).toEqual(expect.arrayContaining(['temp', 'top_p', 'mirostat_lr', 'xtc_threshold', 'adaptive_decay']))
   await page.locator('[data-nav-id="instances"]').click()
   await page.locator('[data-nav-id="config"]').click()
-  await expect(temp.locator('input')).toHaveValue('0.12345679')
+  await expect(temp.locator('input[type=number]')).toHaveValue('0.12345679')
   await expect(temp.locator('[data-config-status="changed"]')).toHaveCount(0)
   await temp.getByRole('button', { name: /参数说明/ }).click()
   await page.getByRole('button', { name: '恢复引擎默认', exact: true }).click()
-  await expect(temp.locator('input')).toHaveValue('0.8')
+  await expect(temp.locator('input[type=number]')).toHaveValue('0.8')
   await expect(temp).toHaveAttribute('data-config-source', 'inherited')
 })
 
 test('incomplete numeric edits do not replace a valid value with zero', async ({ page }) => {
   await openConfiguration(page, 'v070-parameters')
-  const temp = page.locator('[data-config-field="temp"] input')
+  const temp = page.locator('[data-config-field="temp"] input[type=number]')
   await temp.fill('0.82')
   await temp.fill('')
   await expect(temp).toHaveValue('')
@@ -245,10 +245,10 @@ test('incomplete numeric edits do not replace a valid value with zero', async ({
 test('saving a normalized decimal stays clean and accepts subsequent MCP changes', async ({ page }) => {
   await openConfiguration(page, 'parameter-float-normalization')
   const temp = page.locator('[data-config-field="temp"]')
-  await temp.locator('input').fill('0.123456789')
+  await temp.locator('input[type=number]').fill('0.123456789')
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
-  await expect(temp.locator('input')).toHaveValue('0.12345679')
+  await expect(temp.locator('input[type=number]')).toHaveValue('0.12345679')
   await expect(temp.locator('[data-config-status="changed"]')).toHaveCount(0)
   await page.evaluate(async () => {
     const backend = window.__TAURI_BROWSER_TEST__
@@ -256,7 +256,7 @@ test('saving a normalized decimal stays clean and accepts subsequent MCP changes
     backend.state.management_revision = 1
     await backend.emitEvent('management-config-changed', { operation: 'instances.update', revision: 1 })
   })
-  await expect(temp.locator('input')).toHaveValue('0.44')
+  await expect(temp.locator('input[type=number]')).toHaveValue('0.44')
 })
 
 for (const english of [false, true]) {
@@ -309,23 +309,23 @@ for (const oldEngine of [false, true]) {
 test('unsaved configuration survives page navigation and saves against the original baseline', async ({ page }) => {
   await openConfiguration(page)
   const temperature = page.locator('[data-config-field="temp"]')
-  await temperature.locator('input').fill('0.91')
+  await temperature.locator('input[type=number]').fill('0.91')
   await page.locator('[data-nav-id="instances"]').click()
   await page.locator('[data-nav-id="config"]').click()
-  await expect(temperature.locator('input')).toHaveValue('0.91')
+  await expect(temperature.locator('input[type=number]')).toHaveValue('0.91')
   await expect(temperature.locator('[data-config-status="changed"]')).toBeVisible()
   expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance']?.temp)).toBe(0.6)
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
   await page.locator('[data-nav-id="instances"]').click()
   await page.locator('[data-nav-id="config"]').click()
-  await expect(temperature.locator('input')).toHaveValue('0.91')
+  await expect(temperature.locator('input[type=number]')).toHaveValue('0.91')
   await expect(temperature.locator('[data-config-status="changed"]')).toHaveCount(0)
 })
 
 test('external management preserves a dirty parameter draft and refuses its stale save', async ({ page }) => {
   await openConfiguration(page)
-  const temperature = page.locator('[data-config-field="temp"] input')
+  const temperature = page.locator('[data-config-field="temp"] input[type=number]')
   await temperature.fill('0.91')
   await page.evaluate(async () => {
     const backend = window.__TAURI_BROWSER_TEST__
@@ -349,7 +349,7 @@ test('external management refreshes a clean parameter page with its new revision
     backend.state.management_revision = 1
     await backend.emitEvent('management-config-changed', { operation: 'instances.update', revision: 1 })
   })
-  const temperature = page.locator('[data-config-field="temp"] input')
+  const temperature = page.locator('[data-config-field="temp"] input[type=number]')
   await expect(temperature).toHaveValue('0.42')
   await temperature.fill('0.72')
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
@@ -360,7 +360,7 @@ test('external management refreshes a clean parameter page with its new revision
 
 test('switching instances keeps their configuration drafts independent', async ({ page }) => {
   await openConfiguration(page, 'monitoring')
-  const temperature = page.locator('[data-config-field="temp"] input')
+  const temperature = page.locator('[data-config-field="temp"] input[type=number]')
   await temperature.fill('0.91')
   await page.locator('[data-nav-id="instances"]').click()
   await page.getByText('Stopped Monitoring Instance', { exact: true }).first().click()
@@ -375,7 +375,7 @@ test('switching instances keeps their configuration drafts independent', async (
 
 test('saving a retained draft preserves settings changed on another page', async ({ page }) => {
   await openConfiguration(page)
-  const temperature = page.locator('[data-config-field="temp"] input')
+  const temperature = page.locator('[data-config-field="temp"] input[type=number]')
   await temperature.fill('0.91')
   await page.locator('[data-nav-id="instances"]').click()
   await page.getByRole('main').getByRole('switch').first().click()
@@ -393,17 +393,17 @@ for (const fail of [false, true]) {
   test(`navigation during a ${fail ? 'failed' : 'successful'} save preserves newer edits`, async ({ page }) => {
     await openConfiguration(page, 'delayed-config-save')
     const temperature = page.locator('[data-config-field="temp"]')
-    await temperature.locator('input').fill('0.7')
+    await temperature.locator('input[type=number]').fill('0.7')
     await page.getByRole('button', { name: '保存配置', exact: true }).click()
     await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.filter(call => call.command === 'save_config').length)).toBe(1)
     await page.locator('[data-nav-id="instances"]').click()
     await page.locator('[data-nav-id="config"]').click()
     await expect(page.getByRole('button', { name: '正在写入...', exact: true })).toBeDisabled()
-    await temperature.locator('input').fill('0.8')
+    await temperature.locator('input[type=number]').fill('0.8')
     await page.evaluate(shouldFail => window.__TAURI_BROWSER_TEST__.releaseSave(shouldFail), fail)
     if (!fail) await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
     await expect(page.getByRole('button', { name: '保存配置', exact: true })).toBeEnabled()
-    await expect(temperature.locator('input')).toHaveValue('0.8')
+    await expect(temperature.locator('input[type=number]')).toHaveValue('0.8')
     await expect(temperature.locator('[data-config-status="changed"]')).toBeVisible()
     expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance']?.temp)).toBe(fail ? 0.6 : 0.7)
   })
@@ -477,7 +477,7 @@ test('search navigation, change review, emission preview, and save use the mock 
 
   const search = page.getByRole('textbox', { name: '参数搜索' })
   const temperature = page.locator('[data-config-field="temp"]')
-  const temperatureInput = temperature.locator('input')
+  const temperatureInput = temperature.locator('input[type=number]')
   await search.fill('--temp')
   await expect(temperature).toHaveAttribute('data-config-search-match', 'true')
   await search.press('Enter')
@@ -515,7 +515,7 @@ test('search navigation, change review, emission preview, and save use the mock 
 test('Ctrl+S persists the active configuration draft through the validated save path', async ({ page }) => {
   await openConfiguration(page)
 
-  const temperatureInput = page.locator('[data-config-field="temp"] input')
+  const temperatureInput = page.locator('[data-config-field="temp"] input[type=number]')
   await temperatureInput.fill('0.7')
   await temperatureInput.press('Control+s')
 
@@ -528,7 +528,7 @@ test('Ctrl+S persists the active configuration draft through the validated save 
 test('Ctrl+Enter does not start an instance while a configuration input is focused', async ({ page }) => {
   await openConfiguration(page)
 
-  const temperatureInput = page.locator('[data-config-field="temp"] input')
+  const temperatureInput = page.locator('[data-config-field="temp"] input[type=number]')
   await temperatureInput.focus()
   await temperatureInput.press('Control+Enter')
 
@@ -562,7 +562,7 @@ test('configuration search and custom arguments wait for IME composition to fini
 test('floating config actions save without a long scroll and return to the top', async ({ page }) => {
   await openConfiguration(page)
 
-  await page.locator('[data-config-field="temp"] input').fill('0.7')
+  await page.locator('[data-config-field="temp"] input[type=number]').fill('0.7')
   await page.locator('[data-config-field="custom_args"]').scrollIntoViewIfNeeded()
 
   const floatingActions = page.locator('[data-config-floating-actions]')
@@ -579,7 +579,7 @@ test('parameter intent remains explicit at a default value and only inheritance 
   await openConfiguration(page)
 
   const temperature = page.locator('[data-config-field="temp"]')
-  const input = temperature.locator('input')
+  const input = temperature.locator('input[type=number]')
   await input.fill('0.8')
   await expect(temperature).toHaveAttribute('data-config-source', 'explicit')
   await expect(temperature).toHaveAttribute('data-config-emitted', 'true')
@@ -683,7 +683,7 @@ test('speculative decoding accepts a normalized multi-type fallback chain', asyn
   await expect(trigger).toBeFocused()
   await trigger.click()
   await expect(popup).toBeVisible()
-  await page.locator('[data-config-field="temp"] input').click()
+  await page.locator('[data-config-field="temp"] input[type=number]').click()
   await expect(popup).toBeHidden()
 
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
@@ -749,11 +749,58 @@ test('an empty managed alias becomes a visible safe API identifier', async ({ pa
 })
 
 
+test('unverified checkpoints require confirmation and keep policy per instance', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 960 })
+  await openConfiguration(page, 'checkpoint-local-validation')
+  const panel = page.locator('#config-checkpoint')
+  const standard = panel.getByRole('radio', { name: '仅标准支持（推荐）' })
+  const force = panel.getByRole('radio', { name: '强制启用（风险自负）' })
+  await expect(standard).toBeChecked()
+  await force.click()
+  await expect(force).toBeChecked()
+  await expect(panel.getByText('将尝试保存和恢复，兼容性未经验证。')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '运行隔离验证' })).toHaveCount(0)
+  await panel.screenshot({ path: testInfo.outputPath('checkpoint-unverified.png') })
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
+  const saved = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance'].kv_checkpoint)
+  expect(saved).toMatchObject({ accept_unverified_risk: true, allow_local_validation: false })
+  await page.locator('[data-nav-id="instances"]').click()
+  await page.getByRole('button', { name: '配置参数', exact: true }).last().click()
+  await expect(force).toBeChecked()
+  await standard.check()
+  await expect(panel.getByText('兼容候选，尚需本机验证')).toBeVisible()
+  const calls = await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls)
+  expect(calls.filter(c => c.command === 'validate_checkpoint_locally')).toHaveLength(0)
+  expect(calls.filter(c => c.command === 'plugin:dialog|message' && JSON.stringify(c.payload).includes('风险自负'))).toHaveLength(1)
+})
+
+test('forcing checkpoints keeps required slot API checks visible', async ({ page }) => {
+  await openConfiguration(page, 'checkpoint-requirements')
+  const panel = page.locator('#config-checkpoint')
+  await panel.getByRole('radio', { name: '强制启用（风险自负）' }).click()
+  await expect(panel.getByText('缺少检查点必需条件')).toBeVisible()
+  await expect(panel.getByText(/必须启用 slots API/)).toBeVisible()
+  await expect(panel.getByText('将尝试保存和恢复，兼容性未经验证。')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '应用必需设置' })).toBeEnabled()
+})
+
+test('declining the checkpoint risk keeps local validation selected', async ({ page }) => {
+  await openConfiguration(page, 'checkpoint-local-validation-decline')
+  const panel = page.locator('#config-checkpoint')
+  const local = panel.getByRole('radio', { name: '允许本机验证的组合' })
+  await local.check()
+  await panel.getByRole('radio', { name: '强制启用（风险自负）' }).click()
+  await expect(local).toBeChecked()
+  await expect(panel.getByRole('button', { name: '运行隔离验证' })).toBeEnabled()
+  await expect(panel.getByText('未验证模式 · 独立存储')).toHaveCount(0)
+})
+
 test('local checkpoint admission requires an explicit isolated test, not only an opt-in', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 900 })
   await openConfiguration(page, 'checkpoint-local-validation')
   const panel = page.locator('#config-checkpoint')
-  await panel.getByRole('checkbox', { name: '允许本机验证的组合', exact: true }).check()
+  await panel.getByRole('radio', { name: '允许本机验证的组合', exact: true }).check()
   await expect(panel.getByText('兼容候选，尚需本机验证', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.filter(call => call.command === 'validate_checkpoint_locally').length)).toBe(0)
   await panel.getByRole('button', { name: '运行隔离验证', exact: true }).click()
@@ -765,7 +812,7 @@ test('local checkpoint admission requires an explicit isolated test, not only an
 test('failed local checkpoint validation leaves the combination unqualified', async ({ page }) => {
   await openConfiguration(page, 'checkpoint-local-validation-failure')
   const panel = page.locator('#config-checkpoint')
-  await panel.getByRole('checkbox', { name: '允许本机验证的组合', exact: true }).check()
+  await panel.getByRole('radio', { name: '允许本机验证的组合', exact: true }).check()
   await panel.getByRole('button', { name: '运行隔离验证', exact: true }).click()
   await expect(panel.getByRole('status')).toContainText('隔离验证未通过')
   await expect(panel.getByText('兼容候选，尚需本机验证', { exact: true })).toBeVisible()
@@ -775,7 +822,7 @@ test('failed local checkpoint validation leaves the combination unqualified', as
 test('cancelling a local checkpoint test targets its own attempt and keeps it unqualified', async ({ page }) => {
   await openConfiguration(page, 'checkpoint-local-validation-cancel')
   const panel = page.locator('#config-checkpoint')
-  await panel.getByRole('checkbox', { name: '允许本机验证的组合', exact: true }).check()
+  await panel.getByRole('radio', { name: '允许本机验证的组合', exact: true }).check()
   await panel.getByRole('button', { name: '运行隔离验证', exact: true }).click()
   await panel.getByRole('button', { name: '取消验证', exact: true }).click()
   await expect(panel.getByRole('status')).toContainText('checkpoint validation cancelled')

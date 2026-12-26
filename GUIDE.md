@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v3.0.0 · Windows / macOS / Linux
+> v3.1.0 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp、Windows Gufo 与 FastFlowLM 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -133,11 +133,11 @@ Dashboard is the launch-time control surface. It shows system CPU, memory, and a
 ### 主要区域 / Main Areas
 
 - 资源总览显示 CPU、内存、GPU 和显存读数，以及运行实例、传输和排队数量。
-- 资源下方会列出可处理的问题。选择「新建实例」直接打开表单。实例列表支持筛选和启停，点击实例名称可查看该实例的性能。
+- 资源下方会列出可处理的问题。选择「新建实例」直接打开表单。列表支持搜索、按引擎筛选和启停。点击实例名称可查看速览与最近一分钟的速率，点击速率可进入性能监控。速览中的「查看日志」会定位到对应实例。
 - “今日路由概览”按 UTC 展示请求结果。底部的“资源统计”和“近期下载”汇总本地资源与传输进展。
 
 - Resource Overview shows CPU, RAM, GPU and VRAM readings with running instance, transfer and queue counts.
-- Follow the suggested actions below the resource meters. New Instance opens the creation form. Filter, start or stop services from the list, or select a name to inspect its performance.
+- Follow the suggested actions below the resource meters. New Instance opens the creation form. Select a name for a one-minute overview, select its rate to inspect performance, or open its logs from the detail panel.
 - Today's routing summary uses UTC. Resource counts and recent downloads appear together at the bottom.
 
 如果总览提示“未登记运行引擎”或“模型仓库为空”，先按提示按钮跳转并完成资源扫描，不要直接在实例页反复启动。
@@ -289,17 +289,19 @@ An instance combines a model, engine, port, and independent configuration into a
 ### 运行控制 / Runtime Controls
 
 - 启动前会生成命令、检查端口和必要路径。
-- 名称下方的实心“运行中”标签标记正在运行的进程。健康检查结果单独显示，整行底色表示当前操作对象。启动或停止期间，标签会显示相应进度。
+- 状态列的实心“运行中”标签标记活跃进程。运行时上报进程号后，端口列会显示 PID。健康检查结果单独显示，整行底色表示当前操作对象。启动或停止期间，标签会显示相应进度。
 - 在参数配置中点击“返回实例列表”，可回到之前选中的行。搜索、状态和引擎筛选会随列表恢复。若刚修改的端口或引擎使该行被隐藏，应用会清除冲突的筛选条件。
 - “测试连接”使用实例鉴权设置检查健康或模型接口。
+- 「生成预览」按已保存配置生成脱敏命令。修改参数时，参数配置页的预览随草稿更新。
 - “打开 API 页面”会把通配监听地址转换为本机可访问地址。
 - 实例管理的“生成命令”按组展示实际启动参数。已保存的引擎能力缺失或过期时，会先重新检测该引擎；无法完整检测时显示错误，不把保守模式的最小命令当作完整预览。继承的默认值不会被强行写入命令。
 - 可重命名、排序或删除实例；删除前会原生确认。
 
 - Startup generates the command and validates ports and required paths.
-- A filled Running label below the name identifies a live process. Its health check appears separately, and the row background marks the current selection. The label also shows when a start or stop is in progress.
+- The status column identifies a running process. The port column includes the PID when available. Its health check appears separately, and the row background marks the current selection. The label also shows when a start or stop is in progress.
 - Choose Back to instances in Configuration to reveal the selected row again. Search, status and engine filters are restored. A filter that would hide the row after an edit is cleared.
 - Test Connection checks health or model endpoints using the instance authentication settings.
+- Generate preview uses the saved configuration and masks sensitive arguments. The Configuration preview follows the active draft.
 - Open API maps wildcard bind hosts to a local browser address.
 - In Instances, Command Preview groups actual launch arguments. If engine capability evidence is missing or stale, the manager probes the selected engine first. Incomplete detection produces an error rather than a misleading minimal command. Inherited defaults are not added to the command.
 - Instances can be renamed, reordered, or deleted with confirmation.
@@ -418,6 +420,16 @@ The manager passes the instance port explicitly; new instances still default to 
 
 ![参数搜索、预设、分组和校验提示 / Configuration search, presets, groups, and validation](public/docs/guide/06-configuration.png)
 
+### 参数视图 / Parameter Views
+
+llama.cpp 的托管配置默认打开「全部参数」。选择「常用参数」集中编辑基础、推理和性能设置。选择「高级参数」查看当前模型和引擎可用的扩展选项、KV 缓存、推测解码、自定义参数与检查点。「已修改参数」区分未保存改动和明确指定的参数，「兼容性检查」列出校验提示和未生效的指定参数。
+
+在任何视图搜索都会回到完整表单。按 Enter 跳到下一项，Shift+Enter 跳到上一项，Esc 清空。可通过顶部实例名称切换目标，各实例分别保留本次会话的草稿。Gufo 和 FastFlowLM 在各自的专属表单中搜索。
+
+Managed llama.cpp configurations open in All parameters. Common groups basic, inference and performance settings. Advanced includes engine-specific options, KV cache, speculative decoding, custom arguments and checkpoints when applicable. Modified distinguishes draft changes from explicit overrides. Compatibility shows validation findings and inactive overrides.
+
+Search returns to the full form. Enter moves forward, Shift+Enter moves back and Esc clears the search. Switching instances from the heading retains a separate draft for each instance in this session. Gufo and FastFlowLM search their own editors.
+
 ### 推荐操作 / Recommended Workflow
 
 1. 在页面顶部确认当前实例。
@@ -454,7 +466,9 @@ The manager passes the instance port explicitly; new instances still default to 
 
 The experimental KV / Prefill Cache Checkpoint is off by default for qualified local llama.cpp text-generation instances. It saves the qualified slot set rather than all historical Cache RAM prefixes. Every slot is restored and verified before manager routing opens, with matching model, engine, configuration, and environment identity. Gufo uses its own cache.
 
-先看配置页的资格状态：
+启用检查点后，在“检查点兼容性策略”选择“仅标准支持（推荐）”“允许本机验证的组合”或“强制启用（风险自负）”。第三档需确认风险并保存实例配置。它跳过兼容性验证，可能出现缓存无效、输出异常、额外磁盘占用或引擎崩溃。切回前两档时不会读取强制模式的检查点。
+
+Select standard support, local validation, or force enable for this instance. Confirm the warning and save the configuration to use unverified checkpoints. These can cause cache misses, incorrect output, higher disk usage or crashes. Switching back keeps unverified files out of standard and locally validated restores.
 
 | 状态 / State | 处理方式 / Action |
 |---|---|
@@ -462,16 +476,18 @@ The experimental KV / Prefill Cache Checkpoint is off by default for qualified l
 | 兼容候选，尚需本机验证 / Local validation required | 开启本机验证选项并运行隔离验证，通过前持久化保持禁用。 / Opt in and run isolated validation before enabling persistence. |
 | 本机自检通过（实验性） / Locally validated | 仅适用于此次验证记录的机器和组合。 / Applies only to the machine and tuple recorded by the test. |
 | 当前组合不支持本机验证 / Unsupported | 按资格原因调整配置，保持冷启动。 / Follow the reported reasons and use a cold start. |
+| 未验证模式 · 独立存储 / Unverified | 允许试用范围外的架构、推测模式和本地投影器。文件和关键参数仍需匹配。 / Try additional architectures, speculation modes and local projectors. Files and key settings must still match. |
+| 缺少检查点必需条件 / Blocked | 按提示处理缺失的接口或文件等问题。 / Address the listed missing capabilities or files. |
 
-- 单 slot 默认要求 prompt cache、slots、idle-slot cache，以及正数或 `-1` 的 Cache RAM。多 slot 仅在精确支持范围或本机验证通过后使用；多 slot 要关闭 idle-slot cache，并完整保存、恢复整组 slot。
+- 单 slot 默认要求 prompt cache、slots、idle-slot cache，以及正数或 `-1` 的 Cache RAM。多 slot 要关闭 idle-slot cache，并完整保存、恢复整组 slot。
 - 本机验证面向满足条件的 Windows/ROCm 组合，可评估 1、2 或 4 个 slot。验证使用独立目录、端口和真实 GPU 推理，需预留内存与显存；仅打开开关或通过 HTTP 健康检查不会取得资格。
-- `draft-*` 要求 target/draft context 持久化能力、正数 `ctx_checkpoints`，以及内置支持范围或本机验证凭据。帮助文字和版本号本身不能证明兼容；混合推测组合也要单独验证。
+- 前两档的 `draft-*` 要求 target/draft context 持久化能力、正数 `ctx_checkpoints`，以及内置支持范围或本机验证凭据。强制模式也要求引擎支持所选推测方式。
 - 使用完整文本 GGUF 文件集和本机受管 loopback HTTP 引擎。多模态、LoRA、RPC、向量业务、未知参数或未验证的混合架构仍可能阻止准入；具体原因以当前页面为准。
 - 修改模型、运行库、配置、驱动或 `LLAMA_KV_ROWS_DISABLE` 的存在与值后，原资格可能失效。该变量即使为空或 `0` 也会禁用 KV rows；旧版未绑定此环境的凭据需重新验证。
 - 启动时必须先完成全组恢复，管理器代理才开放流量。restore 发送后失败会隔离旧进程并用新进程冷启动；重建失败时保持不可路由。客户端直连实例端口不受此路由保护。
-- 在实例页区分 `Ready (file verified)`、`Ready (cold)` 和实际请求复用量。文件验证通过不等于已获得加速；用相同前缀的新进程请求核对缓存 Token 和 Prefill。只有实例完全停止时才能清除检查点。
+- 在实例页查看“恢复后实际缓存命中”。例如 100 / 101 表示本次 101 个输入 token 中复用了 100 个。首次和最近一次有计数的代理响应与各恢复 slot 的首次采样分开显示，不能相加。等待计数表示暂无数据，0 表示实测未命中。后续请求也可能命中进程内缓存。只有实例完全停止时才能清除检查点。
 
-One slot normally needs prompt caching, slots, idle-slot caching, and positive or unlimited Cache RAM. Multiple slots require an exact supported scope or a successful local test, with idle-slot caching disabled and complete-set save/restore. The Windows/ROCm validator can evaluate eligible one-, two-, or four-slot candidates using isolated directories, ports, and real GPU inference; reserve memory before running it. Draft modes require target/draft context persistence, positive `ctx_checkpoints`, and reviewed or locally validated evidence. A help marker, version number, or successful startup is insufficient.
+One slot normally needs prompt caching, slots, idle-slot caching, and positive or unlimited Cache RAM. Multiple slots require idle-slot caching disabled and complete-set save/restore. The Windows/ROCm validator can evaluate eligible one-, two-, or four-slot candidates using isolated directories, ports, and real GPU inference. Reserve memory before running it. In the first two policies draft modes require target/draft context persistence, positive `ctx_checkpoints`, and reviewed or locally validated evidence. After restore the instance panel shows cached tokens divided by input tokens. The first and latest measured proxy responses and the first sample per restored slot can overlap. A pending measurement differs from an explicit zero. Hits may include in-process reuse.
 
 Receipts bind model files, runtime libraries, configuration, drivers, and environment. Changes to `LLAMA_KV_ROWS_DISABLE`, including absence versus an empty value or `0`, invalidate the recorded environment; legacy receipts must be revalidated. Failed restores require a fresh healthy process before routing. File verification and observed request reuse are separate. Checkpoint files contain prompt-derived state and are not portable conversation backups. See [检查点使用与排障 / Checkpoint guide](https://github.com/jerrydong1988/llama-server-manager/blob/master/docs/KV_CACHE_CHECKPOINT.md) and [本机验证范围 / Local qualification](https://github.com/jerrydong1988/llama-server-manager/blob/master/docs/CHECKPOINT_ADMISSION_POLICY.md) for exact requirements.
 
@@ -685,15 +701,35 @@ Select Prefill speed in Live overview. **By request** plots completed engine wor
 
 「硬件与诊断」的推理详情用短柱表示任务 Prefill，用折线表示 Decode。孤立样本显示为点，两图与请求活动带共用时间轴。大屏的主图显示最近五分钟的汇总吞吐，旁边列出本机 GPU 读数。
 
-近期速度来自连续任务日志或 `/slots` 计数采样，目标窗口约 3 秒，页面注明实际观察窗口和来源；缓存复用 Token 不计入 Prefill。日志的阶段平均只显示在“阶段平均”或请求统计中，`/metrics` 平均值不补成实时曲线。短请求可能没有连续实时样本，完成后仍可查看 Prefill 平均速度和耗时。
+**实时解码**用最近一段时间生成的 Token 数除以该段耗时。**本次请求平均**只计算当前请求的解码阶段，排除排队和预填充。优先使用引擎计时，只有连续计数时显示带 ≈ 的估算值。多个请求同时运行时，实时速度展示实例吞吐，各请求均速分行显示。结束后显示「上次请求平均」。速度保留两位小数，单位为 tok/s。
+
+**实时预填充**只计算新处理的输入 Token，排除缓存复用。分批提交时，短窗口内可能出现零值和峰值。从「预填充速度」进入「任务实时」可核对连续采样。进入解码后优先显示引擎给出的本次预填充均速。llama.cpp 直连时，可用任务起点、引擎时间戳和累计解码计时推算预填充均速。估算值带 ≈，计时不足时先显示已处理的 Token 数。Gufo 等待首个有效解码区间，避免首个 Token 的极短计时放大均速。
+
+**FastFlowLM NPU 和 GPU** 在 Windows 托管的固定单模型聊天实例上，支持输出时间戳的引擎可在流式生成期间显示实时解码速度和本次请求平均速度。直连和路由都可使用，无需开启 `logprobs`。管理器仅为这类实例的子进程请求时间戳，随读随算，不把它们写进服务器日志。空输出和部分特殊 Token 不产生时间戳，因此估算带 ≈。自动选模、多模型、非流式或未提供时间戳的版本可能只显示阶段和完成计时。
+
+根据预填充开始到生成开始的时间，管理器对至少一秒且有明确计数的输入估算 Prefill，累加同一提示的追加批次并排除已有前缀。短提示仅显示已处理的输入量。支持的路由响应若已包含连续的逐 Token 概率记录，仍可据此估算。管理器不会自行开启该参数。请求完成后以引擎最终计时为准。
 
 “采样中”表示尚未形成连续观测；“等待更新”表示旧样本已过期。确认两个阶段均空闲时，活动带显示“已确认空闲”；斜纹表示缺少观测，不代表服务停止。空心点是已上报部分的小计，不与完整吞吐连线。旧历史记录不补零。Embedding/Reranker 输入吞吐不混入生成实例的 Prefill。
 
-无需新增模型参数。保留引擎 INFO 进度日志，或启用 slots API，即可提供观测来源。后台运行时持续采集；重新打开窗口使用后台快照，进程/会话重建则重新建立计数基线，历史日志重放不会产生实时速度。槽位查询有超时限制、不会重叠：活跃时约每秒一次，空闲时约每 5 秒一次；GPU 指标和 SQLite 采样保持原有周期。
+**Gufo 任务实时速度** 优先用各槽位新增的 Token 数除以该任务对应阶段的引擎耗时增量，再汇总并发吞吐。只有计时有效时才标注「引擎计时」。显示的秒数是计算窗口，通常约 1 秒。计时缺失或回退时改用槽位观测间隔，重新建立基线。按请求完成均速和实例累计计数仍分别显示。
+
+**llama.cpp 直连**在 `/slots` 提供与当前任务计数一致的 `timings` 时，使用引擎计时差计算近期速度，并优先显示引擎报告的本次解码均速和预填充均速。缺少计时时，近期速度按槽位计数和观测间隔计算，标为「槽位采样」。
+
+总览、性能监控或大屏可见时，llama.cpp 和 Gufo 活跃槽位最快约每 250 毫秒采一次。响应变慢时退至 500 毫秒或暂缓加采。可分别设置管理器进程环境变量 `LSM_LLAMA_LIVE_INTERVAL_MS=500` 或 `LSM_GUFO_LIVE_INTERVAL_MS=500`，在实例停止时重启后台以限制采样频率。历史曲线仍使用约 3 秒的常规窗口，GPU 采样和 SQLite 写入周期保持不变。
 
 In Hardware & diagnostics, inference details plot task Prefill as bars and Decode as a line. Isolated observations appear as points. The two series share a timeline with the request activity strip. The wall’s main chart shows five minutes of fleet throughput beside the host GPU readings.
 
-Sampling, stale, unavailable, partial coverage, and observed zero are distinct states. Missing historical fields remain gaps. Background snapshots survive GUI reconnection; restarted processes establish fresh counter baselines, and replayed logs cannot manufacture live rates. Slot requests are bounded and serialized (about one second while active, five seconds while idle); GPU and SQLite sampling retain their existing cadence. No additional model parameter is required; INFO progress logs or the slots API provide observations.
+**Live decode** measures recent output. **Request avg** covers the current request’s decode phase, excluding queue and prefill time. Concurrent requests have separate averages. After completion the label changes to **Last request avg**. **Live prefill** excludes cached tokens. Batched work can cause brief peaks and zeros. Direct llama.cpp connections can use task timestamps and cumulative decode timings to estimate the completed prefill phase. While timing is unavailable, the display can show the processed input count. Gufo waits for a meaningful decode interval after the first token. Rates use two decimal places in tok/s. The ≈ symbol marks estimates.
+
+**FastFlowLM NPU and GPU** can show live and average decode speed for direct and routed streaming chat without `logprobs`. On Windows, the manager requests output timestamps from supported fixed single-model chat child processes and consumes them in memory before server log storage. Silent special tokens can affect these estimates, marked ≈. Automatic model selection, multiple models, non-streaming requests and builds without timestamps may only report phases and final rates.
+
+Prefill estimates use phase boundaries at least a second apart and new input tokens, adding chunks within a prompt and excluding previously cached prefixes. Short prompts can show processed input counts. Continuous token log probabilities already present in routed responses can also provide estimates. The manager never enables `logprobs` itself. Completed requests use engine timings.
+
+**Gufo live tasks** use token and engine time differences for each phase before summing concurrent rates. The calculation window is typically one second. Missing or reset clocks fall back to observation intervals.
+
+**Direct llama.cpp** uses engine time differences when `/slots` includes `timings` matching the task counters. The engine also supplies request decode and prefill averages. Without these clocks, recent rates use slot counters and observation intervals, labeled “Slot sampling”.
+
+Visible monitoring views can sample active llama.cpp and Gufo slots about every 250 ms. Slow probes back off to 500 ms or pause. To cap the rate, set `LSM_LLAMA_LIVE_INTERVAL_MS=500` or `LSM_GUFO_LIVE_INTERVAL_MS=500` in the manager environment and restart the idle runtime. Charts retain the regular window of about three seconds. GPU sampling and SQLite writes keep their existing cadence.
 
 ---
 

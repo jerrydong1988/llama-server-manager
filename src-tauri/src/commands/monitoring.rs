@@ -204,6 +204,8 @@ fn deduplicated_vector_rate_events<'a>(
 
 struct InstanceMonitoringState {
     inference: InferenceTracker,
+    // Display-only observations never enter the timeline or SQLite.
+    live: super::live_rates::LiveMeter,
     prefill_counters: super::prefill::PrefillCounters,
     instance_id: String,
     session_id: Option<String>,
@@ -223,6 +225,7 @@ impl InstanceMonitoringState {
     fn new(instance_id: &str, session_id: Option<&str>, workload: ModelWorkload, now: i64) -> Self {
         Self {
             inference: InferenceTracker::default(),
+            live: Default::default(),
             prefill_counters: Default::default(),
             instance_id: instance_id.to_string(),
             session_id: session_id.map(ToString::to_string),
@@ -255,6 +258,7 @@ impl InstanceMonitoringState {
         self.registered_at = now.max(self.registered_at.saturating_add(1));
         self.system = None;
         self.inference = InferenceTracker::default();
+        self.live = Default::default();
         self.prefill_counters = Default::default();
         self.llama = None;
         self.engine_interval = None;
@@ -554,9 +558,9 @@ pub(crate) fn observe_inference_log(
     observation: LogObservation,
 ) {
     with_inference_state(instance_id, session_id, |state| {
-        state
-            .inference
-            .log(slot, task, observation, current_time_ms())
+        let now = current_time_ms();
+        state.live.tracker.log(slot, task, observation.clone(), now);
+        state.inference.log(slot, task, observation, now);
     });
 }
 
@@ -567,8 +571,62 @@ pub(crate) fn observe_inference_slots(
     sampled_at: i64,
 ) {
     with_inference_state(instance_id, session_id, |state| {
-        state.inference.slots(slots, sampled_at)
+        state.live.tracker.slots(slots, sampled_at);
+        state.inference.slots(slots, sampled_at);
     });
+}
+
+pub(crate) fn live_slot_sample(
+    instance_id: &str,
+    session_id: Option<&str>,
+    slots: &[SlotObservation],
+    at: i64,
+) {
+    with_inference_state(instance_id, session_id, |state| state.live.tracker.slots(slots, at));
+}
+
+pub(crate) fn live_completion(
+    instance_id: &str, session_id: Option<&str>, completion: super::live_rates::Completion,
+) {
+    with_inference_state(instance_id, session_id, |state| state.live.completed = Some(completion));
+}
+
+pub(crate) fn observe_flm_phase(id: &str, session: Option<&str>, event: super::live_rates::FlmEvent) {
+    with_inference_state(id, session, |state| state.live.flm_event(event, current_time_ms()));
+}
+
+// A busy sampler must never stall a streaming response. Missing a display
+// sample is harmless: the next event carries cumulative counts.
+pub(crate) fn try_live_stream(id: &str, session: &str, update: impl FnOnce(&mut super::live_rates::LiveMeter)) {
+    let Some(shared) = MONITORING.try_lock().ok().and_then(|m| m.get(id).cloned()) else { return; };
+    let Ok(mut state) = shared.try_lock() else { return };
+    if state.session_id.as_deref() == Some(session) && state.workload == ModelWorkload::Inference {
+        update(&mut state.live);
+    }
+}
+pub(crate) fn needs_fast_sample(instance_id: &str, session_id: Option<&str>) -> bool {
+    if !super::live_rates::watching() {
+        return false;
+    }
+    let Some(shared) = MONITORING.lock().unwrap().get(instance_id).cloned() else { return false };
+    let state = shared.lock().unwrap();
+    state.session_id.as_deref() == session_id && state.live.needs_slot_sample(current_time_ms())
+}
+
+pub(crate) fn live_views(running: &[(String, u32)]) -> Vec<super::live_rates::LiveView> {
+    let now = current_time_ms();
+    running.iter().filter_map(|(id, pid)| {
+        let shared = MONITORING.lock().unwrap().get(id).cloned()?;
+        let state = shared.lock().unwrap();
+        if state.workload != ModelWorkload::Inference {
+            return None;
+        }
+        let hint = state.slots.as_ref().filter(|s| is_fresh(s.ts, now, METRIC_FRESHNESS_MS))
+            .map(|s| s.value.busy)
+            .or_else(|| state.tasks.as_ref().filter(|s| is_fresh(s.ts, now, TASK_FRESHNESS_MS))
+                .map(|s| s.value.active));
+        state.live.view(id, *pid, state.session_id.as_deref(), now, hint)
+    }).collect()
 }
 
 fn with_inference_state(

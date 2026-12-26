@@ -22,17 +22,21 @@ import {
   Plus,
 } from 'lucide-react'
 import './dashboard.css'
+import { FleetPulse } from './FleetPulse'
+import { liveFor, useLiveRates } from '../monitoring/liveRates'
+import { RecentActivity } from './RecentActivity'
+import { DashboardInspector, dashboardRate } from './DashboardInspector'
+import { useMonitoringClock } from '../monitoring/InferencePanels'
 import { updateInstanceListView } from '../InstanceManager/useInstanceSelection'
 import RouterOverview from '../routerUsage/RouterOverview'
 import { useAppStore } from '../../store'
-import { formatHostPort } from '../../utils/network'
 import { pathsEqual } from '../../utils/path'
 import type { DownloadProgress, Instance } from '../../store'
 import { useI18n } from '../../i18n'
 import { getDashboardLabels } from '../../i18n/pageLabels'
-import { Badge, Button, InsetSurface, SectionHeader, SelectInput, Surface, TextInput } from '../ui'
+import { Badge, Button, InsetSurface, InstanceEndpoint, SectionHeader, SelectInput, Surface, TextInput } from '../ui'
 
-type StatusScope = 'running' | 'stopped' | 'all'
+type StatusScope = 'running' | 'stopped' | 'all' | 'error'
 type SortMode = 'name' | 'port' | 'uptime'
 type MeterTone = 'cpu' | 'gpu' | 'memory' | 'vram'
 
@@ -183,15 +187,19 @@ export default function Dashboard() {
   const downloadTasks = useAppStore(state => state.downloadTasks)
   const downloadQueue = useAppStore(state => state.downloadQueue)
 
-  const [statusScope, setStatusScope] = useState<StatusScope>('running')
+  const now = useMonitoringClock()
+  const current = useAppStore(state => state.monitoringCurrentByInstance)
+  const live = useLiveRates()
+  const [selectedId, select] = useState<string | null>(null)
+  const [statusScope, setStatusScope] = useState<StatusScope>('all')
   const [search, setSearch] = useState('')
   const [engineFilter, setEngineFilter] = useState('all')
-  const [sortMode, setSortMode] = useState<SortMode>('name')
+  const [sortMode, setSortMode] = useState<SortMode>('port')
 
   const labels = getDashboardLabels(lang, t.dashboard?.title)
 
   const runningCount = instances.filter(instance => instance.status === 'running').length
-  const stoppedCount = instances.filter(instance => instance.status !== 'running').length
+  const stoppedCount = instances.filter(instance => instance.status === 'stopped').length
   const erroredCount = instances.filter(instance => instance.status === 'error').length
   const healthyCount = instances.filter(instance => instance.status === 'running' && instance.healthCheck === 'ok').length
   const attentionCount = instances.filter(instance => instance.status === 'error' || (instance.status === 'running' && instance.healthCheck === 'fail')).length
@@ -220,9 +228,7 @@ export default function Dashboard() {
   const filteredInstances = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase()
     const scoped = instances.filter(instance => {
-      if (statusScope === 'running') return instance.status === 'running'
-      if (statusScope === 'stopped') return instance.status !== 'running'
-      return true
+      return statusScope === 'all' || statusScope === instance.status
     })
 
     const byEngine = engineFilter === 'all'
@@ -245,6 +251,8 @@ export default function Dashboard() {
       return left.name.localeCompare(right.name)
     })
   }, [instances, statusScope, engineFilter, search, sortMode, defaultEngineId, engineNameFor])
+
+  const selected = filteredInstances.find(instance => instance.id === selectedId) ?? filteredInstances[0]
 
   const recentDownloads = useMemo(() => {
     const priority: Record<DownloadProgress['status'], number> = {
@@ -384,6 +392,17 @@ export default function Dashboard() {
       })
     }
 
+    if (!actions.length && runningCount === 0) {
+      actions.push({
+        id: 'idle-instances',
+        title: labels.noRunning,
+        description: labels.startFromList,
+        tone: 'blue',
+        icon: <Server className="h-4 w-4" />,
+        action: () => setActiveTab('instances'),
+      })
+    }
+
     if (actions.length === 0) {
       actions.push({
         id: 'review-performance',
@@ -396,7 +415,7 @@ export default function Dashboard() {
     }
 
     return actions.slice(0, 3)
-  }, [activeDownloadCount, attentionCount, engines.length, failedDownloadCount, instances.length, labels, modelCount, setActiveTab])
+  }, [activeDownloadCount, attentionCount, engines.length, failedDownloadCount, instances.length, labels, modelCount, runningCount, setActiveTab])
 
   const createInstance = () => {
     updateInstanceListView({ createRequested: true })
@@ -404,6 +423,7 @@ export default function Dashboard() {
   }
 
   const openConfig = (instanceId: string) => {
+    select(instanceId)
     setActiveConfigInstanceId(instanceId)
     setActiveTab('config')
   }
@@ -419,24 +439,25 @@ export default function Dashboard() {
           {attentionCount > 0 && <span className="text-ui-danger">{labels.attention} {attentionCount}</span>}
         </div>
         <div>
-          <Button onClick={createInstance} variant="primary" icon={<Plus size={16} />}>{labels.create}</Button>
-          <Button onClick={() => loadInitialData()} icon={<RefreshCw size={15} />}>{labels.refresh}</Button>
-        </div>
-      </section>
-      <Surface as="section" className="dashboard-resources" data-testid="dashboard-resources">
-        <header>
-          <h2>{labels.resources}</h2>
-          <div>
+          <div className="dashboard-transfer">
             <span>{labels.transfer} <b>{formatRate(transferBytes)}</b></span>
             <span>{labels.queue} <b>{downloadQueue.length}</b></span>
             <button type="button" onClick={() => setActiveTab('bigscreen')}>{t.nav.bigScreen}<ArrowUpRight size={14} /></button>
           </div>
-        </header>
-        <div className="dashboard-meters">{resourceMeters.map(meter => <ResourceMeter key={meter.label} {...meter} />)}</div>
-      </Surface>
-      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 space-y-4">
-          <section className="dashboard-next" data-testid="dashboard-actions" aria-label={labels.actionCenter}>
+          <Button onClick={createInstance} variant="primary" icon={<Plus size={16} />}>{labels.create}</Button>
+          <Button onClick={() => loadInitialData()} icon={<RefreshCw size={15} />}>{labels.refresh}</Button>
+        </div>
+      </section>
+      <div className="dashboard-telemetry">
+        <FleetPulse now={now} />
+        <Surface as="section" className="dashboard-resources" data-testid="dashboard-resources">
+          <h2>{labels.resources}</h2>
+          <div className="dashboard-meters">{resourceMeters.map(meter => <ResourceMeter key={meter.label} {...meter} />)}</div>
+        </Surface>
+      </div>
+      <div className="dashboard-workspace">
+        <div className="dashboard-primary">
+          <section className="dashboard-next" data-routine={cockpitActions.every(item => item.tone === 'blue' || item.tone === 'emerald') && instances.length > 0} data-testid="dashboard-actions" aria-label={labels.actionCenter}>
             {cockpitActions.map(action => <button key={action.id} type="button" data-tone={action.tone}
               title={action.description} onClick={action.action}>
               {action.icon}<strong>{action.title}</strong>
@@ -449,16 +470,15 @@ export default function Dashboard() {
               <header>
                 <h2>{labels.instances} <small>{filteredInstances.length} / {instances.length}</small></h2>
                 <div className="flex flex-wrap gap-1">
-                  {(['running', 'stopped', 'all'] as const).map(scope => (
+                  {(['all', 'running', 'stopped', 'error'] as const).map(scope => (
                     <button key={scope} type="button" className="console-filter" aria-pressed={statusScope === scope}
                       onClick={() => setStatusScope(scope)}>
-                      {scope === 'running' ? labels.running : scope === 'stopped' ? labels.stopped : labels.all}
-                      <span className="console-filter-count">{scope === 'running' ? runningCount : scope === 'stopped' ? stoppedCount : instances.length}</span>
+                      {scope === 'running' ? labels.running : scope === 'stopped' ? labels.stopped : scope === 'error' ? t.instance.error : labels.all}
+                      <span className="console-filter-count">{scope === 'running' ? runningCount : scope === 'stopped' ? stoppedCount : scope === 'error' ? erroredCount : instances.length}</span>
                     </button>
                   ))}
                 </div>
                 <span className="dashboard-counts">
-                  {erroredCount > 0 && <strong className="text-ui-danger">{t.instance.error} {erroredCount}</strong>}
                   {labels.autoStart} {autoStartCount}
                 </span>
               </header>
@@ -466,16 +486,17 @@ export default function Dashboard() {
                   <TextInput
                     value={search}
                     onChange={event => setSearch(event.target.value)}
+                    aria-label={labels.searchPlaceholder}
                     placeholder={labels.searchPlaceholder}
                     leadingIcon={<Search className="h-4 w-4" />}
                   />
-                  <SelectInput value={engineFilter} onChange={event => setEngineFilter(event.target.value)}>
+                  <SelectInput aria-label={labels.allEngines} value={engineFilter} onChange={event => setEngineFilter(event.target.value)}>
                     <option value="all">{labels.allEngines}</option>
                     {engines.map(engine => (
                       <option key={engine.id} value={engine.id}>{engine.name}</option>
                     ))}
                   </SelectInput>
-                  <SelectInput value={sortMode} onChange={event => setSortMode(event.target.value as SortMode)}>
+                  <SelectInput aria-label={labels.sortInstances} value={sortMode} onChange={event => setSortMode(event.target.value as SortMode)}>
                     <option value="name">{labels.sortName}</option>
                     <option value="port">{labels.sortPort}</option>
                     <option value="uptime">{labels.sortUptime}</option>
@@ -486,29 +507,23 @@ export default function Dashboard() {
             {filteredInstances.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <Server className="mx-auto h-10 w-10 text-ui-body" />
-                <div className="mt-3 text-sm text-ui-muted">{labels.noMatches}</div>
+                <div className="mt-3 text-sm text-ui-muted">{instances.length === 0 ? t.instance.noInstances : !runningCount && statusScope === 'running' ? labels.noRunning : labels.noMatches}</div>
                 {instances.length > 0 && (statusScope !== 'all' || search || engineFilter !== 'all') &&
                   <Button size="sm" className="mt-3" onClick={() => { setStatusScope('all'); setEngineFilter('all'); setSearch('') }}>{labels.all} ({instances.length})</Button>}
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] table-fixed text-sm">
+                <table className="dashboard-table">
                   <colgroup>
-                    <col className="w-[22%]" />
-                    <col className="w-[16%]" />
-                    <col className="w-[12%]" />
-                    <col className="w-[13%]" />
-                    <col className="w-[17%]" />
-                    <col className="w-[20%]" />
+                    <col /><col className="endpoint-col" /><col className="rate-col" /><col className="state-col" /><col className="actions-col" />
                   </colgroup>
                   <thead className="bg-ui-inset">
-                    <tr className="text-left text-xs uppercase tracking-wide text-ui-muted">
-                      <th className="px-5 py-3 font-medium">{labels.name}</th>
-                      <th className="px-5 py-3 font-medium">{labels.engine}</th>
-                      <th className="px-5 py-3 font-medium">{labels.status}</th>
-                      <th className="px-5 py-3 font-medium">{labels.health}</th>
-                      <th className="px-5 py-3 font-medium">{labels.endpoint}</th>
-                      <th className="px-5 py-3 text-right font-medium">{labels.actions}</th>
+                    <tr className="text-left text-xs text-ui-muted">
+                      <th>{labels.name} / {labels.engine}</th>
+                      <th>{labels.endpoint}</th>
+                      <th className="text-right">{labels.rate}</th>
+                      <th className="text-center">{labels.status}</th>
+                      <th className="text-right">{labels.actions}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-ui-line">
@@ -516,24 +531,34 @@ export default function Dashboard() {
                       const isRunning = instance.status === 'running'
                       const lifecyclePhase = instanceLifecycle[instance.id]
                       const isLifecycleBusy = Boolean(lifecyclePhase)
-                      const endpoint = formatHostPort(instance.config.host, instance.config.port)
                       const engineName = engineNameFor(instance)
 
                       return (
-                        <tr key={instance.id} className="h-[68px] text-ui-body transition hover:bg-ui-hover">
-                          <td className="px-5 py-3 align-middle">
-                            <div className="min-w-0">
-                              <button type="button" className="dashboard-instance" title={instance.name + ' · ' + labels.openPerformance}
-                                onClick={() => { monitor(instance.id); setActiveTab('perf') }}>
-                                <span>{instance.name}</span><Activity size={14} />
-                              </button>
-                              <div className="mt-1 text-xs text-ui-muted">{labels.uptime} {formatUptime(instance.startTime)}</div>
+                        <tr key={instance.id} aria-selected={instance.id === selected?.id}
+                          onClick={event => { if (!(event.target as Element).closest('button')) select(instance.id) }}>
+                          <td className="align-middle">
+                            <div className="dashboard-identity">
+                              <span aria-hidden="true" data-engine={instance.config.engine_kind}>
+                                {instance.config.embedding || instance.config.reranking ? <Database size={17} /> : <Package size={18} />}
+                              </span>
+                              <div className="min-w-0">
+                              <button type="button" className="dashboard-select" aria-pressed={instance.id === selected?.id}
+                                title={instance.name} onClick={() => select(instance.id)}>{instance.name}</button>
+                              <div className="truncate text-xs text-ui-muted" title={engineName}>{engineName}</div>
+                              </div>
                             </div>
                           </td>
-                          <td className="px-5 py-3 align-middle">
-                            <div className="truncate text-ui-muted" title={engineName}>{engineName}</div>
+                          <td>
+                            <InstanceEndpoint host={instance.config.host} port={instance.config.port} />
+                            {isRunning && <span className="text-xs text-ui-muted">{formatUptime(instance.startTime)}</span>}
                           </td>
-                          <td className="px-5 py-3 align-middle">
+                          <td className="text-right">
+                            <button type="button" className="dashboard-instance" title={instance.name + ' · ' + labels.openPerformance}
+                              onClick={() => { monitor(instance.id); setActiveTab('perf') }}>
+                              <span>{dashboardRate(instance, current[instance.id], now, labels.itemsRate, liveFor(live, instance, current[instance.id], now))}</span><Activity size={13} />
+                            </button>
+                          </td>
+                          <td className="text-center">
                             <Badge tone={isLifecycleBusy ? 'blue' : statusTone(instance)}>
                               {lifecyclePhase === 'starting'
                                 ? t.instance.starting
@@ -541,18 +566,12 @@ export default function Dashboard() {
                                   ? t.instance.stopping
                                   : isRunning ? t.instance.running : instance.status === 'stopped' ? t.instance.stopped : t.instance.error}
                             </Badge>
+                            {isRunning && <div className="dashboard-health">
+                              <span className={healthDotClass(instance)} />{healthText(instance)}
+                            </div>}
                           </td>
-                          <td className="px-5 py-3 align-middle">
-                            <span className="inline-flex min-w-0 items-center gap-2 text-ui-muted">
-                              <span className={`h-2 w-2 shrink-0 rounded-full ${healthDotClass(instance)}`} />
-                              <span className="truncate">{healthText(instance)}</span>
-                            </span>
-                          </td>
-                          <td className="px-5 py-3 align-middle">
-                            <div className="truncate font-mono text-xs text-ui-muted" title={endpoint}>{endpoint}</div>
-                          </td>
-                          <td className="px-5 py-3 align-middle">
-                            <div className="ml-auto grid w-[172px] grid-cols-[92px_34px_34px] items-center justify-end gap-2">
+                          <td>
+                            <div className="dashboard-row-actions">
                               {isRunning ? (
                                 <Button
                                   onClick={() => void stopInstance(instance.id).catch(() => {})}
@@ -597,10 +616,9 @@ export default function Dashboard() {
             )}
           </Surface>
 
-        </div>
-        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2 2xl:grid-cols-1" data-testid="dashboard-secondary">
-          <RouterOverview onOpen={() => setActiveTab('proxy')} />
-          <Surface as="aside" className="space-y-3 p-4">
+          {selected && <DashboardInspector instance={selected} now={now} engine={engineNameFor(selected)}
+            health={healthText(selected)} uptime={formatUptime(selected.startTime)} openConfig={openConfig} />}
+          <Surface as="aside" className="dashboard-operations">
             <SectionHeader title={labels.operations} />
             <InsetSurface className="grid grid-cols-3 gap-2 p-3 text-xs">
               <div className="flex flex-col items-center gap-1 text-center">
@@ -617,12 +635,17 @@ export default function Dashboard() {
               </div>
             </InsetSurface>
 
-            <div className="grid grid-cols-1 gap-2">
+            <div className="dashboard-operation-buttons">
               <Button onClick={() => setActiveTab('downloads')} icon={<Download className="h-4 w-4" />}>{labels.openDownloads}</Button>
               <Button onClick={() => setActiveTab('perf')} icon={<Activity className="h-4 w-4" />}>{labels.openPerformance}</Button>
               <Button onClick={() => setActiveTab('logs')} icon={<BarChart3 className="h-4 w-4" />}>{labels.openLogs}</Button>
             </div>
           </Surface>
+
+        </div>
+        <div className="dashboard-secondary" data-testid="dashboard-secondary">
+          <RecentActivity />
+          <RouterOverview onOpen={() => setActiveTab('proxy')} />
 
         </div>
       </div>

@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Activity, BarChart3, BookOpen, Cpu, Database, Download, HardDrive, Monitor, Network, Route, Server, Settings, Terminal } from 'lucide-react'
 import { version } from '../package.json'
 import { invokeApp as invoke } from './lib/ipc'
+import { useLiveSampling } from './components/monitoring/liveRates'
 import { listen } from '@tauri-apps/api/event'
 const ModelRepo = lazy(() => import('./components/ModelRepo'))
 const EngineManager = lazy(() => import('./components/EngineManager'))
@@ -117,6 +118,7 @@ function AppInner() {
   const setActiveTab = useAppStore(s => s.setActiveTab)
   const loadConfig = useAppStore(s => s.loadConfig)
   const instances = useAppStore(s => s.instances)
+  useLiveSampling(['dashboard', 'perf', 'bigscreen'].includes(activeTab) && instances.some(i => i.status === 'running'))
   const engines = useAppStore(s => s.engines)
   const workers = useAppStore(s => s.workers)
   const startInstance = useAppStore(s => s.startInstance)

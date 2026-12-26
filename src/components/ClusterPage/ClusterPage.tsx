@@ -7,7 +7,7 @@ import { refreshWorkerInventory } from '../../store/workerInventory'
 import { useI18n } from '../../i18n'
 import { getClusterLabels } from '../../i18n/pageLabels'
 import { formatPathForDisplay, pathsEqual } from '../../utils/path'
-import { Badge, Button, InsetSurface, MetricCard, SectionHeader, SelectInput, Surface, TextInput } from '../ui'
+import { Badge, Button, InsetSurface, InstanceEndpoint, MetricCard, SectionHeader, SelectInput, Surface, TextInput } from '../ui'
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
 type RpcLaunchResult = { ok: boolean; host?: string; port?: number; error?: string }
@@ -507,8 +507,10 @@ export default function ClusterPage() {
                     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className={`inline-block h-2.5 w-2.5 rounded-full ${statusTone(worker.status)}`} title={statusText(worker.status)} />
-                          <p className="min-w-0 max-w-full truncate text-sm font-medium text-ui-ink" title={worker.name}>{worker.name}</p>
+                          <div className="flex min-w-0 max-w-full items-center gap-2">
+                            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusTone(worker.status)}`} title={statusText(worker.status)} />
+                            <p className="min-w-0 truncate text-sm font-medium text-ui-ink" title={worker.name}>{worker.name}</p>
+                          </div>
                           <span className="min-w-0 break-all text-xs text-ui-muted">{worker.host}:{worker.port}</span>
                           {worker.auto_discovered && (
                             <Badge tone="slate" className="px-2 py-0.5 text-[11px]">{labels.auto}</Badge>
@@ -526,7 +528,7 @@ export default function ClusterPage() {
                         </div>
                       </div>
 
-                      <div className="flex w-full shrink-0 items-center justify-end gap-2 overflow-x-auto pb-1 xl:w-[420px] xl:overflow-visible xl:pb-0">
+                      <div data-worker-actions className="flex min-w-0 flex-wrap items-center justify-end gap-2">
                         {worker.auto_discovered && (
                           <Button
                             onClick={() => void handleApprove(worker)}
@@ -644,10 +646,10 @@ export default function ClusterPage() {
                   workersSorted.slice(0, 5).map(worker => (
                     <div key={worker.id} className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="truncate text-sm text-ui-body">{worker.name}</p>
-                        <p className="mt-1 truncate text-xs text-ui-muted">{worker.host}:{worker.port}</p>
+                        <p title={worker.name} className="truncate text-sm text-ui-body">{worker.name}</p>
+                        <InstanceEndpoint host={worker.host} port={worker.port} className="mt-1 text-ui-muted" />
                       </div>
-                      <span className={`rounded-full px-2 py-1 text-[11px] ${worker.status === 'Online' ? 'bg-emerald-500/10 text-ui-positive' : worker.status === 'Testing' ? 'bg-amber-500/10 text-ui-warn' : 'bg-ui-inset text-ui-muted'}`}>
+                      <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[11px] ${worker.status === 'Online' ? 'bg-emerald-500/10 text-ui-positive' : worker.status === 'Testing' ? 'bg-amber-500/10 text-ui-warn' : 'bg-ui-inset text-ui-muted'}`}>
                         {statusText(worker.status)}
                       </span>
                     </div>

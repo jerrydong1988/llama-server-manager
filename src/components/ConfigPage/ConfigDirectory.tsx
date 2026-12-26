@@ -6,20 +6,23 @@ export type ConfigDirectoryGroup = {
   children?: ConfigDirectoryGroup[]
 }
 
-export function ConfigDirectory({ title, groups }: { title: string; groups: ConfigDirectoryGroup[] }) {
+export function ConfigDirectory({ title, groups, onJump }: { onJump?: () => void; title: string; groups: ConfigDirectoryGroup[] }) {
   function jump(id: string) {
     if (!id) return
+    onJump?.()
     const parent = groups.find(group => group.children?.some(child => child.id === id))
     const expand = (sectionId: string) => {
       const section = document.getElementById(sectionId)
       section?.querySelector<HTMLButtonElement>(':scope > button[aria-expanded="false"], :scope > div > button[aria-expanded="false"]')?.click()
       return section
     }
-    if (parent) expand(parent.id)
     requestAnimationFrame(() => {
-      const section = expand(id)
-      section?.scrollIntoView({ block: 'start' })
-      section?.querySelector<HTMLElement>('button, input, select')?.focus({ preventScroll: true })
+      if (parent) expand(parent.id)
+      requestAnimationFrame(() => {
+        const section = expand(id)
+        section?.scrollIntoView({ block: 'start' })
+        section?.querySelector<HTMLElement>('button, input, select')?.focus({ preventScroll: true })
+      })
     })
   }
   return <SelectInput aria-label={title} value="" onChange={event => jump(event.target.value)} className="config-jump">

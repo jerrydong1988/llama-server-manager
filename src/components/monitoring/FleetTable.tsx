@@ -7,6 +7,8 @@ import { workloadLabel, type PerformanceLocale } from '../PerformancePage/vector
 import { currentInferenceRate, inferenceTrend } from './inferenceThroughput'
 import { FIVE_MINUTES, instanceActivity, measuredFrame, numberText, type Reading } from './readingModel'
 import { MonitorTrace } from './MonitorReadings'
+import { liveFor, liveRate, useLiveRates } from './liveRates'
+import { rateNumber } from './inferenceThroughput'
 
 function FleetRow({ instance, raw, now, copy, lang, open }: {
   instance: Instance
@@ -21,8 +23,9 @@ function FleetRow({ instance, raw, now, copy, lang, open }: {
   const current = running ? measuredFrame(raw, now) : null
   const workload = (running && raw?.workload) || (instance.config.reranking ? 'reranker' : instance.config.embedding ? 'embedding' : 'inference')
   const vector = workload !== 'inference'
-  const rate = currentInferenceRate(current ?? undefined, 'decode', now)
-  const input = currentInferenceRate(current ?? undefined, 'prefill', now)
+  const live = liveFor(useLiveRates(), instance, raw, now)
+  const rate = liveRate(live, 'decode', currentInferenceRate(current ?? undefined, 'decode', now), now)
+  const input = liveRate(live, 'prefill', currentInferenceRate(current ?? undefined, 'prefill', now), now)
   const failed = instance.status === 'error' || (running && instance.healthCheck === 'fail')
   const state = failed ? 'error' : current?.state === 'active' ? 'running' : running && !current ? 'busy' : 'stopped'
   const trend: Reading = {
@@ -40,15 +43,15 @@ function FleetRow({ instance, raw, now, copy, lang, open }: {
         onClick={() => open(instance.id)}>
         <span>{instance.name}</span><ChevronRight size={16} />
       </button>
-      <small>{instance.config.engine_kind === 'gufo' ? 'Gufo' : 'llama.cpp'} · {workloadLabel(workload, lang)} · {instance.port}</small>
+      <small>{instance.config.engine_kind === 'gufo' ? 'Gufo' : instance.config.engine_kind === 'fastflowlm' ? 'FastFlowLM' : 'llama.cpp'} · {workloadLabel(workload, lang)} · {instance.port}</small>
     </th>
     <td><span className="console-status" data-state={state}>
       {running && failed ? copy.healthFailed : instanceActivity(copy, instance, current, workload, now)}
     </span></td>
     <td className="fleet-trend">{running && <MonitorTrace reading={trend} end={now} showIdle compact empty="" />}</td>
-    <td className="fleet-rate">{numberText(trend.value)}{trend.value != null && <small>{trend.unit}</small>}
+    <td className="fleet-rate">{!vector && rate.estimated && '≈'}{vector ? numberText(trend.value) : rateNumber(trend.value)}{trend.value != null && <small>{trend.unit}</small>}
       {!vector && rate.state === 'partial' && <small className="monitor-warning">{copy.partial}</small>}</td>
-    <td>{numberText(inputValue)}{inputValue != null && <small>tok/s</small>}
+    <td>{vector ? numberText(inputValue) : rateNumber(inputValue)}{inputValue != null && <small>tok/s</small>}
       {!vector && input.state === 'partial' && <small className="monitor-warning">{copy.partial}</small>}</td>
     <td>{numberText(current?.activeRequests, 0)}</td>
     <td data-queued={!!current?.queuedRequests}>{numberText(current?.queuedRequests, 0)}</td>

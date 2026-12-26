@@ -48,7 +48,8 @@ function debugExecutable() {
   const executable = process.platform === 'win32'
     ? 'llama-server-manager.exe'
     : 'llama-server-manager'
-  return path.resolve(__dirname, '..', 'src-tauri', 'target', 'debug', executable)
+  const target = process.env.CARGO_TARGET_DIR || path.resolve(__dirname, '..', 'src-tauri', 'target')
+  return path.resolve(target, 'debug', executable)
 }
 
 async function readToken(dataDir) {
@@ -487,7 +488,7 @@ async function main() {
       || !status.reply.payload?.capabilities?.includes('background_detach_v1')
       || !status.reply.payload?.capabilities?.includes('config_sync_ack_v1')
       || !status.reply.payload?.capabilities?.includes('runtime_error_ack_v1')
-      || !status.reply.payload?.capabilities?.includes('kv_checkpoint_v4_local_qualification')
+      || !status.reply.payload?.capabilities?.includes('kv_checkpoint_v5_unverified_reuse')
       || !status.reply.payload?.capabilities?.includes('router_usage_v6')
       || !status.reply.payload?.capabilities?.includes('router_listener_no_inherit_v2_authorized_replay')
       || typeof status.reply.payload?.checkpoints !== 'object') {
@@ -593,6 +594,47 @@ async function main() {
     assert.equal(prefill.tasks[0].prefillAverage, null, 'slot observations cannot invent phase averages')
     assert.equal(prefill.tasks[0].cachedTokens, 60000)
 
+    // The display path must work without polling full status or a session DB.
+    // A fresh slot observation should cross the bridge in less than a second.
+    const checkLive = async (phase, low, high) => {
+      const ticks = []
+      let hasAverage = phase !== 'decode'
+      let hasFreshPair = false
+      for (let i = 0; i < 28; i++) {
+        const packet = await request(endpoint, token, { command: 'live_rates' }, 'pulse-' + phase + i)
+        assert.equal(packet.reply?.result, 'live_rates')
+        const row = packet.reply.payload.find(v => v.instanceId === launchSpec.instance_id)
+        const rate = row?.inference?.[phase]
+        if (rate?.source === 'slots' && rate.value > low && rate.value < high) {
+          assert.equal(row.pid, firstInstancePid)
+          assert.ok(!('system' in row), 'no system sampler or full status on the rapid path')
+          if (phase === 'decode') {
+            const task = row.inference.tasks[0]
+            // Slot deltas are available before the cumulative estimate has
+            // its required 950 ms of decode history. Require both by the deadline.
+            if (task.decodeAverage != null) {
+              assert.equal(task.decodeAverageEstimated, true)
+              assert.ok(task.decodeAverage > low && task.decodeAverage < high)
+              hasAverage = true
+            } else {
+              assert.ok(!task.decodeAverageEstimated && !hasAverage, 'decode estimate disappeared')
+            }
+          }
+          const prior = ticks.at(-1)
+          if (prior != null && rate.sampledAt > prior && rate.sampledAt - prior < 900) hasFreshPair = true
+          if (rate.sampledAt !== prior) ticks.push(rate.sampledAt)
+          if (hasFreshPair && hasAverage) break
+        }
+        await sleep(180)
+      }
+      assert.ok(hasFreshPair, phase + ' did not get fresh subsecond samples: ' + ticks)
+      assert.ok(hasAverage, 'decode did not report a cumulative estimate: ' + ticks)
+    }
+    if (!previous) {
+      assert.ok(status.reply.payload.capabilities.includes('live_rates_v5'))
+      await checkLive('prefill', 700, 1300)
+    }
+
     for (let cycle = 0; cycle < 5; cycle += 1) {
       const stopped = await request(endpoint, token, { command: 'stop_proxy' }, `stop-proxy-${cycle}`)
       assert.equal(stopped.reply?.payload?.running, false, JSON.stringify(stopped))
@@ -693,6 +735,7 @@ async function main() {
     const decode = await waitForInference(value => value.decode.state === 'live' && value.decode.value > 0, 'decode')
     assert.equal(decode.prefill.value, 0, 'prefill must end before the delayed n_gen log arrives')
     assert.equal(decode.tasks[0].phase, 'decode')
+    if (!previous) await checkLive('decode', 12, 28)
 
     const liveHandoff = (status.reply.payload.capabilities || []).includes('live_desktop_upgrade_v1')
     if (!previous) assert.ok(liveHandoff, 'current runtime must advertise live upgrades')
@@ -959,7 +1002,7 @@ async function main() {
   }
 }
 
-module.exports = { spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit }
+module.exports = { debugExecutable, spawnRuntime, readToken, runtimeEndpoint, request, reserveLoopbackPort, waitForExit }
 
 if (require.main === module) main().catch(error => {
   console.error(error)

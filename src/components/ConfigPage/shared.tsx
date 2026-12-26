@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, createContext, useContext, useId } from 'react'
 import { createPortal } from 'react-dom'
+import { useI18n } from '../../i18n'
+import { getWorkspaceCopy } from '../../i18n/navigation'
 import { ChevronDown, ChevronRight, CircleHelp, RotateCcw } from 'lucide-react'
 import type { EngineCapabilities, InstanceConfig } from '../../store'
 import {
@@ -102,11 +104,16 @@ const SearchCtx = createContext<SearchContextValue>({
   changedLabel: '',
   emittedLabel: '',
 })
+export function matchesParameter(query: string, ...terms: string[]) {
+  const term = query.trim().toLowerCase()
+  return term.length > 0 && terms.some(value => value.toLowerCase().includes(term))
+}
+
 const useSearchQuery = () => useContext(SearchCtx).query
 const useFieldState = (label: string, fieldKey?: FieldKey) => {
   const context = useContext(SearchCtx)
   return {
-    match: !!(context.query && label.toLowerCase().includes(context.query.toLowerCase())),
+    match: matchesParameter(context.query, label, fieldKey ?? '', ...(fieldKey ? parameterFlags(fieldKey) : [])),
     changed: !!(fieldKey && context.changedKeys.has(fieldKey)),
     emitted: !!(fieldKey && context.emittedKeys.has(fieldKey)),
     changedLabel: context.changedLabel,
@@ -460,9 +467,28 @@ const NumericInput = ({ label, value, onChange, min, max, step, disabled, classN
   )
 }
 
+// The slider is only a shortcut. The original number input retains its full
+// domain, precision, intermediate edits and engine inheritance behavior.
+const quickRanges: Partial<Record<FieldKey, [number, number, number]>> = {
+  temp: [0, 2, 0.01], top_p: [0, 1, 0.01], ctx_size: [0, 131072, 1024],
+  parallel: [1, 32, 1], gpu_layers: [0, 128, 1],
+}
+
+function QuickRange({ fieldKey, label, value, disabled, onChange }: NumericInputProps & { fieldKey: FieldKey }) {
+  const { lang } = useI18n()
+  const range = quickRanges[fieldKey]
+  if (!range || !Number.isFinite(value) || value < range[0] || value > range[1]) return null
+  return <input type="range" className="config-quick-range" min={range[0]} max={range[1]} step={range[2]}
+    aria-label={getWorkspaceCopy(lang).adjust + ' · ' + label} value={value} disabled={disabled}
+    onChange={event => onChange(event.currentTarget.valueAsNumber)} />
+}
+
 export const Num = ({ label, title, fieldKey, ...input }: NumericInputProps & { label: string; title?: string; fieldKey?: FieldKey }) => (
   <FieldFrame label={label} fieldKey={fieldKey} title={title} disabled={input.disabled}>
-    <NumericInput {...input} label={label} className="h-10 w-full" />
+    <div className="config-numeric">
+      {fieldKey && quickRanges[fieldKey] && <QuickRange {...input} fieldKey={fieldKey} label={label} />}
+      <NumericInput {...input} label={label} className="h-10 w-full" />
+    </div>
   </FieldFrame>
 )
 
@@ -541,12 +567,14 @@ export const IntentNum = ({
           />
         )}
       </div>
+      {!inherited && quickRanges[fieldKey] && <QuickRange fieldKey={fieldKey} label={label}
+        value={value} onChange={onChange} disabled={disabled} />}
     </FieldFrame>
   )
 }
 
-export const Toggle = ({ label, value, onChange, title, disabled }: { label: string; value: boolean; onChange: (v: boolean) => void; title?: string; disabled?: boolean }) => (
-  <label className={`flex items-center gap-2 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={title}>
+export const Toggle = ({ label, value, onChange, title, disabled, searchMatch }: { searchMatch?: boolean; label: string; value: boolean; onChange: (v: boolean) => void; title?: string; disabled?: boolean }) => (
+  <label data-config-search-match={searchMatch || undefined} className={`flex items-center gap-2 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={title}>
     <input type="checkbox" checked={value} onChange={e => onChange(e.target.checked)} disabled={disabled} className="w-4 h-4 rounded" />
     <span className="text-sm">{label}</span>
   </label>

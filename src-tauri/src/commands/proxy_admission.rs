@@ -17,163 +17,6 @@ pub struct AdmissionKeySnapshot {
     pub limit: usize,
 }
 
-#[cfg(test)]
-mod tests {
-
-    #[tokio::test]
-    async fn saturated_key_cannot_fill_shared_waiters_or_block_another_key() {
-        let a = Arc::new(Admission::default());
-        a.configure(&ProxyConfig {
-            max_concurrent_requests: 2,
-            api_keys: vec![ProxyApiKey {
-                id: "a".into(),
-                max_concurrent_requests: 1,
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
-        let hold = a.acquire("a", Duration::from_secs(1)).await.unwrap();
-        let mut tasks = Vec::new();
-        for _ in 0..MAX_KEY_WAITERS {
-            let a = a.clone();
-            tasks.push(tokio::spawn(async move {
-                a.acquire("a", Duration::from_secs(20)).await
-            }));
-        }
-        queued(&a, MAX_KEY_WAITERS).await;
-        assert!(a.acquire("a", Duration::from_millis(10)).await.is_none());
-        let other = a.acquire("b", Duration::from_millis(100)).await;
-        assert!(other.is_some());
-        drop(other);
-        drop(hold);
-        for task in tasks {
-            task.abort();
-            let _ = task.await;
-        }
-        assert_eq!(a.snapshot().queued, 0);
-    }
-
-    use super::*;
-    use crate::models::ProxyApiKey;
-
-    async fn queued(admission: &Admission, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while admission.snapshot().queued != count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn rotates_three_keys_preserving_key_fifo_and_releases_live_dimensions() {
-        let a = Arc::new(Admission::default());
-        a.configure(&ProxyConfig {
-            max_concurrent_requests: 1,
-            fair_queue_enabled: true,
-            ..Default::default()
-        });
-        let hold = a.acquire("hold", Duration::from_secs(1)).await.unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut tasks = Vec::new();
-        for (index, key) in ["a", "a", "b", "c", "b", "c"].into_iter().enumerate() {
-            let admission = a.clone();
-            let tx = tx.clone();
-            tasks.push(tokio::spawn(async move {
-                let permit = admission
-                    .acquire(key, Duration::from_secs(5))
-                    .await
-                    .unwrap();
-                let (release, wait) = tokio::sync::oneshot::channel();
-                tx.send((key, index, release)).unwrap();
-                let _ = wait.await;
-                drop(permit);
-            }));
-            queued(&a, index + 1).await;
-        }
-        hold.target("public-model", "instance");
-        assert_eq!(a.snapshot().models["public-model"], 1);
-        drop(hold);
-        for expected in [("a", 0), ("b", 2), ("c", 3), ("a", 1), ("b", 4), ("c", 5)] {
-            let (key, index, release) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!((key, index), expected);
-            release.send(()).unwrap();
-        }
-        for task in tasks {
-            task.await.unwrap();
-        }
-        assert_eq!(a.active(), 0);
-        assert_eq!(a.snapshot().queued, 0);
-        assert!(a.snapshot().models.is_empty());
-        assert!(a.snapshot().instances.is_empty());
-    }
-
-    #[tokio::test]
-    async fn key_limits_do_not_block_other_keys_and_hot_updates_wake_waiters() {
-        let a = Arc::new(Admission::default());
-        let mut config = ProxyConfig {
-            max_concurrent_requests: 3,
-            api_keys: vec![ProxyApiKey {
-                id: "a".into(),
-                max_concurrent_requests: 1,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        a.configure(&config);
-        let first = a.acquire("a", Duration::from_secs(1)).await.unwrap();
-        let next = {
-            let a = a.clone();
-            tokio::spawn(async move { a.acquire("a", Duration::from_secs(5)).await.unwrap() })
-        };
-        queued(&a, 1).await;
-        let other = a.acquire("b", Duration::from_millis(100)).await.unwrap();
-        assert_eq!(a.active(), 2);
-        config.api_keys[0].max_concurrent_requests = 2;
-        a.configure(&config);
-        let second = tokio::time::timeout(Duration::from_secs(1), next)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(a.active(), 3);
-        config.max_concurrent_requests = 1;
-        a.configure(&config);
-        assert!(a.acquire("c", Duration::from_millis(10)).await.is_none());
-        assert_eq!(a.snapshot().queued, 0);
-        drop((first, second, other));
-        assert_eq!(a.active(), 0);
-    }
-
-    #[tokio::test]
-    async fn aborted_waiter_and_timeout_leave_no_queue_or_permit() {
-        let a = Arc::new(Admission::default());
-        a.configure(&ProxyConfig {
-            max_concurrent_requests: 1,
-            fair_queue_enabled: true,
-            ..Default::default()
-        });
-        let first = a.acquire("a", Duration::from_secs(1)).await.unwrap();
-        let next = {
-            let a = a.clone();
-            tokio::spawn(async move { a.acquire("b", Duration::from_secs(5)).await })
-        };
-        queued(&a, 1).await;
-        next.abort();
-        assert!(matches!(next.await, Err(e) if e.is_cancelled()));
-        queued(&a, 0).await;
-        assert!(a.acquire("c", Duration::from_millis(10)).await.is_none());
-        assert_eq!(a.snapshot().queued, 0);
-        assert_eq!(a.active(), 1);
-        drop(first);
-        assert!(a.acquire("d", Duration::from_secs(1)).await.is_some());
-        assert_eq!(a.active(), 0);
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdmissionSnapshot {
@@ -445,5 +288,162 @@ impl Admission {
             models,
             instances,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[tokio::test]
+    async fn saturated_key_cannot_fill_shared_waiters_or_block_another_key() {
+        let a = Arc::new(Admission::default());
+        a.configure(&ProxyConfig {
+            max_concurrent_requests: 2,
+            api_keys: vec![ProxyApiKey {
+                id: "a".into(),
+                max_concurrent_requests: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let hold = a.acquire("a", Duration::from_secs(1)).await.unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..MAX_KEY_WAITERS {
+            let a = a.clone();
+            tasks.push(tokio::spawn(async move {
+                a.acquire("a", Duration::from_secs(20)).await
+            }));
+        }
+        queued(&a, MAX_KEY_WAITERS).await;
+        assert!(a.acquire("a", Duration::from_millis(10)).await.is_none());
+        let other = a.acquire("b", Duration::from_millis(100)).await;
+        assert!(other.is_some());
+        drop(other);
+        drop(hold);
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        assert_eq!(a.snapshot().queued, 0);
+    }
+
+    use super::*;
+    use crate::models::ProxyApiKey;
+
+    async fn queued(admission: &Admission, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while admission.snapshot().queued != count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rotates_three_keys_preserving_key_fifo_and_releases_live_dimensions() {
+        let a = Arc::new(Admission::default());
+        a.configure(&ProxyConfig {
+            max_concurrent_requests: 1,
+            fair_queue_enabled: true,
+            ..Default::default()
+        });
+        let hold = a.acquire("hold", Duration::from_secs(1)).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut tasks = Vec::new();
+        for (index, key) in ["a", "a", "b", "c", "b", "c"].into_iter().enumerate() {
+            let admission = a.clone();
+            let tx = tx.clone();
+            tasks.push(tokio::spawn(async move {
+                let permit = admission
+                    .acquire(key, Duration::from_secs(5))
+                    .await
+                    .unwrap();
+                let (release, wait) = tokio::sync::oneshot::channel();
+                tx.send((key, index, release)).unwrap();
+                let _ = wait.await;
+                drop(permit);
+            }));
+            queued(&a, index + 1).await;
+        }
+        hold.target("public-model", "instance");
+        assert_eq!(a.snapshot().models["public-model"], 1);
+        drop(hold);
+        for expected in [("a", 0), ("b", 2), ("c", 3), ("a", 1), ("b", 4), ("c", 5)] {
+            let (key, index, release) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((key, index), expected);
+            release.send(()).unwrap();
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(a.active(), 0);
+        assert_eq!(a.snapshot().queued, 0);
+        assert!(a.snapshot().models.is_empty());
+        assert!(a.snapshot().instances.is_empty());
+    }
+
+    #[tokio::test]
+    async fn key_limits_do_not_block_other_keys_and_hot_updates_wake_waiters() {
+        let a = Arc::new(Admission::default());
+        let mut config = ProxyConfig {
+            max_concurrent_requests: 3,
+            api_keys: vec![ProxyApiKey {
+                id: "a".into(),
+                max_concurrent_requests: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        a.configure(&config);
+        let first = a.acquire("a", Duration::from_secs(1)).await.unwrap();
+        let next = {
+            let a = a.clone();
+            tokio::spawn(async move { a.acquire("a", Duration::from_secs(5)).await.unwrap() })
+        };
+        queued(&a, 1).await;
+        let other = a.acquire("b", Duration::from_millis(100)).await.unwrap();
+        assert_eq!(a.active(), 2);
+        config.api_keys[0].max_concurrent_requests = 2;
+        a.configure(&config);
+        let second = tokio::time::timeout(Duration::from_secs(1), next)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.active(), 3);
+        config.max_concurrent_requests = 1;
+        a.configure(&config);
+        assert!(a.acquire("c", Duration::from_millis(10)).await.is_none());
+        assert_eq!(a.snapshot().queued, 0);
+        drop((first, second, other));
+        assert_eq!(a.active(), 0);
+    }
+
+    #[tokio::test]
+    async fn aborted_waiter_and_timeout_leave_no_queue_or_permit() {
+        let a = Arc::new(Admission::default());
+        a.configure(&ProxyConfig {
+            max_concurrent_requests: 1,
+            fair_queue_enabled: true,
+            ..Default::default()
+        });
+        let first = a.acquire("a", Duration::from_secs(1)).await.unwrap();
+        let next = {
+            let a = a.clone();
+            tokio::spawn(async move { a.acquire("b", Duration::from_secs(5)).await })
+        };
+        queued(&a, 1).await;
+        next.abort();
+        assert!(matches!(next.await, Err(e) if e.is_cancelled()));
+        queued(&a, 0).await;
+        assert!(a.acquire("c", Duration::from_millis(10)).await.is_none());
+        assert_eq!(a.snapshot().queued, 0);
+        assert_eq!(a.active(), 1);
+        drop(first);
+        assert!(a.acquire("d", Duration::from_secs(1)).await.is_some());
+        assert_eq!(a.active(), 0);
     }
 }

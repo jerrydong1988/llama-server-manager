@@ -233,6 +233,7 @@ async function processConfig(
       port: migratedConfig.port,
       healthCheck: resolveHydratedHealth(id, status, existingInstances),
       config: migratedConfig,
+      pid: global.running?.[id]?.pid,
       startTime: startedAt > 0 ? startedAt * 1000 : undefined,
     }
   })

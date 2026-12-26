@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invokeApp as invoke } from '../../lib/ipc'
 import { Activity, AlertTriangle, BarChart3, Clock, Cpu, FastForward, Gauge, HardDrive, Radio, Maximize2, RefreshCw, Server, Zap } from 'lucide-react'
 import { useAppStore } from '../../store'
+import { InstanceShortcuts } from '../shell/InstanceSwitchboard'
 import { formatHostPort } from '../../utils/network'
 import { pathsEqual } from '../../utils/path'
 import { useI18n } from '../../i18n'
@@ -401,6 +402,7 @@ export default function PerformancePage() {
               {[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </SelectInput>
           </label>
+          {selectedInstance && <InstanceShortcuts id={selectedInstance.id} view="perf" />}
           <Button size="sm" icon={<Maximize2 size={14} />} onClick={() => setActiveTab('bigscreen')}>{copy.wall}</Button>
           <Button size="sm" aria-label={labels.refresh} title={labels.refresh} disabled={loading}
             onClick={() => void refreshView()} icon={<RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />} />
@@ -424,7 +426,7 @@ export default function PerformancePage() {
         ) : null}
 
       {tab === 'live' && (
-        <LiveOverview key={selectedInstanceId} lang={lang} instance={selectedInstance} workload={liveMode}
+        <LiveOverview key={selectedInstanceId} lang={lang} instance={selectedInstance} workload={liveMode} choose={chooseInstance}
           now={now} frame={latestFrame ?? null} frames={liveFrames} samples={matchesLiveSession ? samples : []}
           system={sysMetrics} history={systemMetricsHistory} requests={matchesLiveSession ? requests : []}
           analysis={matchesLiveSession ? analysis : null}

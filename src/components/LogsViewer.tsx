@@ -3,6 +3,7 @@ import { confirm } from '@tauri-apps/plugin-dialog'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Activity, ChevronDown, Pause, Play, Search, Trash2 } from 'lucide-react'
 import { useAppStore } from '../store'
+import { InstanceShortcuts } from './shell/InstanceSwitchboard'
 import { useI18n } from '../i18n'
 import { getLogsLabels } from '../i18n/pageLabels'
 import { useLogSelection } from '../hooks/useLogSelection'
@@ -17,7 +18,7 @@ function logLevel(text: string) {
 }
 
 const LogsViewer = () => {
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string>('')
+  const [selectedInstanceId, setSelectedInstanceId] = useState(() => useAppStore.getState().logInstanceId ?? '')
   const instances = useAppStore(state => state.instances)
   const instanceLogs = useAppStore(state => (
     selectedInstanceId ? (state.logs[selectedInstanceId] || EMPTY_LOGS) : EMPTY_LOGS
@@ -153,6 +154,7 @@ const LogsViewer = () => {
           <p>{labels.subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3" data-guide="logs-clear">
+          {selectedInstanceId && <InstanceShortcuts id={selectedInstanceId} view="logs" />}
           <Button
             onClick={toggleAutoScroll}
             variant={autoScroll ? 'success' : 'secondary'}

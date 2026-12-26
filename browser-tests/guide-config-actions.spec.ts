@@ -49,7 +49,7 @@ for (const [width, lang, dark] of [
     await expect(page.locator('[data-config-floating-actions]')).toHaveCount(0)
     await expect(guide.getByRole('combobox')).toHaveCount(0)
     const savesBefore = Number(await page.locator('html').getAttribute('data-tauri-mock-save-count'))
-    await page.locator('[data-config-field="temp"] input').fill('0.73')
+    await page.locator('[data-config-field="temp"] input[type=number]').fill('0.73')
     await expect(proceed).toBeDisabled()
     await expect(save).toHaveAttribute('data-variant', 'primary')
     await page.locator('[data-config-field="custom_args"]').scrollIntoViewIfNeeded()
@@ -79,7 +79,7 @@ for (const [width, lang, dark] of [
 
 test('a failed docked save retains the draft and blocks continuing until retry succeeds', async ({ page }) => {
   const guide = await openGuideConfig(page, 'zh-CN', 'delayed-config-save')
-  const input = page.locator('[data-config-field="temp"] input')
+  const input = page.locator('[data-config-field="temp"] input[type=number]')
   const save = guide.locator('[data-config-floating-save]')
   const proceed = guide.getByRole('button', { name: '已检查配置，继续' })
   await input.fill('0.74')
@@ -106,7 +106,7 @@ test('floating actions stay above the guide on side trips and return after exit'
   const savesBefore = Number(await page.locator('html').getAttribute('data-tauri-mock-save-count'))
   await guide.getByRole('button', { name: '已检查配置，继续' }).click()
   await page.locator('[data-nav-id="config"]').click()
-  await page.locator('[data-config-field="temp"] input').fill('0.75')
+  await page.locator('[data-config-field="temp"] input[type=number]').fill('0.75')
   await page.locator('[data-config-field="custom_args"]').scrollIntoViewIfNeeded()
   const floating = page.locator('[data-config-floating-actions]')
   await expect(floating).toBeVisible()

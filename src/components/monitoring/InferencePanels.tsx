@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { InferenceRate, MonitoringFrame } from '../../store/types'
 import { TrendChart } from './MonitoringPrimitives'
-import { formatCompactNumber, formatRate } from './monitoringFormat'
+import { formatCompactNumber } from './monitoringFormat'
+import { rateNumber } from './inferenceThroughput'
 import { activityBands, aggregateInferenceRates, currentInferenceRate, formatInferenceRate, freshInferenceRate, summarizeWallDecode, type ActivityState, type PhasePoint } from './inferenceThroughput'
 import { getInferenceLabels, inferenceRateDetail } from '../../i18n/inferenceMonitoring'
 
@@ -91,7 +92,7 @@ export function InferenceTasks({ entries, lang }: { entries: { frame?: Monitorin
         <span>{inferenceRateDetail(reading, lang)}</span>
       </div>
       {task.phase === 'prefill' && task.progress != null ? <div className="mt-2 text-xs text-ui-body">{labels.progress} {(task.progress * 100).toFixed(0)}%</div> : null}
-      <div className="mt-2 text-xs text-ui-body">{labels.phaseAverage} · Prefill {formatRate(task.prefillAverage)} · Decode {formatRate(task.decodeAverage)}</div>
+      <div className="mt-2 text-xs text-ui-body">{labels.phaseAverage} · Prefill {task.prefillAverageEstimated && '≈'}{rateNumber(task.prefillAverage)} tok/s · Decode {task.decodeAverageEstimated && '≈'}{rateNumber(task.decodeAverage)} tok/s</div>
     </div>
   })}</div>
 }

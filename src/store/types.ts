@@ -153,6 +153,7 @@ export interface KvCheckpointConfig {
   idle_save_seconds: number
   preserve_longer: boolean
   allow_local_validation?: boolean
+  accept_unverified_risk?: boolean
 }
 
 export type CheckpointPhase =
@@ -162,6 +163,19 @@ export type CheckpointPhase =
 
 export type CheckpointOperation = 'none' | 'save' | 'restore' | 'clear'
 export type CheckpointOutcome = 'none' | 'success' | 'skipped' | 'failed'
+
+export interface CheckpointReuseObservation {
+  slot_id?: number
+  task_id: number
+  cached_tokens: number
+  processed_tokens: number
+  observed_at: number
+}
+
+interface ResponseReuse {
+  cached_tokens: number
+  input_tokens: number
+}
 
 export interface CheckpointStatus {
   instance_id: string
@@ -178,18 +192,20 @@ export interface CheckpointStatus {
   prompt_tokens?: number
   bytes?: number
   duration_ms?: number
-  reuse_observation?: {
-    slot_id?: number
-    task_id: number
-    cached_tokens: number
-    processed_tokens: number
-    observed_at: number
+  unverified?: boolean
+  reuse_observation?: CheckpointReuseObservation
+  restore_reuse?: {
+    restored_slots: number[]
+    first_by_slot: Record<number, CheckpointReuseObservation>
+    first_response: ResponseReuse | null
+    latest_response: ResponseReuse | null
+    measured_responses: number
   }
   updated_at: number
 }
 
 export interface CheckpointEligibility {
-  qualification?: 'reviewed' | 'local_validated' | 'needs_validation' | 'unsupported'
+  qualification?: 'reviewed' | 'local_validated' | 'needs_validation' | 'unsupported' | 'unverified' | 'blocked'
   can_validate?: boolean
   slot_count?: number
   eligible: boolean
@@ -284,6 +300,7 @@ export interface Instance {
   port: number
   healthCheck: 'ok' | 'fail' | 'pending'
   startTime?: number
+  pid?: number
   config: InstanceConfig
 }
 
@@ -558,9 +575,10 @@ export interface MonitoringFrame {
 }
 
 export interface InferenceRate {
+  estimated?: boolean
   value: number | null
   state: 'live' | 'idle' | 'sampling' | 'stale' | 'unavailable' | 'partial'
-  source: 'log' | 'slots' | 'mixed' | 'none'
+  source: 'log' | 'slots' | 'mixed' | 'none' | 'stream' | 'flm' | 'engine'
   sampledAt: number | null
   windowMs: number | null
   covered: number
@@ -581,7 +599,9 @@ export interface InferencePhaseTask {
   promptTokens?: number | null
   progress: number | null
   prefillAverage: number | null
+  prefillAverageEstimated?: boolean
   decodeAverage: number | null
+  decodeAverageEstimated?: boolean
   prefill: InferenceRate
   decode: InferenceRate
 }
@@ -599,6 +619,25 @@ export interface InferenceThroughput {
   prefill: InferenceRate
   decode: InferenceRate
   tasks: InferencePhaseTask[]
+}
+
+// Volatile readout, deliberately separate from MonitoringFrame history.
+export interface LiveInference {
+  instanceId: string
+  pid: number
+  sessionId: string | null
+  ts: number
+  inference: InferenceThroughput
+  last: { ts: number; decode: number | null; prefill: number | null } | null
+  flm?: {
+    generating: boolean; since: number; promptTokens: number | null; prefillEstimate: number | null
+    output?: { ts: number; rate: number; average: number; windowMs: number }
+  }
+  streams: Array<{
+    estimated?: boolean
+    id: number; ts: number; decode: number | null; prefill: number | null
+    decodeAverage: number | null; prefillAverage: number | null
+  }>
 }
 
 export interface TelemetrySessionAnalysis {
@@ -727,11 +766,12 @@ export interface AppState {
     createRequested?: boolean
     selectedId: string | null
     search: string
-    statusFilter: 'all' | 'running' | 'stopped'
+    statusFilter: 'all' | Instance['status']
     engineFilter: string
   }
   monitoringInstanceId: string
   activeConfigInstanceId: string | null
+  logInstanceId?: string
   activeTab: string
   darkMode: boolean
   workers: WorkerInfo[]
@@ -744,7 +784,7 @@ export interface AppState {
   monitoringCurrentByInstance: Record<string, MonitoringFrame>
   runningTasksByInstance: Record<string, RunningInferenceTask[]>
   lastCompletedTaskByInstance: Record<string, RunningInferenceTask | null>
-  setActiveTab: (tab: string) => void
+  setActiveTab: (tab: string, context?: { logsFor: string }) => void
   setDarkMode: (dm: boolean) => void
   setMonitoringInstanceId: (id: string) => void
   setActiveConfigInstanceId: (id: string | null) => void

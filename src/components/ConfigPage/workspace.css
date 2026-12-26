@@ -1,0 +1,168 @@
+/* Size the editor from the available workspace, including the guided-tour split. */
+[data-workspace=config] { container: editor / inline-size; }
+[data-workspace=config] .console-heading-row > :first-child { max-width: 100%; }
+.config-target { flex: none; border-bottom: 1px solid var(--ui-line); background: var(--ui-surface); }
+.config-target-inner {
+  display: flex; align-items: center; gap: 14px; margin-inline: auto; max-width: 1680px;
+  padding: 10px 20px; min-width: 0; font-variant-numeric: tabular-nums;
+}
+.target-editing, .target-current { flex: none; color: var(--ui-action-ink); font-size: .8125rem; font-weight: 600; }
+.target-editing { padding: 4px 8px; background: var(--ui-action); border-radius: 6px; }
+.target-identity { flex: 1; min-width: 0; text-align: start; }
+.target-name, .target-engine { display: block; overflow-wrap: anywhere; white-space: normal; }
+.target-name { font-size: 1rem; font-weight: 630; color: var(--ui-ink); line-height: 1.4; }
+.config-target .target-name { font-size: 1.0625rem; }
+.config-target .target-identity { max-height: min(26vh, 200px); overflow: auto; }
+.target-meta, .target-tools, .target-current { display: flex; align-items: center; gap: 8px; }
+.target-tools { flex: none; }
+.target-meta { margin-top: 4px; flex-wrap: wrap; gap: 3px 13px; font-size: .8125rem; color: var(--ui-muted); }
+.target-port { color: var(--ui-body); white-space: nowrap; }
+.target-port code { font-weight: 600; }
+.target-engine { min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--ui-line); }
+.target-dialog {
+  margin: auto; padding: 16px 20px; border-radius: 15px; width: min(740px,94vw);
+  border: 1px solid var(--ui-line); background: var(--ui-surface); box-shadow: var(--ui-pop-shadow);
+  color: var(--ui-ink); max-height: min(82vh, 840px);
+}
+.target-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+.target-dialog::backdrop { background: var(--ui-scrim); }
+.target-dialog header, .target-dialog li { display: flex; align-items: center; gap: 14px; }
+.target-dialog h2 { font-size: 1.0625rem; font-weight: 620; }
+.target-dialog header button { margin-left: auto; height: 30px; width: 30px; }
+.target-dialog header span, .target-dialog p { font-size: .8125rem; color: var(--ui-muted); }
+.target-dialog ul { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.target-dialog li { padding: 12px 14px; border-top: 1px solid var(--ui-line); }
+.target-dialog li[aria-current=true] { border-radius: 9px; border-color: transparent; background: var(--ui-selected); }
+.target-dialog li[aria-current=true] + li { border-color: transparent; }
+.target-dialog li .target-name { font-size: .9375rem; }
+.target-dialog li button { color: var(--ui-action-ink); flex: none; }
+@media (max-width: 860px) {
+  .config-target-inner { gap: 9px; padding-inline: 12px; }
+  .target-editing { display: none; }
+  .target-tools { gap: 3px; }
+}
+.parameter-views { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1/-1; }
+.parameter-views .console-filter { min-height: 32px; padding: 5px 10px; gap: 6px; }
+.parameter-views .console-filter[aria-pressed=true] { color: var(--ui-on-primary); background: var(--ui-primary); }
+.config-workspace-tools { align-items: start; }
+.config-editor .config-launch { padding: 10px 14px; }
+.config-launch .console-heading-row { gap: 6px; }
+.config-launch .console-filter { min-height: 29px; }
+.config-launch > div:nth-child(2):not(.space-y-4) { margin-top: 5px; padding-top: 4px; }
+.config-editor .config-layout-container { padding: 12px 15px; }
+.config-editor .config-form-grid { gap: 12px 16px; }
+.config-editor .config-form-grid > [data-config-field] > div:first-child:not(:only-child) { min-height: 24px; }
+.config-editor [data-config-field] :is(input, select).console-input:not(:disabled) { background-color: var(--ui-surface); }
+.config-editor .config-form-grid > [data-config-field] :is(input, select).console-input { min-height: 34px; height: 36px; }
+.config-editor .config-parameter-label { overflow-wrap: anywhere; }
+.config-editor section[id^=config-] > button[aria-expanded] { padding-block: 10px; background: var(--ui-surface); }
+.config-editor section[id^=config-] > button[aria-expanded] > svg { color: var(--ui-accent); }
+.config-editor section[id^=config-] > button[aria-expanded] > span:first-of-type { font-weight: 620; font-size: .94rem; }
+.config-context { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0,1fr); align-content: start; }
+.config-context > *, .config-validation, .override-index { min-width: 0; overflow-wrap: anywhere; }
+.config-validation, .config-command, .config-details, .override-index, .config-review { padding: 14px; font-size: .8125rem; }
+.config-validation h4, .config-command h3, .override-index h3, .config-details summary { font-weight: 620; font-size: .925rem; }
+.config-details > div, .config-validation > div:not(:empty), .config-review > div + div, .config-review > p { margin-top: 9px; }
+.config-validation > div:empty { display: none; }
+.config-validation > div > div { font-size: .8125rem; line-height: 1.55; }
+.config-command header, .config-command h3 { display: flex; align-items: center; gap: 6px; }
+.config-command header { justify-content: space-between; flex-wrap: wrap; }
+.config-command header .console-btn { font-size: .75rem; padding: 3px; color: var(--ui-action-ink); }
+.config-command pre { margin-top: 8px; font: .78rem/1.6 Consolas, monospace; overflow: auto; max-height: 14rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 7px; color: var(--ui-body); background: var(--ui-inset); user-select: text; }
+.config-command p { font-size: .8rem; color: var(--ui-muted); margin-top: 5px; }
+.config-context .config-review { background: var(--ui-surface); border-radius: 12px; }
+.config-context .config-review > div:first-child p + p { font-size: .78rem; line-height: 1.5; }
+.config-context .config-review > div:first-child p:first-child { font-weight: 620; font-size: .925rem; }
+.config-context .review-items { max-height: min(30vh, 260px); }
+.config-context .review-items > p { padding: 5px 0; border: 0; background: none; font-size: .8125rem; }
+.config-context .review-items > div { padding: 8px; }
+.config-context .config-review > p { line-height: 1.45; }
+.config-editor .config-review { background: var(--ui-surface); }
+.override-index h3 { margin-bottom: 10px; }
+.override-index button { display: flex; width: 100%; align-items: center; gap: 10px; text-align: start; padding: 9px 6px; border-top: 1px solid var(--ui-line); }
+.override-index button:hover { color: var(--ui-action-ink); background: var(--ui-hover); }
+.override-index code { margin-inline-start: auto; color: var(--ui-muted); }
+[data-workspace=config] [data-config-search-current=true] { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+[data-engine-editor] > section { padding: 17px 20px; }
+[data-engine-editor] > section > h3 { color: var(--ui-action-ink); }
+[data-engine-editor] [role=radio][aria-checked=true] { background: var(--ui-selected); color: var(--ui-action-ink); font-weight: 600; }
+@container editor (min-width: 65rem) {
+  .config-workspace-grid { grid-template-columns: minmax(0,1fr) clamp(270px, 29%, 360px); }
+  .config-context { position: sticky; top: 12px; max-height: calc(100dvh - 98px); overflow-y: auto; overscroll-behavior: contain; }
+  .config-context .config-validation { max-height: 245px; overflow: auto; }
+}
+@container editor (max-width: 64.99rem) {
+  .config-workspace-grid { grid-template-columns: minmax(0,1fr); }
+  .config-context { display: contents; }
+  .config-context > .config-validation { grid-row: 1; display: flex; flex-wrap: wrap; padding: 9px 13px; align-items: center; gap: 5px 12px; }
+  .config-context > .config-validation h4 { font-size: .83rem; }
+  .config-context > .config-validation > div { margin: 0; }
+  .config-context > .config-validation > div > div { padding: 3px 8px; }
+}
+@container editor (min-width: 35rem) {
+  .config-workspace-tools { grid-template-columns: minmax(180px, 1fr) minmax(145px, 22%); gap: 9px 12px; }
+  .parameter-views { grid-row: 2; grid-column: 1/-1; }
+}
+@container editor (max-width: 34rem) {
+  .config-workspace-tools { grid-template-columns: minmax(0,1fr); }
+}
+@container (min-width: 35rem) {
+  .config-editor .config-form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .config-editor .config-grid-span-full { grid-column: 1 / -1; }
+}
+
+.config-numeric { display: flex; gap: 12px; align-items: center; }
+.config-quick-range { width: 100%; min-width: 0; cursor: pointer; display: block; accent-color: var(--ui-accent); }
+.config-quick-range + input { width: 38%; min-width: 86px; }
+.config-editor .config-form-grid .config-quick-range + input { flex-shrink: 0; }
+.config-editor .grid + .config-quick-range { margin-top: 8px; }
+.target-tools .parameter-index-trigger { width: 30px; height: 30px; color: var(--ui-action-ink); border-color: transparent; background: transparent; }
+.parameter-index {
+  width: min(920px,94vw); height: min(740px,90vh); padding: 18px 22px; margin: auto;
+  background: var(--ui-surface); color: var(--ui-ink); border: 1px solid var(--ui-line); border-radius: 15px;
+  box-shadow: var(--ui-pop-shadow);
+}
+.parameter-index[open] { display: flex; flex-direction: column; gap: 12px; }
+.parameter-index::backdrop { background: var(--ui-scrim); }
+.parameter-index header, .parameter-index-filters { display: flex; align-items: center; gap: 12px; }
+.parameter-index h2 { font-size: 1.1rem; font-weight: 600; }
+.parameter-index header button { margin-left: auto; width: 32px; height: 32px; }
+.parameter-index :is(span,p) { font-size: .8125rem; color: var(--ui-muted); }
+.parameter-index-filters select { flex: 0 1 220px; }
+.parameter-index ul { overflow: auto; min-height: 0; }
+.parameter-index li { display: grid; grid-template-columns: 1fr 1.4fr 1.65fr 1.4fr; align-items: baseline; gap: 10px; padding: 10px; border-top: 1px solid var(--ui-line); overflow-wrap: anywhere; }
+.parameter-index li b { font-size: .875rem; font-weight: 530; }
+.parameter-index code { font-size: .8rem; color: var(--ui-action-ink); }
+.config-bench > [data-workspace=config] > .console-heading-row { padding-bottom: 10px; border-bottom: 1px solid var(--ui-line); }
+.config-bench .parameter-views .console-filter[aria-pressed=true] { background: var(--ui-action); color: var(--ui-action-ink); }
+.config-bench .config-workspace-grid { gap: 12px; }
+.config-bench .config-form-grid > [data-config-field] {
+  padding: 11px 13px; min-width: 0; border: 1px solid var(--ui-line); background: var(--ui-surface); border-radius: 9px;
+}
+.config-bench .config-layout-container { background: var(--ui-canvas); }
+.config-bench .config-editor .config-form-grid { gap: 10px; }
+.config-bench .config-form-grid > [data-config-field] :is(input,select).console-input:not(:disabled) { background-color: var(--ui-inset); }
+.config-bench .config-form-grid > [data-config-field]:focus-within { border-color: var(--ui-accent); }
+.config-bench .config-form-grid > [data-config-field] .config-parameter-label { font-weight: 600; color: var(--ui-ink); }
+
+/* Reserve a real footer row so the preview cannot cover form controls or the tour. */
+[data-workspace-floating-actions]:has(.config-dock) {
+  position: static; width: 100%; max-width: none; display: flex; flex: none; align-items: center;
+  gap: 8px; padding: 7px 16px; border-top: 1px solid var(--ui-line); background: var(--ui-surface);
+}
+.config-dock { min-width: 0; flex: 1; pointer-events: auto; }
+.config-dock .config-command { border: 0; border-radius: 0; padding: 0; }
+.config-dock .config-command h3 button { display: flex; gap: 6px; align-items: center; color: var(--ui-action-ink); font-size: .8125rem; }
+.config-dock .config-command[data-expanded=false] {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 2px 10px; align-items: center;
+}
+.config-dock [data-expanded=false] header { display: contents; }
+.config-dock [data-expanded=false] header > button { grid-column: 3; grid-row: 1; }
+.config-dock [data-expanded=false] pre { margin: 0; padding: 6px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.config-dock [data-expanded=false] p { margin: 0; grid-column: 2; }
+.config-dock + [data-config-floating-actions] { padding: 0; border: 0; box-shadow: none; }
+.config-dock .config-command[data-expanded=true] pre { max-height: min(24vh,12rem); }
+@media (max-width: 900px) {
+  [data-workspace-floating-actions]:has(.config-dock) { flex-wrap: wrap; padding: 6px 10px; }
+  .config-dock { flex-basis: 100%; }
+}

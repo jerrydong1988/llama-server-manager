@@ -383,6 +383,13 @@ export function getDashboardLabels(lang: string, translatedTitle?: string) {
   const zh = lang === 'zh-CN'
   return {
     title: translatedTitle || (zh ? '总览' : 'Dashboard'), subtitle: zh ? '本地 llama-server 运行状态、资源压力与实例操作台。' : 'Local llama-server activity, resource pressure, and instance control.',
+    inspector: zh ? '实例速览' : 'Instance overview',
+    rate: zh ? '实时速率' : 'Live rate',
+    itemsRate: zh ? '条/s' : 'items/s',
+    lastMinute: zh ? '最近 60 秒' : 'Last 60 s',
+    startFromList: zh ? '从列表启动服务，或前往实例管理检查配置。' : 'Start a service from the list or review its configuration in Instances.',
+    sortInstances: zh ? '实例排序' : 'Sort instances',
+    noRunning: zh ? '当前没有运行中的实例' : 'No running instances',
     workspace: zh ? '本地工作区' : 'Local Workspace', create: zh ? '新建实例' : 'New Instance', refresh: zh ? '刷新' : 'Refresh',
     running: zh ? '运行中' : 'Running', stopped: zh ? '已停止' : 'Stopped', all: zh ? '全部' : 'All', attention: zh ? '需关注' : 'Attention', healthy: zh ? '健康' : 'Healthy', autoStart: zh ? '自启动' : 'Auto Start',
     models: zh ? '模型' : 'Models', engines: zh ? '引擎' : 'Engines', instances: zh ? '实例' : 'Instances', resources: zh ? '资源总览' : 'Resource Overview',

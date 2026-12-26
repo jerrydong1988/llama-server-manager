@@ -93,12 +93,12 @@ export function createCoreSlice(set: AppStoreSet, get: AppStoreGet): Pick<
     },
     setMonitoringInstanceId: id => set({ monitoringInstanceId: id }),
     setActiveConfigInstanceId: (id) => set({ activeConfigInstanceId: id }),
-    setActiveTab: (tab) => {
+    setActiveTab: (tab, context) => {
       const { activeConfigInstanceId, instanceListView } = get()
       if (tab === 'config' && activeConfigInstanceId && activeConfigInstanceId !== instanceListView.selectedId) {
         set({ activeTab: tab, instanceListView: { ...instanceListView, selectedId: activeConfigInstanceId } })
       } else {
-        set({ activeTab: tab })
+        set({ activeTab: tab, logInstanceId: tab === 'logs' ? context?.logsFor : undefined })
       }
       try {
         localStorage.setItem('lastTab', tab)
