@@ -18,7 +18,7 @@ test('short prompts have individual completion dots and an exact token/time weig
   page,
 }) => {
   const detail = await openPrefill(page, 'replay')
-  await expect(page.locator('[data-reading=speed]')).toContainText('上次已完成请求的 Prefill 111.1 tok/s')
+  await expect(page.locator('[data-reading=speed]')).toContainText('上次已完成请求的 Prefill 111.12 tok/s')
   await expect(detail.locator('[data-prefill-summary]')).toContainText('151.38 tok/s')
   await expect(detail.locator('[data-prefill-summary]')).toContainText('975')
   await expect(detail.locator('[data-chart-kind=points] circle')).toHaveCount(3)
@@ -40,12 +40,12 @@ test('Gufo reports live wall-clock throughput separately from rounded completed 
   page,
 }) => {
   const detail = await openPrefill(page, 'gufo')
-  await expect(detail.locator('[data-prefill-summary]')).toContainText('≈1,069.5 tok/s')
+  await expect(detail.locator('[data-prefill-summary]')).toContainText('≈1,069.50 tok/s')
   await detail.locator('summary').click()
   await expect(detail.getByRole('list').getByText(/r1292.*1,320/)).toBeVisible()
   await detail.getByRole('button', { name: '实例实时', exact: true }).click()
   await expect(detail).toContainText('两次读取计数器的实际间隔')
-  await expect(detail).toContainText('1,536 tok/s')
+  await expect(detail).toContainText('1,536.00 tok/s')
   await expect(detail.locator('[data-prefill-summary]')).toHaveCount(0)
 })
 

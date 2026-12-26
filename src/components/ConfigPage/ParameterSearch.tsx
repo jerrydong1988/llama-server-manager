@@ -24,7 +24,7 @@ const focusResult = (element: HTMLElement) => {
   element.dataset.configSearchCurrent = 'true'
   element.scrollIntoView({ behavior: 'smooth', block: 'center' })
   requestAnimationFrame(() => {
-    const primaryControl = (element instanceof HTMLLabelElement && element.control) || element.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button[role="switch"]')
+    const primaryControl = (element instanceof HTMLLabelElement && element.control) || element.querySelector<HTMLElement>('input:not([type="hidden"], [type="range"]), select, textarea, button[role="switch"]')
     const fallbackControl = element.querySelector<HTMLElement>('button')
     ;(primaryControl ?? fallbackControl)?.focus({ preventScroll: true })
   })

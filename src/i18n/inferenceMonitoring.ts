@@ -42,6 +42,17 @@ export function inferenceRateDetail(rate: InferenceRate, lang: string): string {
   if (rate.state === 'sampling') return zh ? '采样中，等待连续观测' : 'Collecting consecutive samples'
   if (rate.state === 'stale') return zh ? '等待更新，旧数据已过期' : 'Waiting for fresh data'
   if (rate.state === 'unavailable') return zh ? '数据不可用' : 'Data unavailable'
+  if (rate.source === 'flm') return zh ? '按引擎输出时间戳估算' : 'Estimated from engine output timestamps'
+  if (rate.estimated) return zh ? '按路由逐 Token 记录估算' : 'Estimated from routed token records'
+  if (rate.source === 'stream') return zh ? '路由响应中的引擎计时' : 'Engine timing from the routed response'
+  if (rate.source === 'engine' && rate.state === 'live') {
+    const seconds = ((rate.windowMs ?? 0) / 1000).toFixed(2)
+    return zh ? `引擎计时 · 近 ${seconds} 秒` : `Engine timing · last ${seconds} s`
+  }
+  if (rate.source === 'slots' && rate.state === 'live') {
+    const seconds = ((rate.windowMs ?? 0) / 1000).toFixed(2)
+    return zh ? `槽位采样 · 近 ${seconds} 秒` : `Slot sampling · last ${seconds} s`
+  }
   const source = rate.source === 'log' ? (zh ? '任务日志' : 'Task log') : rate.source === 'slots' ? '/slots' : (zh ? '多来源' : 'Multiple sources')
   const window = ((rate.windowMs || 3000) / 1000).toFixed(1)
   return rate.state === 'partial'

@@ -29,6 +29,7 @@ export function aggregateInferenceRates(rates: InferenceRate[]): InferenceRate {
   const sources = new Set(known.filter(r => r.state !== 'idle').map(r => r.source))
   return {
     value: known.reduce((sum, rate) => sum + rate.value!, 0),
+    ...(known.some(rate => rate.estimated) ? { estimated: true } : {}),
     state: !complete ? 'partial' : known.every(r => r.state === 'idle') ? 'idle' : 'live',
     source: sources.size === 1 ? [...sources][0] : 'mixed',
     sampledAt: times.length ? Math.min(...times) : null, windowMs: windows.length ? Math.max(...windows) : null,
@@ -133,7 +134,13 @@ export function activityBands(prefill: PhasePoint[], decode: PhasePoint[], start
   return bands
 }
 
+const tokenSpeed = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+export function rateNumber(value?: number | null): string {
+  return value != null && Number.isFinite(value) && value >= 0 ? tokenSpeed.format(value) : '—'
+}
+
 export function formatInferenceRate(rate: InferenceRate): string {
   if (rate.value == null || !Number.isFinite(rate.value)) return '—'
-  return `${rate.value.toLocaleString(undefined, { maximumFractionDigits: 1 })} tok/s`
+  return (rate.estimated && rate.state !== 'partial' ? '≈' : '') + rateNumber(rate.value) + ' tok/s'
 }

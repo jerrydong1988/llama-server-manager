@@ -60,8 +60,8 @@ test('saving then returning reveals the selected instance and retains the list f
   const beta = page.locator('.instance-list-row').filter({ hasText: 'Group Beta' })
   await beta.getByText('Group Beta', { exact: true }).click()
   await page.getByRole('button', { name: '配置参数', exact: true }).last().click()
-  await expect(page.locator('#config-page-actions')).toContainText('Group Beta')
-  await page.locator('[data-config-field="temp"] input').fill('0.72')
+  await expect(page.locator('[data-config-target] .target-name')).toHaveText('Group Beta')
+  await page.locator('[data-config-field="temp"] input[type=number]').fill('0.72')
   const actions = page.locator('[data-config-floating-actions]')
   await actions.locator('[data-config-floating-save]').click()
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-save-count', '1')
@@ -86,7 +86,7 @@ test('saving then returning reveals the selected instance and retains the list f
   await expect(beta).toBeInViewport({ ratio: 0.99 })
   await page.locator('.instance-list-row').getByText('Group Alpha', { exact: true }).click()
   await page.locator('[data-nav-id="config"]').click()
-  await expect(page.locator('#config-page-actions')).toContainText('Group Alpha')
+  await expect(page.locator('[data-config-target] .target-name')).toHaveText('Group Alpha')
 })
 
 test('sidebar return selects the row opened from its menu and reveals it after its port changes', async ({ page }) => {
@@ -95,7 +95,7 @@ test('sidebar return selects the row opened from its menu and reveals it after i
   await expect(beta).toHaveAttribute('aria-selected', 'false')
   await beta.locator('summary').click()
   await beta.getByRole('button', { name: '配置参数', exact: true }).click()
-  await expect(page.locator('#config-page-actions')).toContainText('Group Beta')
+  await expect(page.locator('[data-config-target] .target-name')).toHaveText('Group Beta')
   await page.locator('[data-nav-id="instances"]').click()
   await expect(beta).toHaveAttribute('aria-selected', 'true')
   await expect(beta).toBeInViewport({ ratio: 0.99 })

@@ -3,6 +3,7 @@ import { useI18n } from '../../i18n'
 import { getMonitorWorkspaceCopy } from '../../i18n/monitorWorkspace'
 import { buildChartAxis } from './monitoringViewModel'
 import { formatTime } from './monitoringFormat'
+import { rateNumber } from './inferenceThroughput'
 import { FIVE_MINUTES, numberText, trendSegments, type Reading, type ReadingPoint } from './readingModel'
 import './timeline.css'
 
@@ -67,7 +68,7 @@ export function MonitorTrace({ reading, secondary, end, span = FIVE_MINUTES, emp
   const hasGap = missing.length + missingInput.length > 0
   const aria = [reading.label, reading.unit, formatTime(start), formatTime(end)].join(' · ')
   const text = (p: ReadingPoint, unit: string) =>
-    p.value == null ? copy.gaps : numberText(p.value, 2) + ' ' + unit +
+    p.value == null ? copy.gaps : (unit === 'tok/s' ? rateNumber(p.value) : numberText(p.value, 2)) + ' ' + unit +
       (p.state === 'partial' ? ' · ' + copy.partial : p.state === 'idle' ? ' · ' + copy.phaseIdle : '')
   const keyDown = (event: KeyboardEvent) => {
     if (!points.length) return

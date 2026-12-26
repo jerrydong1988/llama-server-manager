@@ -1,25 +1,25 @@
 /* Appearance is owned by the existing html.dark preference, including body portals. */
 :root {
   color-scheme: light;
-  --ui-canvas: #f2f5fa;
+  --ui-canvas: #f3f6fa;
   --ui-surface: #ffffff;
-  --ui-sidebar: #f8fafe;
-  --ui-inset: #f4f7fb;
+  --ui-sidebar: #eaeff6;
+  --ui-inset: #f7f9fc;
   --ui-hover: #eaf0fa;
   --ui-line: #dce3ee;
   --ui-control: #96a6bd;
-  --ui-ink: #142139;
-  --ui-body: #34455e;
-  --ui-muted: #576982;
-  --ui-accent: #2d60da;
+  --ui-ink: #131b2a;
+  --ui-body: #36465c;
+  --ui-muted: #505e73;
+  --ui-accent: #2359d6;
   --ui-action: #e2ecff;
   --ui-action-ink: #204fad;
   --ui-action-line: #a1bff6;
   --ui-action-hover: #d5e4ff;
-  --ui-primary: #2a5cd6;
+  --ui-primary: #235ada;
   --ui-primary-hover: #1f4bb5;
   --ui-on-primary: #ffffff;
-  --ui-selected: #edf4ff;
+  --ui-selected: #e8f0fe;
   --ui-positive: #087252;
   --ui-warn: #975300;
   --ui-warn-bg: #fff3dc;
@@ -28,8 +28,8 @@
   --ui-info: #3755ad;
   --ui-info-bg: #edf1ff;
   --ui-focus: #335fda;
-  --plot-decode: #007e80;
-  --plot-prefill: #b55a04;
+  --plot-decode: #08766c;
+  --plot-prefill: #a85405;
   --plot-vector: #7549cd;
   --plot-memory: #5d5bd3;
   --plot-power: #2563c9;
@@ -38,12 +38,12 @@
 }
 html.dark {
   color-scheme: dark;
-  --ui-canvas: #0b1019;
-  --ui-surface: #131b28;
-  --ui-sidebar: #101722;
-  --ui-inset: #1a2434;
+  --ui-canvas: #0d1420;
+  --ui-surface: #172231;
+  --ui-sidebar: #111b29;
+  --ui-inset: #121e2d;
   --ui-hover: #202d42;
-  --ui-line: #293548;
+  --ui-line: #2c3c52;
   --ui-control: #64758d;
   --ui-ink: #eff4ff;
   --ui-body: #c9d5e7;
@@ -56,7 +56,7 @@ html.dark {
   --ui-primary: #89b4ff;
   --ui-primary-hover: #aecbff;
   --ui-on-primary: #0a1a35;
-  --ui-selected: #1a304f;
+  --ui-selected: #1e3558;
   --ui-positive: #56dbac;
   --ui-warn: #ffbd65;
   --ui-warn-bg: #3a2d1d;
@@ -65,8 +65,8 @@ html.dark {
   --ui-info: #a6beff;
   --ui-info-bg: #242f50;
   --ui-focus: #97bcff;
-  --plot-decode: #49dacc;
-  --plot-prefill: #ffb55f;
+  --plot-decode: #57dabc;
+  --plot-prefill: #ffb351;
   --plot-vector: #bf9aff;
   --plot-memory: #ab9bff;
   --plot-power: #75b2ff;
@@ -95,7 +95,10 @@ html.dark {
 .console-input::placeholder { color: var(--ui-muted); opacity: 1; }
 .console-input:disabled { opacity: .65; cursor: not-allowed; }
 .console-input[aria-invalid=true] { border-color: var(--ui-danger); }
-.console-page, .console-chrome, .console-overlay { color: var(--ui-ink); accent-color: var(--ui-positive); }
+.console-page, .console-chrome, .console-overlay { color: var(--ui-ink); accent-color: var(--ui-accent); font-variant-numeric: tabular-nums; }
+.console-chrome svg.lucide, .console-page svg.lucide { stroke-width: 1.8; }
+.console-page .console-btn { border-radius: 7px; }
+.console-page .console-btn[data-variant=primary] { box-shadow: 0 1px 2px color-mix(in srgb,var(--ui-accent) 15%,transparent); }
 :where(button, input, textarea, select, summary, a, [tabindex]):focus-visible,
 .console-btn:focus-visible, .console-input:focus-visible {
   outline: 2px solid var(--ui-focus); outline-offset: 2px;

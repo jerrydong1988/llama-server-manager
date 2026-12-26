@@ -22,6 +22,9 @@ import {
   Plus,
 } from 'lucide-react'
 import './dashboard.css'
+import { FleetPulse } from './FleetPulse'
+import { liveFor, useLiveRates } from '../monitoring/liveRates'
+import { RecentActivity } from './RecentActivity'
 import { DashboardInspector, dashboardRate } from './DashboardInspector'
 import { useMonitoringClock } from '../monitoring/InferencePanels'
 import { updateInstanceListView } from '../InstanceManager/useInstanceSelection'
@@ -186,6 +189,7 @@ export default function Dashboard() {
 
   const now = useMonitoringClock()
   const current = useAppStore(state => state.monitoringCurrentByInstance)
+  const live = useLiveRates()
   const [selectedId, select] = useState<string | null>(null)
   const [statusScope, setStatusScope] = useState<StatusScope>('all')
   const [search, setSearch] = useState('')
@@ -444,10 +448,13 @@ export default function Dashboard() {
           <Button onClick={() => loadInitialData()} icon={<RefreshCw size={15} />}>{labels.refresh}</Button>
         </div>
       </section>
-      <Surface as="section" className="dashboard-resources" data-testid="dashboard-resources">
-        <h2 className="sr-only">{labels.resources}</h2>
-        <div className="dashboard-meters">{resourceMeters.map(meter => <ResourceMeter key={meter.label} {...meter} />)}</div>
-      </Surface>
+      <div className="dashboard-telemetry">
+        <FleetPulse now={now} />
+        <Surface as="section" className="dashboard-resources" data-testid="dashboard-resources">
+          <h2>{labels.resources}</h2>
+          <div className="dashboard-meters">{resourceMeters.map(meter => <ResourceMeter key={meter.label} {...meter} />)}</div>
+        </Surface>
+      </div>
       <div className="dashboard-workspace">
         <div className="dashboard-primary">
           <section className="dashboard-next" data-routine={cockpitActions.every(item => item.tone === 'blue' || item.tone === 'emerald') && instances.length > 0} data-testid="dashboard-actions" aria-label={labels.actionCenter}>
@@ -530,10 +537,15 @@ export default function Dashboard() {
                         <tr key={instance.id} aria-selected={instance.id === selected?.id}
                           onClick={event => { if (!(event.target as Element).closest('button')) select(instance.id) }}>
                           <td className="align-middle">
-                            <div className="min-w-0">
+                            <div className="dashboard-identity">
+                              <span aria-hidden="true" data-engine={instance.config.engine_kind}>
+                                {instance.config.embedding || instance.config.reranking ? <Database size={17} /> : <Package size={18} />}
+                              </span>
+                              <div className="min-w-0">
                               <button type="button" className="dashboard-select" aria-pressed={instance.id === selected?.id}
                                 title={instance.name} onClick={() => select(instance.id)}>{instance.name}</button>
                               <div className="truncate text-xs text-ui-muted" title={engineName}>{engineName}</div>
+                              </div>
                             </div>
                           </td>
                           <td>
@@ -543,7 +555,7 @@ export default function Dashboard() {
                           <td className="text-right">
                             <button type="button" className="dashboard-instance" title={instance.name + ' · ' + labels.openPerformance}
                               onClick={() => { monitor(instance.id); setActiveTab('perf') }}>
-                              <span>{dashboardRate(instance, current[instance.id], now, labels.itemsRate)}</span><Activity size={13} />
+                              <span>{dashboardRate(instance, current[instance.id], now, labels.itemsRate, liveFor(live, instance, current[instance.id], now))}</span><Activity size={13} />
                             </button>
                           </td>
                           <td className="text-center">
@@ -604,6 +616,8 @@ export default function Dashboard() {
             )}
           </Surface>
 
+          {selected && <DashboardInspector instance={selected} now={now} engine={engineNameFor(selected)}
+            health={healthText(selected)} uptime={formatUptime(selected.startTime)} openConfig={openConfig} />}
           <Surface as="aside" className="dashboard-operations">
             <SectionHeader title={labels.operations} />
             <InsetSurface className="grid grid-cols-3 gap-2 p-3 text-xs">
@@ -630,8 +644,7 @@ export default function Dashboard() {
 
         </div>
         <div className="dashboard-secondary" data-testid="dashboard-secondary">
-          {selected && <DashboardInspector instance={selected} now={now} engine={engineNameFor(selected)}
-            health={healthText(selected)} uptime={formatUptime(selected.startTime)} openConfig={openConfig} />}
+          <RecentActivity />
           <RouterOverview onOpen={() => setActiveTab('proxy')} />
 
         </div>

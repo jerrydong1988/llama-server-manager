@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, createContext, useContext, useId } from 'react'
 import { createPortal } from 'react-dom'
+import { useI18n } from '../../i18n'
+import { getWorkspaceCopy } from '../../i18n/navigation'
 import { ChevronDown, ChevronRight, CircleHelp, RotateCcw } from 'lucide-react'
 import type { EngineCapabilities, InstanceConfig } from '../../store'
 import {
@@ -465,9 +467,28 @@ const NumericInput = ({ label, value, onChange, min, max, step, disabled, classN
   )
 }
 
+// The slider is only a shortcut. The original number input retains its full
+// domain, precision, intermediate edits and engine inheritance behavior.
+const quickRanges: Partial<Record<FieldKey, [number, number, number]>> = {
+  temp: [0, 2, 0.01], top_p: [0, 1, 0.01], ctx_size: [0, 131072, 1024],
+  parallel: [1, 32, 1], gpu_layers: [0, 128, 1],
+}
+
+function QuickRange({ fieldKey, label, value, disabled, onChange }: NumericInputProps & { fieldKey: FieldKey }) {
+  const { lang } = useI18n()
+  const range = quickRanges[fieldKey]
+  if (!range || !Number.isFinite(value) || value < range[0] || value > range[1]) return null
+  return <input type="range" className="config-quick-range" min={range[0]} max={range[1]} step={range[2]}
+    aria-label={getWorkspaceCopy(lang).adjust + ' · ' + label} value={value} disabled={disabled}
+    onChange={event => onChange(event.currentTarget.valueAsNumber)} />
+}
+
 export const Num = ({ label, title, fieldKey, ...input }: NumericInputProps & { label: string; title?: string; fieldKey?: FieldKey }) => (
   <FieldFrame label={label} fieldKey={fieldKey} title={title} disabled={input.disabled}>
-    <NumericInput {...input} label={label} className="h-10 w-full" />
+    <div className="config-numeric">
+      {fieldKey && quickRanges[fieldKey] && <QuickRange {...input} fieldKey={fieldKey} label={label} />}
+      <NumericInput {...input} label={label} className="h-10 w-full" />
+    </div>
   </FieldFrame>
 )
 
@@ -546,6 +567,8 @@ export const IntentNum = ({
           />
         )}
       </div>
+      {!inherited && quickRanges[fieldKey] && <QuickRange fieldKey={fieldKey} label={label}
+        value={value} onChange={onChange} disabled={disabled} />}
     </FieldFrame>
   )
 }

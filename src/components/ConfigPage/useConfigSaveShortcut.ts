@@ -1,4 +1,14 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+
+// A modal owns keyboard input while the editor and its global shortcuts stay mounted.
+export function handleConfigDialogKeyDown(event: ReactKeyboardEvent<HTMLDialogElement>) {
+  event.stopPropagation()
+  if (event.ctrlKey && ['s', 'k', 'enter'].includes(event.key.toLowerCase())) event.preventDefault()
+  if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+    event.preventDefault()
+    event.currentTarget.close()
+  }
+}
 
 export function useConfigSaveShortcut() {
   const saveRef = useRef<() => Promise<void>>(async () => {})

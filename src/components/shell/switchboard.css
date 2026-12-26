@@ -1,0 +1,37 @@
+/* Live performance comparison cards. */
+.instance-shortcuts { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.instance-shortcuts .console-btn { padding: 5px; width: 30px; height: 30px; min-height: 30px; border-color: transparent; background: transparent; color: var(--ui-action-ink); }
+.service-switchboard { min-width: 0; }
+.service-track { scrollbar-width: thin; scrollbar-color: var(--ui-control) transparent; }
+.service-pick {
+  display: grid; align-content: center; gap: 6px; min-width: 0; width: 100%; padding: 12px;
+  border-radius: 10px; border: 1px solid var(--ui-line); background: var(--ui-surface);
+  font-size: .8125rem; text-align: start; font-variant-numeric: tabular-nums;
+}
+.service-pick:hover:not(:disabled) { background: var(--ui-hover); }
+.service-pick[aria-pressed=true] { background: var(--ui-selected); border-color: var(--ui-accent); }
+.service-pick:disabled { opacity: .65; }
+.service-pick > span {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+}
+.service-name b, .service-state strong, .service-engine span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.service-name b { font-size: .875rem; font-weight: 620; color: var(--ui-ink); }
+.service-name code, .service-engine { font-size: .75rem; color: var(--ui-muted); }
+.service-engine svg { width: 66px; height: 20px; color: var(--plot-decode); }
+.service-state strong { font-size: .8125rem; color: var(--ui-body); font-weight: 570; }
+.service-switchboard[data-layout=perf] .service-track {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(min(202px, 100%),1fr); gap: 10px;
+  margin-top: 9px; padding-block: 3px; overflow-x: auto; overscroll-behavior-inline: contain;
+}
+.service-switchboard[data-layout=perf] .service-pick:focus-visible { outline-offset: -3px; }
+.service-switchboard[data-layout=perf] .service-pick[aria-pressed=true] {
+  border-color: var(--plot-decode); background: color-mix(in srgb, var(--plot-decode) 7%, var(--ui-surface));
+}
+@media (max-height: 920px) {
+  .service-switchboard[data-layout=perf] .service-pick { padding: 8px 12px; gap: 4px; }
+  .service-switchboard[data-layout=perf] .service-engine { display: none; }
+}
+@media (max-height: 760px) {
+  .service-switchboard[data-layout=perf] .service-track { margin-top: 5px; }
+  .service-switchboard[data-layout=perf] .service-pick { padding: 5px 9px; gap: 2px; }
+}

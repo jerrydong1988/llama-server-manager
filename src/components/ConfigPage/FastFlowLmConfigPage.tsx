@@ -169,7 +169,8 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
   const toggleAuto = (name: string, on: boolean) =>
     patch({ auto_models: on ? [...flm.auto_models, name] : flm.auto_models.filter(item => item !== name) })
 
-  return <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="fastflowlm-config-page">
+  return <div className="config-bench">
+  <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="fastflowlm-config-page">
     <header className="console-heading-row">
       <div className="min-w-0">
         <ConfigInstanceTitle instance={instance} disabled={busy} title={`${copy.title} · ${instance.name}`} />
@@ -310,5 +311,6 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
       </fieldset>
       <p className="border-t border-ui-line px-5 py-3 text-xs leading-5 text-ui-muted">{copy.scope}</p>
     </Surface>
+  </div>
   </div>
 }

@@ -1,9 +1,11 @@
 import { useMemo } from 'react'
 import { Activity, ScrollText, Settings2 } from 'lucide-react'
-import type { Instance, MonitoringFrame } from '../../store/types'
+import type { Instance, LiveInference, MonitoringFrame } from '../../store/types'
+import { liveFor, liveRate, useLiveRates } from '../monitoring/liveRates'
 import { useAppStore } from '../../store'
 import { useI18n } from '../../i18n'
 import { getDashboardLabels } from '../../i18n/pageLabels'
+import { getWorkspaceCopy } from '../../i18n/navigation'
 import { getInferenceLabels, inferenceRateDetail } from '../../i18n/inferenceMonitoring'
 import { Badge, Button, InstanceEndpoint, Surface } from '../ui'
 import { currentInferenceRate, formatInferenceRate, inferenceTrend } from '../monitoring/inferenceThroughput'
@@ -14,7 +16,11 @@ function isCurrent(instance: Instance, frame?: MonitoringFrame) {
     && (!instance.startTime || frame.ts >= instance.startTime)
 }
 
-export function dashboardRate(instance: Instance, frame: MonitoringFrame | undefined, now: number, itemsUnit: string) {
+export function dashboardRate(instance: Instance, frame: MonitoringFrame | undefined, now: number, itemsUnit: string, live?: LiveInference) {
+  if (live) {
+    const rate = liveRate(live, 'decode', currentInferenceRate(frame, 'decode', now), now)
+    return (rate.state === 'partial' ? '≈ ' : '') + formatInferenceRate(rate)
+  }
   if (!frame || !isCurrent(instance, frame)) return '—'
   if (frame.workload === 'inference') {
     const rate = currentInferenceRate(frame, 'decode', now)
@@ -56,7 +62,8 @@ export function DashboardInspector({ instance, now, engine, health, uptime, open
   const state = phase === 'starting' ? t.instance.starting : phase === 'stopping' ? t.instance.stopping
     : running ? t.instance.running : instance.status === 'error' ? t.instance.error : t.instance.stopped
   const metrics = getInferenceLabels(lang)
-  const rate = dashboardRate(instance, frame, now, labels.itemsRate)
+  const live = liveFor(useLiveRates(), instance, frame, now)
+  const rate = dashboardRate(instance, frame, now, labels.itemsRate, live)
   const details = [
     [labels.engine, engine],
     [labels.model, instance.model || instance.config.fastflowlm?.primary_tag || '—'],
@@ -65,11 +72,13 @@ export function DashboardInspector({ instance, now, engine, health, uptime, open
   ]
   return <Surface as="aside" data-testid="dashboard-inspector" className="dashboard-inspector">
     <header>
-      <h2>{labels.inspector}</h2>
+      <h2>{getWorkspaceCopy(lang).target}</h2>
+      <h3 title={instance.name}>{instance.name}</h3>
       <Badge tone={phase ? 'blue' : running ? 'emerald' : instance.status === 'error' ? 'red' : 'slate'}>{state}</Badge>
+      <InstanceEndpoint host={instance.config.host} port={instance.config.port} />
     </header>
-    <h3 title={instance.name}>{instance.name}</h3>
-    <InstanceEndpoint host={instance.config.host} port={instance.config.port} />
+    <details>
+      <summary>{labels.inspector}</summary>
     {running && <div className="dashboard-live">
       <div title={inference && isCurrent(instance, frame) ? inferenceRateDetail(currentInferenceRate(frame, 'decode', now), lang) : undefined}>
         <span>{labels.lastMinute}</span><strong>{rate}</strong>
@@ -78,6 +87,7 @@ export function DashboardInspector({ instance, now, engine, health, uptime, open
         partialLabel={metrics.partial} tone="cyan" sharedTimeAxis />
     </div>}
     <dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}</dl>
+    </details>
     <div className="dashboard-detail-actions">
       <Button size="sm" icon={<Settings2 size={14} />} onClick={() => openConfig(instance.id)}>{t.instance.configParams}</Button>
       <Button size="sm" icon={<ScrollText size={14} />} onClick={() => setTab('logs', { logsFor: instance.id })}>{labels.openLogs}</Button>

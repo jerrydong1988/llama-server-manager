@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import './workspace.css'
-import { ChevronRight, Copy, Terminal } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp, Copy, Terminal } from 'lucide-react'
 import type { InstanceConfig } from '../../store'
 import type { Translations } from '../../i18n'
 import type { getConfigPageLabels } from '../../i18n/configPageCopy'
@@ -53,12 +53,14 @@ export function OverrideIndex({ fields, title, empty, t, onLocate }: {
 
 // The preview is a read-only consumer of the existing preflight. Never launch a
 // second probe or expose the unmasked arguments in the DOM or clipboard.
-export function CommandSummary({ command, labels, pending }: {
+export function CommandSummary({ command, labels, pending, dock = false }: {
+  dock?: boolean
   command?: string[]
   labels: Labels
   pending: boolean
 }) {
   const [feedback, setFeedback] = useState('')
+  const [expanded, setExpanded] = useState(false)
   const preview = command?.length && !pending ? buildCommandPreview(command) : null
   useEffect(() => {
     setFeedback('')
@@ -79,9 +81,12 @@ export function CommandSummary({ command, labels, pending }: {
       setFeedback(labels.previewCopyError)
     }
   }
-  return <Surface as="section" className="config-command" data-testid="config-command">
+  const heading = <><Terminal size={16} />{labels.previewTitle}</>
+  return <Surface as="section" className="config-command" data-testid="config-command" data-expanded={dock && expanded}>
     <header>
-      <h3><Terminal size={16} />{labels.previewTitle}</h3>
+      <h3>{dock ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        {heading}{expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+      </button> : heading}</h3>
       {preview && <Button size="sm" variant="subtle" onClick={() => void copy()} icon={<Copy size={14} />}>{labels.previewCopy}</Button>}
     </header>
     {preview ? <pre tabIndex={0}>{preview.maskedCommand.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(' ')}</pre>

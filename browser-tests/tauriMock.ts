@@ -729,6 +729,7 @@ type BrowserTestControl = {
   saveCount: number
   lastGenerated: GeneratedServerCommand | null
   commandOverride: string[] | null
+  liveRates?: () => unknown
   failProxyStatus: boolean
   downloadQueueOverride: PersistedQueueEntry[] | null
   downloadSettingsOverride: Partial<DownloadManagerSnapshot> | null
@@ -1479,6 +1480,23 @@ mockIPC((command, payload) => {
       return index >= 0
     }
     case 'restore_download_queue': return []
+    case 'get_live_inference':
+      if (control.liveRates) return control.liveRates()
+      if (IS_DOCS_SCENARIO && !vectorDemo) {
+        const { decode, prefill } = monitoringSeries[monitoringSeries.length - 1].inference
+        const ts = monitoringNow
+        const recent = { ...decode, windowMs: 1000 }
+        return [{
+          instanceId: INSTANCE_ID, sessionId: monitoringSessionId, pid: 4243, ts, last: null, streams: [],
+          inference: {
+            prefill, decode: recent,
+            tasks: [{ slotId: 0, taskId: 785, phase: 'decode', startedAt: ts - 8600, processedTokens: 2048,
+              generatedTokens: 312, cachedTokens: 0, progress: 1, decode: recent, prefill,
+              decodeAverage: 43.27, decodeAverageEstimated: true, prefillAverage: 1456.73 }],
+          },
+        }]
+      }
+      return []
     case 'get_monitoring_series':
       return HAS_MONITORING_DATA ? clone(monitoringSeries) : []
     case 'get_system_health': return clone(systemMetrics)

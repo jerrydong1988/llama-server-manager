@@ -187,7 +187,8 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     ['seed', copy.seed], ['repeat_penalty', copy.repeatPenalty], ['repeat_last_n', copy.repeatLast],
     ['frequency_penalty', copy.frequency], ['presence_penalty', copy.presence],
   ]
-  return <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="gufo-config-page">
+  return <div className="config-bench">
+  <div className="console-page min-w-0 space-y-4" data-workspace="config" data-testid="gufo-config-page">
     <header className="console-heading-row gufo-actions">
       <div className="min-w-0">
         <ConfigInstanceTitle instance={instance} disabled={busy} title={`${copy.title} · ${instance.name}`} />
@@ -332,5 +333,6 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       }}
       onClose={() => setPickerTarget(null)}
     />}
+  </div>
   </div>
 }

@@ -575,9 +575,10 @@ export interface MonitoringFrame {
 }
 
 export interface InferenceRate {
+  estimated?: boolean
   value: number | null
   state: 'live' | 'idle' | 'sampling' | 'stale' | 'unavailable' | 'partial'
-  source: 'log' | 'slots' | 'mixed' | 'none'
+  source: 'log' | 'slots' | 'mixed' | 'none' | 'stream' | 'flm' | 'engine'
   sampledAt: number | null
   windowMs: number | null
   covered: number
@@ -598,7 +599,9 @@ export interface InferencePhaseTask {
   promptTokens?: number | null
   progress: number | null
   prefillAverage: number | null
+  prefillAverageEstimated?: boolean
   decodeAverage: number | null
+  decodeAverageEstimated?: boolean
   prefill: InferenceRate
   decode: InferenceRate
 }
@@ -616,6 +619,25 @@ export interface InferenceThroughput {
   prefill: InferenceRate
   decode: InferenceRate
   tasks: InferencePhaseTask[]
+}
+
+// Volatile readout, deliberately separate from MonitoringFrame history.
+export interface LiveInference {
+  instanceId: string
+  pid: number
+  sessionId: string | null
+  ts: number
+  inference: InferenceThroughput
+  last: { ts: number; decode: number | null; prefill: number | null } | null
+  flm?: {
+    generating: boolean; since: number; promptTokens: number | null; prefillEstimate: number | null
+    output?: { ts: number; rate: number; average: number; windowMs: number }
+  }
+  streams: Array<{
+    estimated?: boolean
+    id: number; ts: number; decode: number | null; prefill: number | null
+    decodeAverage: number | null; prefillAverage: number | null
+  }>
 }
 
 export interface TelemetrySessionAnalysis {

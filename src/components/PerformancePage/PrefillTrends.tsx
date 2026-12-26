@@ -3,12 +3,13 @@ import { inferenceRateDetail } from '../../i18n/inferenceMonitoring'
 import { getMonitorWorkspaceCopy } from '../../i18n/monitorWorkspace'
 import type {
   CompletedPrefill,
+  InferenceRate,
   InstancePrefillInterval,
   MonitoringFrame,
   RequestPrefillWindow,
   TelemetrySampleSummary,
 } from '../../store/types'
-import { currentInferenceRate, inferenceTrend } from '../monitoring/inferenceThroughput'
+import { inferenceTrend, rateNumber } from '../monitoring/inferenceThroughput'
 import { FIVE_MINUTES, numberText, type Reading } from '../monitoring/readingModel'
 import { MonitorTrace } from '../monitoring/MonitorReadings'
 import { TrendChart } from '../monitoring/MonitoringPrimitives'
@@ -45,6 +46,7 @@ export function PrefillTrends({
   samples,
   window,
   gufo,
+  taskRate,
   speed,
   onDecode,
 }: {
@@ -55,6 +57,7 @@ export function PrefillTrends({
   samples: TelemetrySampleSummary[]
   window?: RequestPrefillWindow
   gufo: boolean
+  taskRate: InferenceRate
   speed: Reading
   onDecode: () => void
 }) {
@@ -67,7 +70,7 @@ export function PrefillTrends({
   const latest = intervals[intervals.length - 1]
   const newest = latest && now - latest.ts <= (latest.basis === 'wall_time' ? 5000 : 12000) ? latest : null
   const basis = newest?.basis ?? latest?.basis ?? (gufo ? 'wall_time' : 'engine_time')
-  const rate = currentInferenceRate(frame ?? undefined, 'prefill', now)
+  const rate = taskRate
   const live: Reading = {
     id: 'input',
     label: c.prefill,
@@ -94,7 +97,7 @@ export function PrefillTrends({
       p.request ?? p.count + ' ' + c.finishedRequests,
       numberText(p.tokens, 0) + ' ' + c.workTokens,
       (p.estimated ? '≈' : '') + numberText(p.elapsedMs, 2) + ' ms',
-      numberText(completedPrefillRate(p), 2) + ' tok/s',
+      rateNumber(completedPrefillRate(p)) + ' tok/s',
     ].join(' · ')
   const value = mode === 'requests' ? totalMs > 0 ? totalTokens * 1000 / totalMs : null : live.value
   const modes = { requests: c.requestMode, instance: c.instanceMode, tasks: c.taskMode }
@@ -115,15 +118,20 @@ export function PrefillTrends({
       </div>
       <div className="live-readings prefill-metrics">
         <div className="live-speed" data-prefill-summary={mode === 'requests' && count > 0 ? true : undefined}>
-          <span><b>{mode === 'requests' && approx && '≈'}{numberText(value, 2)}</b>{value != null && <small> tok/s</small>}</span>
+          <span><b>{mode === 'requests' && approx && '≈'}{rateNumber(value)}</b>{value != null && <small> tok/s</small>}</span>
           <span className="monitor-note">
             {mode === 'requests' ? c.weighted : modes[mode]}
             {mode === 'requests' && count > 0 && <> · {count} {c.finishedRequests} · {numberText(totalTokens, 0)} {c.workTokens}</>}
           </span>
         </div>
+        {mode !== 'tasks' && (rate.state === 'live' || rate.state === 'partial') &&
+          <div className="live-stat current-input" title={inferenceRateDetail(rate, lang)}>
+            <strong>{rate.state === 'partial' && '≈'}{rateNumber(rate.value)} <small>tok/s</small></strong>
+            <span>{c.liveInput}</span>
+          </div>}
         <button type="button" className="monitor-tile live-stat" data-reading="speed" onClick={onDecode}
           title={c.speed}>
-          <strong>{c.outputRate} {numberText(speed.value)} {speed.value != null && <small>tok/s</small>}</strong>
+          <strong>{c.outputRate} {rateNumber(speed.value)} {speed.value != null && <small>tok/s</small>}</strong>
           <span>{speed.detail}</span>
         </button>
       </div>
@@ -132,7 +140,7 @@ export function PrefillTrends({
           <p className="monitor-note">{c.five} · {c.asOf} {formatTime(requestEnd)}{window?.bucketed && ' · ' + c.perSecond}</p>
           {count === 0 && newest?.rate != null && (
             <p className="monitor-note">
-              {c.instanceMode} <strong className="text-ui-ink">{numberText(newest.rate, 2)} tok/s</strong> ·{' '}
+              {c.instanceMode} <strong className="text-ui-ink">{rateNumber(newest.rate)} tok/s</strong> ·{' '}
               {basis === 'wall_time' ? c.wallElapsed : c.engineElapsed}
             </p>
           )}

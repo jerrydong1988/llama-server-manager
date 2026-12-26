@@ -33,6 +33,7 @@ import { CheckpointPanel } from './ConfigPage/CheckpointPanel'
 import { applyCheckpointRequirements } from './ConfigPage/checkpointRequirements'
 import { SYSTEM_MANAGED_PARAMETER_KEYS, parameterDependencyActive } from '../parameterCatalog'
 import { ConfigInstanceTitle } from './ConfigPage/ConfigInstanceTitle'
+import { WorkspaceFloatingActions } from './shell/WorkspaceActions'
 import { ParameterViews, OverrideIndex, CommandSummary, type ParameterView } from './ConfigPage/ParameterViews'
 import { useConfigDraft } from './ConfigPage/useConfigDraft'
 import { useGuideTourStore } from './guide/guideTourStore'
@@ -355,7 +356,7 @@ const LlamaConfigPage = () => {
         if (details && key === 'engine_options') details.open = true
         target.dataset.configSearchCurrent = 'true'
         target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        target.querySelector<HTMLElement>('input, select, textarea, button')?.focus({ preventScroll: true })
+        target.querySelector<HTMLElement>('input:not([type="range"]), select, textarea, button')?.focus({ preventScroll: true })
       })
     })
   }
@@ -556,12 +557,13 @@ const LlamaConfigPage = () => {
   const savingLabel = saveStage === 'validating' ? t.configPage.validating : saveStage === 'persisting' ? t.configPage.persisting : t.configPage.saving
 
   return (
-    <div className="console-page space-y-4" data-workspace="config">
+    <div className="config-bench">
+    <div className="console-page min-w-0 space-y-4" data-workspace="config">
       <header id="config-page-actions" className="console-heading-row">
         <div className="min-w-0 flex-1 basis-60">
           {inst ? <ConfigInstanceTitle instance={inst} disabled={saving} /> : <h2>{t.configPage.title}</h2>}
           <div className="mt-1 flex min-w-0 items-center gap-3 text-sm text-ui-muted">
-            {currentEngine && <span className="truncate" title={currentEngine.name}>{currentEngine.name}</span>}
+            {currentModel && <span className="shrink-0">{labels.primaryModel}</span>}
             {currentModel && <span className="max-w-full truncate" title={currentModel.path}>{pathBasename(currentModel.path)}</span>}
             {isEmbedding && <Badge>{labels.embeddingMode}</Badge>}
           </div>
@@ -714,7 +716,11 @@ const LlamaConfigPage = () => {
         <aside id="config-context" className="config-context">
           {!checking && validation}
           {!manualMode && !reviewing && review}
-          {!manualMode && <CommandSummary command={previewCurrent ? commandPreview?.command : undefined} labels={labels} pending={previewBusy} />}
+          {!manualMode && <WorkspaceFloatingActions>
+            <div className="config-dock">
+              <CommandSummary command={previewCurrent ? commandPreview?.command : undefined} labels={labels} pending={previewBusy} dock />
+            </div>
+          </WorkspaceFloatingActions>}
           <details className="console-surface config-details" open={checking || manualMode || undefined}>
             <summary>{labels.configContext}</summary>
             <div className="space-y-2 text-sm">
@@ -944,6 +950,7 @@ const LlamaConfigPage = () => {
           onClose={() => setShowPicker(false)}
         />
       )}
+    </div>
     </div>
   )
 }

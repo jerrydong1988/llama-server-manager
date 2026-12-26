@@ -1,6 +1,6 @@
 export function formatRate(value?: number | null, unit = 'tok/s'): string {
   if (value == null || !Number.isFinite(value) || value <= 0) return '--'
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(value >= 10 ? 1 : 2)} ${unit}`
+  return `${unit === 'tok/s' ? value.toFixed(2) : value >= 100 ? value.toFixed(0) : value.toFixed(value >= 10 ? 1 : 2)} ${unit}`
 }
 
 export function formatPercent(value?: number | null): string {
