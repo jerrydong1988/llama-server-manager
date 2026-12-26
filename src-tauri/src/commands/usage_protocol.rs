@@ -67,6 +67,9 @@ fn count(value: &Value, name: &str) -> Option<u64> {
 
 #[derive(Debug)]
 pub(crate) struct UsageAccumulator {
+    // Taken by the display observer. This never contributes to billed usage.
+    pub timing: Option<super::live_rates::StreamTiming>,
+    pub flm_output: Option<super::live_rates::FlmOutput>,
     pub protocol: UsageProtocol,
     pub tokens: TokenUsage,
     pub terminal: bool,
@@ -99,6 +102,8 @@ impl UsageAccumulator {
             anthropic_read: None,
             anthropic_write: None,
             native_reuse: None,
+            timing: None,
+            flm_output: None,
         }
     }
 
@@ -139,6 +144,10 @@ impl UsageAccumulator {
             self.failed = true;
         }
         let response = value.get("response").unwrap_or(value);
+        if self.protocol.kind() == "generation" && !self.failed {
+            self.timing = super::live_rates::StreamTiming::read(response)
+                .or_else(|| self.flm_output.as_mut()?.observe(response));
+        }
         if let Some(timings) = response.get("timings") {
             if let (Some(cached), Some(processed)) = (count(timings, "cache_n"), count(timings, "prompt_n")) {
                 self.native_reuse = cached.checked_add(processed).map(|input| (cached, input));

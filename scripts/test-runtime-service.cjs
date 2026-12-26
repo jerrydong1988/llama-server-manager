@@ -594,6 +594,37 @@ async function main() {
     assert.equal(prefill.tasks[0].prefillAverage, null, 'slot observations cannot invent phase averages')
     assert.equal(prefill.tasks[0].cachedTokens, 60000)
 
+    // The display path must work without polling full status or a session DB.
+    // A fresh slot observation should cross the bridge in less than a second.
+    const checkLive = async (phase, low, high) => {
+      const observed = new Map()
+      for (let i = 0; i < 28; i++) {
+        const packet = await request(endpoint, token, { command: 'live_rates' }, 'pulse-' + phase + i)
+        assert.equal(packet.reply?.result, 'live_rates')
+        const row = packet.reply.payload.find(v => v.instanceId === launchSpec.instance_id)
+        const rate = row?.inference?.[phase]
+        if (rate?.source === 'slots' && rate.value > low && rate.value < high) {
+          assert.equal(row.pid, firstInstancePid)
+          assert.ok(!('system' in row), 'no system sampler or full status on the rapid path')
+          if (phase === 'decode') {
+            const task = row.inference.tasks[0]
+            assert.equal(task.decodeAverageEstimated, true)
+            assert.ok(task.decodeAverage > 12 && task.decodeAverage < 28)
+          }
+          observed.set(rate.sampledAt, rate.value)
+          const times = [...observed.keys()]
+          if (times.length > 1 && times.at(-1) - times.at(-2) < 900) break
+        }
+        await sleep(180)
+      }
+      const ticks = [...observed.keys()]
+      assert.ok(ticks.some((t, i) => i && t > ticks[i - 1] && t - ticks[i - 1] < 900), phase + ' did not get fresh subsecond samples: ' + ticks)
+    }
+    if (!previous) {
+      assert.ok(status.reply.payload.capabilities.includes('live_rates_v5'))
+      await checkLive('prefill', 700, 1300)
+    }
+
     for (let cycle = 0; cycle < 5; cycle += 1) {
       const stopped = await request(endpoint, token, { command: 'stop_proxy' }, `stop-proxy-${cycle}`)
       assert.equal(stopped.reply?.payload?.running, false, JSON.stringify(stopped))
@@ -694,6 +725,7 @@ async function main() {
     const decode = await waitForInference(value => value.decode.state === 'live' && value.decode.value > 0, 'decode')
     assert.equal(decode.prefill.value, 0, 'prefill must end before the delayed n_gen log arrives')
     assert.equal(decode.tasks[0].phase, 'decode')
+    if (!previous) await checkLive('decode', 12, 28)
 
     const liveHandoff = (status.reply.payload.capabilities || []).includes('live_desktop_upgrade_v1')
     if (!previous) assert.ok(liveHandoff, 'current runtime must advertise live upgrades')

@@ -3738,56 +3738,38 @@ pub(crate) fn wait_with_inference_sampling(
         } else {
             None
         };
+        // llama.cpp queues this request behind decode work. The response
+        // header arrives just after the slot snapshot, before JSON decoding.
+        let llama = engine_kind == crate::gufo::EngineKind::LlamaCpp;
+        let observed_at = if llama { super::telemetry::current_time_ms() } else { sampled_at };
         let slots = response
             .filter(|response| response.status().is_success())
-            .and_then(|response| response.json::<Vec<serde_json::Value>>().ok());
+            .and_then(|response| response.bytes().ok())
+            .and_then(|data| super::live_rates::regular_samples(&data));
         let mut active = false;
-        if let Some(values) = slots {
-            let slots = values
-                .iter()
-                .filter_map(|value| {
-                    use crate::commands::inference_metrics::SlotObservation;
-                    Some(SlotObservation {
-                        slot: u32::try_from(value.get("id")?.as_u64()?).ok()?,
-                        task: value.get("id_task").and_then(|v| v.as_u64()),
-                        processing: value.get("is_processing")?.as_bool()?,
-                        processed: value
-                            .get("n_prompt_tokens_processed")
-                            .and_then(|v| v.as_u64()),
-                        cached: value.get("n_prompt_tokens_cache").and_then(|v| v.as_u64()),
-                        prompt: value.get("n_prompt_tokens").and_then(|v| v.as_u64()),
-                        context: value.get("n_ctx").and_then(|v| v.as_u64()),
-                        draft: value.get("draft_proposed").and_then(|v| v.as_u64())
-                            .zip(value.get("draft_accepted").and_then(|v| v.as_u64())),
-                        generated: value
-                            .get("next_token")
-                            .and_then(|v| v.as_array())
-                            .and_then(|v| v.first())
-                            .and_then(|v| v.get("n_decoded"))
-                            .and_then(|v| v.as_u64()),
-                    })
-                })
-                .collect::<Vec<_>>();
-            // Malformed rows must not look like an empty (idle) server.
-            if slots.len() == values.len() && owns_process() {
-                active = slots.iter().any(|slot| slot.processing);
-                crate::commands::monitoring::observe_inference_slots(
-                    instance_id,
-                    session_id,
-                    &slots,
-                    sampled_at,
-                );
-            }
+        let mut gufo_timed = false;
+        if let Some(slots) = slots.filter(|_| owns_process()) {
+            active = slots.iter().any(|slot| slot.processing);
+            gufo_timed = gufo && slots.iter().any(|s| {
+                s.processing && s.task.is_some() && (s.predicted_ms.is_some() || s.prompt_ms.is_some())
+            });
+            crate::commands::monitoring::observe_inference_slots(
+                instance_id, session_id, &slots, observed_at,
+            );
         }
         let remaining = interval.saturating_sub(iteration_started.elapsed());
         if remaining.is_zero() {
             break;
         }
-        std::thread::sleep(if active || gufo {
+        let delay = if active || gufo {
             remaining.min(std::time::Duration::from_secs(1).saturating_sub(poll_start.elapsed()))
         } else {
             remaining
-        });
+        };
+        super::live_rates::between_polls(
+            client, endpoint_base, api_key, instance_id, session_id,
+            poll_start, delay, gufo_timed, llama, &owns_process,
+        );
         if iteration_started.elapsed() >= interval {
             break;
         }
@@ -5682,6 +5664,20 @@ pub(crate) struct RuntimePerfTracker {
     finished: bool,
 }
 
+// llama.cpp common/log.cpp prefixes lines with minutes.ss.mmm.uuu.
+fn llama_log_us(line: &str) -> Option<u64> {
+    let mut parts = line.split_ascii_whitespace().next()?.split('.');
+    let minutes: u64 = parts.next()?.parse().ok()?;
+    let mut part = |width, max| {
+        let raw = parts.next()?;
+        let n: u64 = raw.parse().ok()?;
+        (raw.len() == width && n < max).then_some(n)
+    };
+    let remainder = part(2, 60)? * 1_000_000 + part(3, 1000)? * 1000 + part(3, 1000)?;
+    if parts.next().is_some() { return None; }
+    minutes.checked_mul(60_000_000)?.checked_add(remainder)
+}
+
 // Only call for newly observed lines, never for the persisted log tail replay.
 fn observe_inference_line(
     parser: &PerfParser,
@@ -5693,7 +5689,16 @@ fn observe_inference_line(
     if parser.workload != ModelWorkload::Inference {
         return;
     }
+    if parser.engine == crate::gufo::EngineKind::FastFlowLm {
+        if let Some(event) = super::live_rates::FlmEvent::parse(line) {
+            super::monitoring::observe_flm_phase(instance_id, session_id, event);
+        }
+        return;
+    }
     if parser.engine == crate::gufo::EngineKind::Gufo {
+        if let Some(complete) = super::live_rates::Completion::gufo(line) {
+            super::monitoring::live_completion(instance_id, session_id, complete);
+        }
         if let (Some(session), Some(record)) = (session_id, crate::commands::prefill::GufoCompletion::parse(line)) {
             if let Err(error) = crate::commands::telemetry::record_gufo_prefill(session, record) {
                 eprintln!("Failed to record Gufo Prefill: {error}");
@@ -5705,7 +5710,7 @@ fn observe_inference_line(
         return;
     };
     let observation = if parser.is_launch(line) {
-        Some(LogObservation::Start)
+        Some(llama_log_us(line).map_or(LogObservation::Start, LogObservation::TimedStart))
     } else if parser.is_release(line) {
         Some(LogObservation::Finish)
     } else if let Some(c) = parser.re_prompt_progress.captures(line) {
@@ -5733,6 +5738,7 @@ fn observe_inference_line(
             .map(|(tokens, average)| LogObservation::Decode {
                 tokens,
                 average,
+                engine_us: if line.contains("n_gen") { llama_log_us(line) } else { None },
                 recent: parser
                     .re_tg_3s
                     .captures(line)
@@ -5819,6 +5825,11 @@ impl RuntimePerfTracker {
         }
         if let Some(task) = self.last_completed.as_ref() {
             if self.last_recorded_task_id != Some(task.task_id) {
+                if self.parser.workload == ModelWorkload::Inference {
+                    if let Some(complete) = super::live_rates::Completion::new(task.gen_tps, task.prompt_tps) {
+                        super::monitoring::live_completion(&self.instance_id, self.telemetry_session_id.as_deref(), complete);
+                    }
+                }
                 if let Some(event) = self.parser.vector_event(task) {
                     crate::commands::monitoring::record_vector_activity(
                         &self.instance_id,
@@ -7876,6 +7887,39 @@ mod perf_parser_tests {
         assert_eq!(idle.inference.unwrap().decode.value, Some(0.0));
 
         crate::commands::monitoring::remove_instance(&instance_id);
+    }
+
+    #[test]
+    fn monotonic_engine_clock_rejects_ambiguous_timestamps() {
+        assert_eq!(llama_log_us("1.02.345.678 I slot launch_slot_:"), Some(62_345_678));
+        for text in ["1.60.000.000 I", "00:10:32.234 I", "3.124 I", "1.03.014.256.91 I", "18446744073709551615.59.999.999 I"] {
+            assert_eq!(llama_log_us(text), None);
+        }
+    }
+
+    #[test]
+    fn native_completion_logs_reach_the_live_view_without_creating_decode_samples() {
+        use crate::commands::monitoring::{live_views, remove_instance};
+        use crate::gufo::EngineKind;
+        for (engine, id, line) in [
+            (EngineKind::FastFlowLm, "flm-summary-test",
+             "[FLM] Request done: prompt 270 tokens (20 cached) (prefill 0.100 s, 2500.00 tok/s), generated 126 tokens (decode 4.000 s, 31.50 tok/s), kv 396/8192, finish stop"),
+            (EngineKind::Gufo, "gufo-summary-test",
+             "2026-01-01 [INFO] [http] request=r27 event=completed method=POST status=200 outcome=completed prefill_tokens=250 finish=stop prefill_tps=2500 decode_tps=31.5"),
+        ] {
+            let mut tracker = RuntimePerfTracker::new(
+                id.into(), None, ModelWorkload::Inference, engine,
+            );
+            tracker.process_line(line);
+            let view = live_views(&[(id.into(), 123)]).pop().unwrap();
+            let last = view.last.unwrap();
+            assert_eq!(last.decode, Some(31.5));
+            assert_eq!(last.prefill, Some(2500.0));
+            assert!(view.inference.decode.value.is_none());
+            assert!(view.inference.prefill.value.is_none());
+            assert!(view.inference.tasks.is_empty());
+            remove_instance(id);
+        }
     }
 
     #[test]

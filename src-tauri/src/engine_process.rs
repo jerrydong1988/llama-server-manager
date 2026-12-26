@@ -31,6 +31,10 @@ pub(crate) fn validate_hip_backend(enabled: bool, backend: &str) -> Result<(), &
 }
 
 pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig) -> std::io::Result<Child> {
+    spawn_with_timing(args, cwd, config, false)
+}
+
+pub(crate) fn spawn_with_timing(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig, _flm_timing: bool) -> std::io::Result<Child> {
     #[cfg(windows)]
     if crate::fastflowlm::is_flm(config) {
         use std::io::Error;
@@ -39,6 +43,9 @@ pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::
         crate::flm_control::preflight(config,&args[0]).map_err(Error::other)?;
         crate::flm_control::ensure_port(config.port).map_err(Error::other)?;
         let mut env = flm_environment(&config.fastflowlm.model_root);
+        if _flm_timing {
+            env.push(("FLM_TEST_TRACE_DECODE".into(), "1".into()));
+        }
         let directory = std::path::Path::new(&args[0]).parent().and_then(|p| p.to_str());
         let mut child = windows::spawn_flm(args,directory,&mut env)?;
         child.store_lease=Some(lease);

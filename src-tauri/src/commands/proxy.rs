@@ -3507,6 +3507,9 @@ async fn proxy_upstream(
     let response_model =
         public_response_model(&proxy_config, &target.public, requested_model.as_deref());
     usage.target(&target.public.instance_id, &response_model);
+    if target.workload == ModelWorkload::Inference {
+        usage.watch_timings(target.telemetry_session_id.as_deref(), target.flm.is_some());
+    }
     if let Some(pid) = target.checkpoint_pid {
         if let Some(coordinator) = router_state.source.checkpoint_coordinator() {
             usage.track_checkpoint(coordinator, pid);

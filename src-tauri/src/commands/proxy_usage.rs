@@ -60,6 +60,7 @@ impl Drop for QueueTimer {
 }
 
 struct Observation {
+    live: Option<super::live_rates::StreamTap>,
     checkpoint: Option<(Arc<crate::checkpoint::CheckpointCoordinator>, u32)>,
     quota: Option<super::usage_quota::QuotaPermit>,
     record: UsageRecord,
@@ -71,12 +72,19 @@ struct Observation {
 }
 
 impl Observation {
+    fn sample_timing(&mut self) {
+        if let (Some(live), Some(timing)) = (&mut self.live, self.parser.timing.take()) {
+            live.update(&self.record.instance_id, timing);
+        }
+    }
+
     fn finalize(&mut self) {
         if self.recorded {
             return;
         }
         self.recorded = true;
         self.parser.flush_event();
+        self.sample_timing();
         self.record.completed_at = super::telemetry::current_time_ms();
         self.record.duration_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         self.record.outcome = if !self.finished {
@@ -91,6 +99,9 @@ impl Observation {
             "success"
         }
         .into();
+        if let Some(tap) = self.live.take() {
+            tap.finish(&self.record.instance_id, self.record.outcome == "success");
+        }
         if self.record.failure.is_none() {
             self.record.failure = match self.record.outcome.as_str() {
                 "cancelled" => Some(UsageFailure::new("delivery", "client_cancelled")),
@@ -139,6 +150,7 @@ impl UsageHandle {
         super::usage_store::begin_recording();
         let started_at = super::telemetry::current_time_ms();
         Some(Self(Arc::new(Mutex::new(Observation {
+            live: None,
             checkpoint: None,
             quota: None,
             record: UsageRecord {
@@ -261,10 +273,20 @@ impl UsageHandle {
     pub fn start_stream(&self) {
         self.0.lock().unwrap().streaming = true;
     }
+    pub fn watch_timings(&self, session: Option<&str>, flm: bool) {
+        if let Some(session) = session {
+            let mut state = self.0.lock().unwrap();
+            state.live = Some(super::live_rates::StreamTap::new(session));
+            if flm && state.parser.protocol == super::usage_protocol::UsageProtocol::Chat {
+                state.parser.flm_output = Some(Default::default());
+            }
+        }
+    }
     pub fn json(&self, body: &[u8]) {
         let mut s = self.0.lock().unwrap();
         if let Ok(value) = serde_json::from_slice::<Value>(body) {
             s.parser.observe_json(&value);
+            s.sample_timing();
         } else {
             s.parser.malformed = true;
         }
@@ -276,6 +298,7 @@ impl UsageHandle {
             s.record.first_output_ms =
                 Some(s.started.elapsed().as_millis().min(u64::MAX as u128) as u64);
         }
+        s.sample_timing();
     }
     pub fn finish(&self, status: u16, success: bool) {
         let mut s = self.0.lock().unwrap();

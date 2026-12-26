@@ -57,7 +57,11 @@ pub struct InferenceTask {
     pub prompt_tokens: Option<u64>,
     pub progress: Option<f64>,
     pub prefill_average: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefill_average_estimated: bool,
     pub decode_average: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decode_average_estimated: bool,
     pub prefill: RateReading,
     pub decode: RateReading,
 }
@@ -79,14 +83,19 @@ pub struct SlotObservation {
     pub processing: bool,
     pub processed: Option<u64>,
     pub generated: Option<u64>,
+    pub prompt_ms: Option<f64>,
+    pub predicted_ms: Option<f64>,
+    pub predicted_per_second: Option<f64>,
     pub cached: Option<u64>,
     pub draft: Option<(u64, u64)>,
     pub context: Option<u64>,
     pub prompt: Option<u64>,
 }
 
+#[derive(Clone)]
 pub enum LogObservation {
     Start,
+    TimedStart(u64),
     Prefill {
         tokens: u64,
         elapsed_ms: f64,
@@ -97,6 +106,7 @@ pub enum LogObservation {
         tokens: u64,
         average: f64,
         recent: Option<f64>,
+        engine_us: Option<u64>,
     },
     Finish,
 }
@@ -146,11 +156,58 @@ impl CounterWindow {
 #[derive(Default)]
 struct Signal {
     samples: CounterWindow,
+    origin: Option<(f64, u64)>,
+    advanced: Option<(f64, u64)>,
     updated: Option<i64>,
     direct: Option<(f64, u64)>,
 }
 
 impl Signal {
+    // Engine time and poll time have independent baselines. A Gufo slot
+    // can repeat a clock, or omit it altogether on older builds.
+    fn push_engine(&mut self, at: i64, clock: Option<f64>, count: Option<u64>) {
+        let Some((ms, n)) = clock.zip(count).filter(|(ms, n)| {
+            ms.is_finite() && (*ms > 0.0 || (*ms == 0.0 && *n == 0))
+        }) else {
+            *self = Self::default();
+            return;
+        };
+        if self.updated.is_some_and(|ts| !(0..=FRESH_MS).contains(&(at - ts))) {
+            *self = Self::default();
+        }
+        self.push(at, ms, n);
+    }
+
+    // The live readout uses about one second of work. A second observation is
+    // mandatory; a late first poll must not imply a burst from a zero baseline.
+    fn live(&self, now: i64) -> Option<RateReading> {
+        let ts = self.updated?;
+        if !(0..=1_750).contains(&(now - ts)) {
+            return None;
+        }
+        let &(end, count) = self.samples.0.back()?;
+        let &(start, first) = self.samples.0.iter().rev()
+            .find(|(t, _)| end - t >= 950.0).or_else(|| self.samples.0.front())?;
+        let elapsed = end - start;
+        if !(100.0..=1_750.0).contains(&elapsed) {
+            return None;
+        }
+        Some(RateReading {
+            value: Some(count.checked_sub(first)? as f64 * 1000.0 / elapsed),
+            state: "live".into(), source: "slots".into(), sampled_at: Some(ts),
+            window_ms: Some(elapsed.round() as u64), covered: 1, expected: 1,
+        })
+    }
+
+    fn observed_average(&self) -> Option<f64> {
+        let (start, first) = self.origin?;
+        let (end, count) = self.advanced?;
+        // A stalled counter is useful for the window rate, but it does not
+        // advance the engine's last-token clock. Hold the cumulative estimate.
+        (end - start >= 950.0 && count > first)
+            .then(|| (count - first) as f64 * 1000.0 / (end - start))
+    }
+
     fn reading(&self, now: i64, source: &str) -> RateReading {
         let Some(ts) = self.updated else {
             return RateReading::empty("sampling");
@@ -174,6 +231,12 @@ impl Signal {
     }
     fn push(&mut self, now: i64, clock: f64, count: u64) {
         if self.samples.push(clock, count) {
+            if self.samples.0.len() == 1 {
+                self.origin = Some((clock, count));
+                self.advanced = self.origin;
+            } else if self.advanced.is_none_or(|(_, previous)| count > previous) {
+                self.advanced = Some((clock, count));
+            }
             self.updated = Some(now);
         }
     }
@@ -196,11 +259,20 @@ struct Task {
     prefill_average: Option<f64>,
     decode_average: Option<f64>,
     decode_log_tokens: Option<u64>,
+    launch_us: Option<u64>,
+    first_from_prompt: bool,
+    prompt_duration_estimate: Option<f64>,
+    // A progress log can arrive between slot polls. Keep the engine average
+    // and the generated count it describes in the same snapshot.
+    slot_average: Option<(u64, f64)>,
+    slot_prefill_average: Option<f64>,
     slots_available: Option<bool>,
     prefill_log: Signal,
     decode_log: Signal,
     prefill_slots: Signal,
     decode_slots: Signal,
+    prefill_engine: Signal,
+    decode_engine: Signal,
 }
 
 impl Task {
@@ -222,14 +294,21 @@ impl Task {
             prefill_average: None,
             decode_average: None,
             decode_log_tokens: None,
+            launch_us: None,
+            first_from_prompt: false,
+            prompt_duration_estimate: None,
+            slot_average: None,
+            slot_prefill_average: None,
             slots_available: None,
             prefill_log: Signal::default(),
             decode_log: Signal::default(),
             prefill_slots: Signal::default(),
             decode_slots: Signal::default(),
+            prefill_engine: Signal::default(),
+            decode_engine: Signal::default(),
         }
     }
-    fn snapshot(&self, now: i64) -> InferenceTask {
+    fn snapshot(&self, now: i64, live: bool) -> InferenceTask {
         let fresh = now >= self.observed && now - self.observed <= FRESH_MS;
         let phase = if fresh { self.phase } else { "unknown" };
         let slot_fresh = self.slot_sample.is_some_and(|ts| now >= ts && now - ts <= FRESH_MS);
@@ -248,10 +327,22 @@ impl Task {
             if phase != wanted {
                 return RateReading::idle();
             }
+            if live {
+                let engine = if wanted == "decode" { &self.decode_engine } else { &self.prefill_engine };
+                if let Some(mut rate) = engine.live(now) {
+                    rate.source = "engine".into();
+                    return rate;
+                }
+                if let Some(rate) = slots.live(now) {
+                    return rate;
+                }
+            }
             let from_log = log.reading(now, "log");
             let from_slots = slots.reading(now, "slots");
             if from_log.value.is_some() {
                 from_log
+            } else if live && slots.updated.is_some_and(|ts| now - ts > 1750) {
+                RateReading::empty("stale")
             } else if from_slots.value.is_some() {
                 from_slots
             } else if from_log.state == "stale"
@@ -262,21 +353,63 @@ impl Task {
                 from_slots
             }
         };
+        let mut average = self.decode_average;
+        let mut generated = self.generated;
+        // Progress may show 1.00 after rounding, before the last prompt batch.
+        // Never present that as a finished phase average.
+        let mut prefill_average = if live && phase == "decode" { None } else { self.prefill_average };
+        let mut prefill_estimated = false;
+        let mut estimated = false;
+        if live && slot_fresh {
+            prefill_average = self.slot_prefill_average.or(prefill_average);
+            if phase == "decode" && prefill_average.is_none() {
+                if let (Some(ms), Some(tokens)) = (self.prompt_duration_estimate, self.processed) {
+                    if tokens > 0 && self.decode_slots.advanced.is_some() {
+                        prefill_average = Some(tokens as f64 * 1000.0 / ms);
+                        prefill_estimated = true;
+                    }
+                }
+            }
+            if let Some((tokens, exact)) = self.slot_average {
+                generated = Some(tokens);
+                average = Some(exact);
+            } else if let Some((clock, count)) = self.decode_slots.advanced {
+                // Anchor to the engine's cumulative tg whenever it is available.
+                // Between two log lines, use the elapsed time and the additional
+                // tokens, never time spent on prompt evaluation or queueing.
+                let offset = u64::from(self.first_from_prompt);
+                match (self.decode_log.updated, self.decode_log_tokens, average) {
+                    (Some(log_at), Some(n), Some(tps)) if tps > 0.0 && n > offset => {
+                        if clock > log_at as f64 && count > n {
+                            let ms = (n - offset) as f64 * 1000.0 / tps + (clock - log_at as f64);
+                            average = Some((count - offset) as f64 * 1000.0 / ms);
+                            estimated = true;
+                        }
+                    }
+                    _ => {
+                        average = self.decode_slots.observed_average();
+                        estimated = average.is_some();
+                    }
+                }
+            }
+        }
         InferenceTask {
             slot_id: self.slot,
             task_id: self.id,
             phase: phase.into(),
             started_at: self.started,
             processed_tokens: self.processed,
-            generated_tokens: self.generated,
+            generated_tokens: generated,
             cached_tokens: self.cached,
             draft_proposed: draft.map(|pair| pair.0),
             draft_accepted: draft.map(|pair| pair.1),
             context_size: self.context.filter(|_| slot_fresh),
             prompt_tokens: self.prompt.filter(|_| slot_fresh),
             progress: self.progress,
-            prefill_average: self.prefill_average,
-            decode_average: self.decode_average,
+            prefill_average,
+            prefill_average_estimated: prefill_estimated,
+            decode_average: average,
+            decode_average_estimated: estimated,
             prefill: reading("prefill", &self.prefill_log, &self.prefill_slots),
             decode: reading("decode", &self.decode_log, &self.decode_slots),
         }
@@ -331,6 +464,7 @@ impl InferenceTracker {
         task.observed = now;
         match observation {
             LogObservation::Start => {}
+            LogObservation::TimedStart(us) => task.launch_us = Some(us),
             LogObservation::Prefill {
                 tokens,
                 elapsed_ms,
@@ -351,7 +485,23 @@ impl InferenceTracker {
                 tokens,
                 average,
                 recent,
+                engine_us,
             } => {
+                // Modern llama.cpp counts the first token in prompt logits.
+                // A log timestamp is monotonic engine time, independent of log
+                // reader latency. Use only the first reliable phase boundary.
+                task.first_from_prompt = engine_us.is_some();
+                if let (Some(start), Some(end)) = (task.launch_us, engine_us) {
+                    if average > 0.0 && tokens > 1 && end > start && task.prompt_duration_estimate.is_none() {
+                        let total_ms = (end - start) as f64 / 1000.0;
+                        let decode_ms = (tokens - 1) as f64 * 1000.0 / average;
+                        let ms = total_ms - decode_ms;
+                        // Rounded tg and launch overhead dominate short inputs.
+                        if ms >= 500.0 && ms >= decode_ms * 0.005 / average * 20.0 {
+                            task.prompt_duration_estimate = Some(ms);
+                        }
+                    }
+                }
                 task.phase = "decode";
                 task.generated = Some(tokens);
                 task.decode_average = valid_rate(average);
@@ -412,6 +562,16 @@ impl InferenceTracker {
             if sampled_at < task.observed {
                 continue;
             }
+            // A reused task ID must not carry a previous log's average across
+            // a counter reset. Compare consecutive slot samples, not a log
+            // that may have been written just ahead of the HTTP response.
+            if let (Some(count), Some(&(_, previous))) =
+                (slot.generated, task.decode_slots.samples.0.back())
+            {
+                if count < previous {
+                    *task = Task::new(slot.slot, id, sampled_at);
+                }
+            }
             task.observed = sampled_at;
             task.cached = slot.cached;
             task.slot_sample = Some(sampled_at);
@@ -430,6 +590,29 @@ impl InferenceTracker {
             {
                 task.phase = "unknown";
             }
+            let phase_rate = |count: Option<u64>, ms: Option<f64>| {
+                let n = count.filter(|n| *n > 0)?;
+                let elapsed = ms.filter(|t| t.is_finite() && *t > 0.0)?;
+                valid_rate(n as f64 * 1000.0 / elapsed)
+            };
+            // Gufo's first token can be stamped a few microseconds after
+            // prefill. There is no meaningful decode measurement at that point.
+            let by_elapsed = phase_rate(
+                slot.generated.filter(|n| *n > 1),
+                slot.predicted_ms.filter(|t| *t >= 100.0),
+            );
+            // Some engines exclude the first token (prompt logits) from the
+            // decode step count. Keep the engine's own convention if supplied.
+            task.slot_average = slot.generated.zip(by_elapsed.and_then(|rate| {
+                valid_rate(slot.predicted_per_second.unwrap_or(rate)).filter(|v| *v > 0.0)
+            }));
+            task.slot_prefill_average = phase_rate(slot.processed, slot.prompt_ms);
+            // Count only new prompt work. A zero decode counter while the
+            // prompt is still being ingested is not a decode time origin.
+            if slot.generated == Some(0) {
+                task.prefill_engine.push_engine(sampled_at, slot.prompt_ms, slot.processed);
+            }
+            task.decode_engine.push_engine(sampled_at, slot.predicted_ms, slot.generated.filter(|n| *n > 0));
             if let Some(count) = slot.generated {
                 task.generated = Some(count);
                 if count > 0 {
@@ -450,6 +633,18 @@ impl InferenceTracker {
     }
 
     pub fn snapshot(&self, now: i64, active_hint: Option<u64>) -> InferenceThroughput {
+        self.read(now, active_hint, false)
+    }
+
+    pub fn live_snapshot(&self, now: i64, active_hint: Option<u64>) -> InferenceThroughput {
+        self.read(now, active_hint, true)
+    }
+
+    pub fn active_count(&self, now: i64) -> usize {
+        self.tasks.values().filter(|task| (0..=FRESH_MS).contains(&(now - task.observed))).count()
+    }
+
+    fn read(&self, now: i64, active_hint: Option<u64>, live: bool) -> InferenceThroughput {
         let fresh_slots = self
             .slots_at
             .is_some_and(|ts| now >= ts && now - ts <= FRESH_MS);
@@ -470,7 +665,9 @@ impl InferenceTracker {
         } else {
             active_hint.map(|n| n as usize)
         };
-        let mut tasks: Vec<_> = self.tasks.values().map(|task| task.snapshot(now)).collect();
+        let mut tasks: Vec<_> = self.tasks.values()
+            .filter(|task| !live || (0..=FRESH_MS).contains(&(now - task.observed)))
+            .map(|task| task.snapshot(now, live)).collect();
         tasks.sort_by_key(|task| (task.slot_id, task.task_id));
         if expected == Some(0) {
             tasks.clear();
@@ -510,6 +707,8 @@ impl InferenceTracker {
                     "log"
                 } else if sources.iter().all(|s| *s == "slots") {
                     "slots"
+                } else if sources.iter().all(|s| *s == "engine") {
+                    "engine"
                 } else {
                     "mixed"
                 }
@@ -566,11 +765,191 @@ mod tests {
             processing: true,
             processed: Some(processed),
             generated: Some(generated),
+            prompt_ms: None,
+            predicted_ms: None,
+            predicted_per_second: None,
             cached: Some(100_000),
             draft: None,
             context: None,
             prompt: None,
         }
+    }
+
+    #[test]
+    fn live_prefers_fresh_slots_while_canonical_history_retains_its_log_window() {
+        let mut tracker = InferenceTracker::default();
+        tracker.slots(&[slot(6, 1000, 100)], 3000);
+        tracker.log(6, 6, LogObservation::Decode {
+            engine_us: None,
+            tokens: 100, average: 25.0, recent: Some(30.0),
+        }, 3000);
+        tracker.slots(&[slot(6, 1000, 120)], 3500);
+        let fast = tracker.live_snapshot(3500, None);
+        assert_eq!(fast.decode.value, Some(40.0));
+        assert_eq!(fast.decode.source, "slots");
+        assert_eq!(fast.decode.window_ms, Some(500));
+        assert!(fast.tasks[0].decode_average_estimated);
+        assert!((fast.tasks[0].decode_average.unwrap() - 120.0/4.5).abs() < 1e-6);
+        assert_eq!(tracker.snapshot(3500,None).decode.value, Some(30.0));
+        tracker.slots(&[slot(6, 1000, 125)], 4000);
+        tracker.slots(&[slot(6, 1000, 130)], 4500);
+        assert_eq!(tracker.live_snapshot(4500,None).decode.value, Some(10.0));
+        tracker.log(6, 6, LogObservation::Finish, 4600);
+        tracker.slots(&[slot(6, 1000, 140)], 4550);
+        assert!(tracker.live_snapshot(4700,None).tasks.is_empty());
+    }
+
+    #[test]
+    fn first_token_and_last_progress_are_not_completed_phase_averages() {
+        let mut tracker = InferenceTracker::default();
+        tracker.slots(&[SlotObservation {
+            prompt_ms: Some(2012.9007),
+            predicted_ms: Some(0.1157),
+            ..slot(1, 5166, 1)
+        }], 1000);
+        let first = tracker.live_snapshot(1000, None);
+        assert_eq!(first.tasks[0].decode_average, None);
+        assert_eq!(first.tasks[0].prefill_average.unwrap().round(), 2566.0);
+        tracker.slots(&[SlotObservation {
+            prompt_ms: Some(2012.9007),
+            predicted_ms: Some(528.15),
+            ..slot(1, 5166, 32)
+        }], 1500);
+        let second = tracker.live_snapshot(1500, None);
+        assert!((second.tasks[0].decode_average.unwrap() - 60.59).abs() < 0.01);
+        assert_eq!(second.decode.source, "engine");
+        assert!((second.decode.value.unwrap() - 31_000.0 / (528.15 - 0.1157)).abs() < 1e-8);
+
+        let mut llama = InferenceTracker::default();
+        llama.log(1, 1, LogObservation::TimedStart(1_000_000), 1000);
+        llama.log(1, 1, prompt(5162, 4718.0), 5720);
+        llama.slots(&[slot(1, 5166, 7)], 6450);
+        assert!(llama.live_snapshot(6450, None).tasks[0].prefill_average.is_none());
+        llama.log(1, 1, LogObservation::Decode {
+            tokens: 151, average: 50.0, recent: Some(50.0), engine_us: Some(9_252_083),
+        }, 9260);
+        let calibrated = llama.live_snapshot(9261, None);
+        assert!(calibrated.tasks[0].prefill_average_estimated);
+        assert!((calibrated.tasks[0].prefill_average.unwrap() - 983.61).abs() < 0.01);
+        llama.slots(&[slot(1, 5166, 176)], 9760);
+        assert_eq!(llama.live_snapshot(9760, None).tasks[0].decode_average, Some(50.0));
+        llama.slots(&[slot(1, 5166, 176)], 10_260);
+        assert_eq!(llama.live_snapshot(10_260, None).tasks[0].decode_average, Some(50.0));
+    }
+
+    #[test]
+    fn native_average_and_count_stay_paired_between_polls() {
+        let mut t = InferenceTracker::default();
+        let tick = |n, ms| SlotObservation { predicted_ms: Some(ms),
+            predicted_per_second: Some((n - 1) as f64 * 1000.0 / ms), ..slot(1, 300, n) };
+        t.slots(&[tick(41, 800.0)], 1000);
+        t.log(1, 1, LogObservation::Decode {
+            tokens: 47, average: 51.11, recent: None, engine_us: Some(1_100_000),
+        }, 1100);
+        let live = t.live_snapshot(1150, None);
+        assert_eq!(live.tasks[0].generated_tokens, Some(41));
+        assert_eq!(live.tasks[0].decode_average, Some(50.0));
+        t.slots(&[tick(56, 1000.0)], 1250);
+        let live = t.live_snapshot(1250, None);
+        assert_eq!(live.tasks[0].generated_tokens, Some(56));
+        assert_eq!(live.tasks[0].decode_average, Some(55.0));
+        assert_eq!(live.decode.value, Some(75.0));
+    }
+
+    #[test]
+    fn native_intervals_use_task_time_and_reset_on_missing_or_regressed_clocks() {
+        let mut t = InferenceTracker::default();
+        let tick = |n, ms| SlotObservation { predicted_ms: ms, ..slot(1, 300, n) };
+        t.slots(&[tick(4, Some(100.0))], 1000);
+        t.slots(&[tick(14, Some(300.0))], 1500);
+        let d = t.live_snapshot(1500, None).decode;
+        assert_eq!(d.source, "engine");
+        assert_eq!(d.window_ms, Some(200));
+        assert_eq!(d.value, Some(50.0));
+        assert_eq!(t.snapshot(1500, None).decode.value, Some(20.0));
+        t.slots(&[tick(14, Some(300.0))], 1750);
+        assert_eq!(t.live_snapshot(1750,None).decode.sampled_at,Some(1500));
+        t.slots(&[tick(16, None)], 2000);
+        assert_eq!(t.live_snapshot(2000, None).decode.source, "slots");
+        t.slots(&[tick(21, Some(500.0))], 2250);
+        assert_eq!(t.live_snapshot(2250, None).decode.source, "slots");
+        t.slots(&[tick(25, Some(100.0))], 2500);
+        assert_eq!(t.live_snapshot(2500, None).decode.source, "slots");
+        t.slots(&[tick(27, Some(300.0))], 2750);
+        assert_eq!(t.live_snapshot(2750, None).decode.value, Some(10.0));
+        t.slots(&[tick(2, Some(400.0))], 3000);
+        assert!(t.live_snapshot(3000, None).decode.value.is_none());
+    }
+
+    #[test]
+    fn native_prefill_uses_processed_work_and_keeps_concurrent_clocks_separate() {
+        let mut t = InferenceTracker::default();
+        let input = |id, n, ms| SlotObservation { prompt_ms: Some(ms), ..slot(id, n, 0) };
+        t.slots(&[input(1, 0, 0.0), input(2, 100, 100.0)], 1000);
+        t.slots(&[input(1, 300, 200.0), input(2, 500, 500.0)], 1500);
+        let v = t.live_snapshot(1500, None);
+        assert_eq!(v.prefill.source, "engine");
+        assert_eq!(v.prefill.value, Some(2500.0));
+        assert_eq!(v.tasks[1].prefill_average, Some(1000.0));
+        assert_eq!(v.decode.state, "idle");
+    }
+
+    #[test]
+    fn observed_decode_estimate_holds_during_mtp_stalls_but_window_can_read_zero() {
+        let mut tracker = InferenceTracker::default();
+        for (ts, n) in [(1000, 9), (1500, 31), (2000, 31)] {
+            tracker.slots(&[slot(1, 5166, n)], ts);
+            assert!(tracker.live_snapshot(ts, None).tasks[0].decode_average.is_none());
+        }
+        for ts in [2500, 3000, 3500] {
+            tracker.slots(&[slot(1, 5166, 54)], ts);
+            assert_eq!(tracker.live_snapshot(ts, None).tasks[0].decode_average, Some(30.0));
+        }
+        assert_eq!(tracker.live_snapshot(3500, None).decode.value, Some(0.0));
+    }
+
+    #[test]
+    fn live_gufo_phase_clocks_exclude_cache_and_concurrent_request_averages_stay_individual() {
+        let mut tracker = InferenceTracker::default();
+        tracker.slots(&[slot(1, 0, 0), slot(2, 20, 1)], 1000);
+        tracker.slots(&[SlotObservation { prompt_ms:Some(400.0), ..slot(1, 400, 0) },
+                        SlotObservation { predicted_ms:Some(250.0), ..slot(2,20,11) }], 1500);
+        let fast=tracker.live_snapshot(1500,None);
+        assert_eq!(fast.prefill.value,Some(800.0));
+        assert_eq!(fast.tasks[0].prefill_average,Some(1000.0));
+        assert_eq!(fast.tasks[1].decode_average,Some(44.0));
+        assert!(!fast.tasks[1].decode_average_estimated);
+        assert_eq!(fast.decode.value,Some(20.0));
+        tracker.slots(&[slot(1, 400, 20), slot(2, 20, 50)], 2000);
+        let transition=tracker.live_snapshot(2000,None);
+        assert_eq!(transition.tasks[0].decode.value,None);
+        assert_eq!(transition.decode.state,"partial");
+        tracker.slots(&[slot(1,400,30),slot(2,20,80)],2500);
+        let both=tracker.live_snapshot(2500,None);
+        assert_eq!(both.decode.value, Some(89.0));
+        assert_eq!(both.tasks[0].decode_average, None);
+        assert_ne!(both.tasks[0].decode_average,both.tasks[1].decode_average);
+    }
+
+    #[test]
+    fn live_observed_averages_reset_after_counter_reset_or_idle_period() {
+        let mut tracker=InferenceTracker::default();
+        tracker.slots(&[slot(1,0,10)],1000);
+        tracker.slots(&[slot(1,0,19)],1500);
+        assert_eq!(tracker.live_snapshot(1500,None).tasks[0].decode_average, None);
+        tracker.log(1, 1, LogObservation::Decode {
+            engine_us: None,
+            tokens: 19, average: 17.0, recent: Some(17.0),
+        }, 1500);
+        tracker.slots(&[slot(1,0,1)],2000);
+        assert_eq!(tracker.live_snapshot(2000,None).tasks[0].decode_average, None);
+        assert_eq!(tracker.live_snapshot(2000,None).decode.value, None);
+        tracker.slots(&[slot(1,0,500)],14000);
+        let fresh=tracker.live_snapshot(14000,None);
+        assert_eq!(fresh.decode.value,None);
+        assert_eq!(fresh.tasks[0].decode_average,None);
+        assert_eq!(tracker.live_snapshot(20000,None).decode.value,None);
+        assert!(tracker.live_snapshot(20000, None).tasks.is_empty());
     }
     fn prompt(tokens: u64, ms: f64) -> LogObservation {
         LogObservation::Prefill {
@@ -737,6 +1116,7 @@ mod tests {
             1,
             2,
             LogObservation::Decode {
+                engine_us: None,
                 tokens: 200,
                 average: 42.0,
                 recent: None,
@@ -750,6 +1130,7 @@ mod tests {
             1,
             2,
             LogObservation::Decode {
+                engine_us: None,
                 tokens: 300,
                 average: 40.0,
                 recent: Some(35.0),
@@ -766,6 +1147,7 @@ mod tests {
             0,
             1,
             LogObservation::Decode {
+                engine_us: None,
                 tokens: 100,
                 average: 10.0,
                 recent: Some(10.0),
@@ -781,6 +1163,7 @@ mod tests {
             0,
             1,
             LogObservation::Decode {
+                engine_us: None,
                 tokens: 130,
                 average: 10.0,
                 recent: Some(10.0),
@@ -792,6 +1175,7 @@ mod tests {
             0,
             1,
             LogObservation::Decode {
+                engine_us: None,
                 tokens: 130,
                 average: 10.0,
                 recent: Some(10.0),
