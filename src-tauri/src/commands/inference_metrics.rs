@@ -776,6 +776,24 @@ mod tests {
     }
 
     #[test]
+    fn slot_rate_precedes_the_cumulative_decode_estimate() {
+        let mut tracker = InferenceTracker::default();
+        tracker.slots(&[slot(1, 1000, 0)], 500);
+        tracker.slots(&[slot(1, 1000, 1)], 1000);
+        tracker.slots(&[slot(1, 1000, 6)], 1250);
+        let early = tracker.live_snapshot(1250, None);
+        assert_eq!(early.decode.value, Some(20.0));
+        assert_eq!(early.tasks[0].decode_average, None);
+        assert!(!early.tasks[0].decode_average_estimated);
+
+        tracker.slots(&[slot(1, 1000, 20)], 1950);
+        let ready = tracker.live_snapshot(1950, None);
+        assert_eq!(ready.decode.value, Some(20.0));
+        assert_eq!(ready.tasks[0].decode_average, Some(20.0));
+        assert!(ready.tasks[0].decode_average_estimated);
+    }
+
+    #[test]
     fn live_prefers_fresh_slots_while_canonical_history_retains_its_log_window() {
         let mut tracker = InferenceTracker::default();
         tracker.slots(&[slot(6, 1000, 100)], 3000);

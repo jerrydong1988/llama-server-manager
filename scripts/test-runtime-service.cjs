@@ -597,7 +597,9 @@ async function main() {
     // The display path must work without polling full status or a session DB.
     // A fresh slot observation should cross the bridge in less than a second.
     const checkLive = async (phase, low, high) => {
-      const observed = new Map()
+      const ticks = []
+      let hasAverage = phase !== 'decode'
+      let hasFreshPair = false
       for (let i = 0; i < 28; i++) {
         const packet = await request(endpoint, token, { command: 'live_rates' }, 'pulse-' + phase + i)
         assert.equal(packet.reply?.result, 'live_rates')
@@ -608,17 +610,25 @@ async function main() {
           assert.ok(!('system' in row), 'no system sampler or full status on the rapid path')
           if (phase === 'decode') {
             const task = row.inference.tasks[0]
-            assert.equal(task.decodeAverageEstimated, true)
-            assert.ok(task.decodeAverage > 12 && task.decodeAverage < 28)
+            // Slot deltas are available before the cumulative estimate has
+            // its required 950 ms of decode history. Require both by the deadline.
+            if (task.decodeAverage != null) {
+              assert.equal(task.decodeAverageEstimated, true)
+              assert.ok(task.decodeAverage > low && task.decodeAverage < high)
+              hasAverage = true
+            } else {
+              assert.ok(!task.decodeAverageEstimated && !hasAverage, 'decode estimate disappeared')
+            }
           }
-          observed.set(rate.sampledAt, rate.value)
-          const times = [...observed.keys()]
-          if (times.length > 1 && times.at(-1) - times.at(-2) < 900) break
+          const prior = ticks.at(-1)
+          if (prior != null && rate.sampledAt > prior && rate.sampledAt - prior < 900) hasFreshPair = true
+          if (rate.sampledAt !== prior) ticks.push(rate.sampledAt)
+          if (hasFreshPair && hasAverage) break
         }
         await sleep(180)
       }
-      const ticks = [...observed.keys()]
-      assert.ok(ticks.some((t, i) => i && t > ticks[i - 1] && t - ticks[i - 1] < 900), phase + ' did not get fresh subsecond samples: ' + ticks)
+      assert.ok(hasFreshPair, phase + ' did not get fresh subsecond samples: ' + ticks)
+      assert.ok(hasAverage, 'decode did not report a cumulative estimate: ' + ticks)
     }
     if (!previous) {
       assert.ok(status.reply.payload.capabilities.includes('live_rates_v5'))
