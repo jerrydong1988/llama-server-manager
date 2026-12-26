@@ -1,6 +1,6 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v3.0.0 · Windows / macOS / Linux
+> v3.1.0 · Windows / macOS / Linux
 
 本说明介绍 llama.cpp、Windows Gufo 与 FastFlowLM 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
@@ -701,15 +701,35 @@ Select Prefill speed in Live overview. **By request** plots completed engine wor
 
 「硬件与诊断」的推理详情用短柱表示任务 Prefill，用折线表示 Decode。孤立样本显示为点，两图与请求活动带共用时间轴。大屏的主图显示最近五分钟的汇总吞吐，旁边列出本机 GPU 读数。
 
-近期速度来自连续任务日志或 `/slots` 计数采样，目标窗口约 3 秒，页面注明实际观察窗口和来源；缓存复用 Token 不计入 Prefill。日志的阶段平均只显示在“阶段平均”或请求统计中，`/metrics` 平均值不补成实时曲线。短请求可能没有连续实时样本，完成后仍可查看 Prefill 平均速度和耗时。
+**实时解码**用最近一段时间生成的 Token 数除以该段耗时。**本次请求平均**只计算当前请求的解码阶段，排除排队和预填充。优先使用引擎计时，只有连续计数时显示带 ≈ 的估算值。多个请求同时运行时，实时速度展示实例吞吐，各请求均速分行显示。结束后显示「上次请求平均」。速度保留两位小数，单位为 tok/s。
+
+**实时预填充**只计算新处理的输入 Token，排除缓存复用。分批提交时，短窗口内可能出现零值和峰值。从「预填充速度」进入「任务实时」可核对连续采样。进入解码后优先显示引擎给出的本次预填充均速。llama.cpp 直连时，可用任务起点、引擎时间戳和累计解码计时推算预填充均速。估算值带 ≈，计时不足时先显示已处理的 Token 数。Gufo 等待首个有效解码区间，避免首个 Token 的极短计时放大均速。
+
+**FastFlowLM NPU 和 GPU** 在 Windows 托管的固定单模型聊天实例上，支持输出时间戳的引擎可在流式生成期间显示实时解码速度和本次请求平均速度。直连和路由都可使用，无需开启 `logprobs`。管理器仅为这类实例的子进程请求时间戳，随读随算，不把它们写进服务器日志。空输出和部分特殊 Token 不产生时间戳，因此估算带 ≈。自动选模、多模型、非流式或未提供时间戳的版本可能只显示阶段和完成计时。
+
+根据预填充开始到生成开始的时间，管理器对至少一秒且有明确计数的输入估算 Prefill，累加同一提示的追加批次并排除已有前缀。短提示仅显示已处理的输入量。支持的路由响应若已包含连续的逐 Token 概率记录，仍可据此估算。管理器不会自行开启该参数。请求完成后以引擎最终计时为准。
 
 “采样中”表示尚未形成连续观测；“等待更新”表示旧样本已过期。确认两个阶段均空闲时，活动带显示“已确认空闲”；斜纹表示缺少观测，不代表服务停止。空心点是已上报部分的小计，不与完整吞吐连线。旧历史记录不补零。Embedding/Reranker 输入吞吐不混入生成实例的 Prefill。
 
-无需新增模型参数。保留引擎 INFO 进度日志，或启用 slots API，即可提供观测来源。后台运行时持续采集；重新打开窗口使用后台快照，进程/会话重建则重新建立计数基线，历史日志重放不会产生实时速度。槽位查询有超时限制、不会重叠：活跃时约每秒一次，空闲时约每 5 秒一次；GPU 指标和 SQLite 采样保持原有周期。
+**Gufo 任务实时速度** 优先用各槽位新增的 Token 数除以该任务对应阶段的引擎耗时增量，再汇总并发吞吐。只有计时有效时才标注「引擎计时」。显示的秒数是计算窗口，通常约 1 秒。计时缺失或回退时改用槽位观测间隔，重新建立基线。按请求完成均速和实例累计计数仍分别显示。
+
+**llama.cpp 直连**在 `/slots` 提供与当前任务计数一致的 `timings` 时，使用引擎计时差计算近期速度，并优先显示引擎报告的本次解码均速和预填充均速。缺少计时时，近期速度按槽位计数和观测间隔计算，标为「槽位采样」。
+
+总览、性能监控或大屏可见时，llama.cpp 和 Gufo 活跃槽位最快约每 250 毫秒采一次。响应变慢时退至 500 毫秒或暂缓加采。可分别设置管理器进程环境变量 `LSM_LLAMA_LIVE_INTERVAL_MS=500` 或 `LSM_GUFO_LIVE_INTERVAL_MS=500`，在实例停止时重启后台以限制采样频率。历史曲线仍使用约 3 秒的常规窗口，GPU 采样和 SQLite 写入周期保持不变。
 
 In Hardware & diagnostics, inference details plot task Prefill as bars and Decode as a line. Isolated observations appear as points. The two series share a timeline with the request activity strip. The wall’s main chart shows five minutes of fleet throughput beside the host GPU readings.
 
-Sampling, stale, unavailable, partial coverage, and observed zero are distinct states. Missing historical fields remain gaps. Background snapshots survive GUI reconnection; restarted processes establish fresh counter baselines, and replayed logs cannot manufacture live rates. Slot requests are bounded and serialized (about one second while active, five seconds while idle); GPU and SQLite sampling retain their existing cadence. No additional model parameter is required; INFO progress logs or the slots API provide observations.
+**Live decode** measures recent output. **Request avg** covers the current request’s decode phase, excluding queue and prefill time. Concurrent requests have separate averages. After completion the label changes to **Last request avg**. **Live prefill** excludes cached tokens. Batched work can cause brief peaks and zeros. Direct llama.cpp connections can use task timestamps and cumulative decode timings to estimate the completed prefill phase. While timing is unavailable, the display can show the processed input count. Gufo waits for a meaningful decode interval after the first token. Rates use two decimal places in tok/s. The ≈ symbol marks estimates.
+
+**FastFlowLM NPU and GPU** can show live and average decode speed for direct and routed streaming chat without `logprobs`. On Windows, the manager requests output timestamps from supported fixed single-model chat child processes and consumes them in memory before server log storage. Silent special tokens can affect these estimates, marked ≈. Automatic model selection, multiple models, non-streaming requests and builds without timestamps may only report phases and final rates.
+
+Prefill estimates use phase boundaries at least a second apart and new input tokens, adding chunks within a prompt and excluding previously cached prefixes. Short prompts can show processed input counts. Continuous token log probabilities already present in routed responses can also provide estimates. The manager never enables `logprobs` itself. Completed requests use engine timings.
+
+**Gufo live tasks** use token and engine time differences for each phase before summing concurrent rates. The calculation window is typically one second. Missing or reset clocks fall back to observation intervals.
+
+**Direct llama.cpp** uses engine time differences when `/slots` includes `timings` matching the task counters. The engine also supplies request decode and prefill averages. Without these clocks, recent rates use slot counters and observation intervals, labeled “Slot sampling”.
+
+Visible monitoring views can sample active llama.cpp and Gufo slots about every 250 ms. Slow probes back off to 500 ms or pause. To cap the rate, set `LSM_LLAMA_LIVE_INTERVAL_MS=500` or `LSM_GUFO_LIVE_INTERVAL_MS=500` in the manager environment and restart the idle runtime. Charts retain the regular window of about three seconds. GPU sampling and SQLite writes keep their existing cadence.
 
 ---
 
