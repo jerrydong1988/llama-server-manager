@@ -437,7 +437,7 @@ fn ensure_desktop_tray(app: &tauri::AppHandle) -> Result<(), tauri::Error> {
         .item(&show).item(&quit).build()?;
 
     let tray_builder = TrayIconBuilder::with_id(DESKTOP_TRAY_ID)
-        .icon(tray_icon_image()?)
+        .icon_templated(tray_icon_image()?)
         .menu(&menu)
         .on_menu_event(|app, event| {
             match event.id().as_ref() {
@@ -472,8 +472,6 @@ fn ensure_desktop_tray(app: &tauri::AppHandle) -> Result<(), tauri::Error> {
                 let _ = restore_main_window(app);
             }
         });
-    #[cfg(target_os = "macos")]
-    let tray_builder = tray_builder.icon_as_template(true);
     tray_builder.build(app)?;
     Ok(())
 }
