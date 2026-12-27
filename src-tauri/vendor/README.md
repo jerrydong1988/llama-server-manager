@@ -1,4 +1,24 @@
-# Security backports for the Tauri 2 / GTK3 ABI
+# Local dependency patches
+
+## Linux single-instance transport (2026-12-27)
+
+The application selects the local `tauri-plugin-single-instance 2.4.2` via a direct
+path dependency. Its source and licenses come from the published crate
+(SHA-256 `5c8f29386f5e9fdc699182388a33ee80a56de436d91b67459e86afef426282af`).
+The published Linux dependency requires zbus 5.9, which cannot resolve the
+[RUSTSEC-2026-0724 fix](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0724.md)
+in zbus 6.9.0. This copy uses zbus 6.9 or a compatible later release and
+Tauri's Tokio runtime for name acquisition, forwarding and release. It preserves
+the existing interface, method, arguments and valid bus names. A trailing data
+directory identifier starting with a digit gets an underscore on D-Bus only.
+The Windows and macOS implementations are unchanged. No audit exception was added.
+
+Remove this local copy and its policy check once a compatible upstream
+[plugin release](https://github.com/tauri-apps/plugins-workspace/issues/3716)
+supports patched zbus and the isolated-profile bus name case. Verify both
+Linux architectures and check the entire lockfile for obsolete versions.
+
+## Security backports for the Tauri 2 / GTK3 ABI
 
 These four packages are copied from the immutable crates.io releases named by
 their directory. Their original source, tests and licenses are retained. Cargo's

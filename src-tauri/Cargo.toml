@@ -20,7 +20,7 @@ tauri = { version = "2.11", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2.7"
 tauri-plugin-process = "2.3"
 tauri-plugin-shell = "2.3"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance-2.4.2" }
 # Windows updates use raw EXE/MSI payloads; Linux archive updates are suspended.
 # Avoid the unused legacy ZIP extractor. macOS TAR.GZ support is unconditional.
 tauri-plugin-updater = { version = "2.10", default-features = false, features = ["rustls-tls"] }
