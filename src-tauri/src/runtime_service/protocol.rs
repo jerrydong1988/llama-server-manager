@@ -99,6 +99,10 @@ pub enum RuntimeCommand {
     StartInstance {
         spec: Box<RuntimeLaunchSpec>,
     },
+    StopIdleInstance {
+        instance_id: String,
+        guard: crate::commands::server::service_ops::IdleGuard,
+    },
     StopInstance {
         instance_id: String,
     },

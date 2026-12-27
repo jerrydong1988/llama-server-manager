@@ -1,6 +1,7 @@
 mod launch_plan;
 
 use launch_plan::{LaunchPlan, LaunchPurpose};
+pub(crate) mod service_ops;
 use crate::checkpoint::{
     evaluate_checkpoint_eligibility, CheckpointEligibility,
     CheckpointEligibilityContext, CheckpointFingerprint, CheckpointReasonCode,
@@ -1914,7 +1915,10 @@ fn prepare_launch_checked(
         if !config.model_extra_files.is_empty() || config.hip_no_pinned {
             return Err(AppError::new("LLAMA_ENGINE_REQUIRED", "附加 GGUF 和 HIP 兼容开关需要 llama.cpp 引擎。", false));
         }
-        return crate::gufo::prepare(config, engine_path).map(|(config, command)| (config, ModelWorkload::Inference, command));
+        let workload = if config.reranking { ModelWorkload::Reranker } else if config.embedding {
+            ModelWorkload::Embedding
+        } else { ModelWorkload::Inference };
+        return crate::gufo::prepare(config, engine_path).map(|(config, command)| (config, workload, command));
     }
     if uses_manual_command(&config) {
         prepare_manual_launch(config, engine_path)
@@ -4404,8 +4408,23 @@ async fn stop_server_impl(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let Some(ri) = state.running.lock().unwrap().get(&instance_id).cloned() else {
-        return Ok(());
+    stop_owned_server(instance_id, state, app, None).await
+}
+
+async fn stop_owned_server(
+    instance_id: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    guard: Option<service_ops::IdleGuard>,
+) -> Result<(), String> {
+    let ri = if guard.is_some() {
+        state.running.lock().unwrap().get(&instance_id).cloned().ok_or("Instance already stopped")?
+    } else {
+        // Manual stop also synchronizes deletion of an already stopped instance.
+        let Some(ri) = state.running.lock().unwrap().get(&instance_id).cloned() else {
+            return Ok(());
+        };
+        ri
     };
     let process = ri.process();
     let runtime_managed = state
@@ -4414,8 +4433,20 @@ async fn stop_server_impl(
         .unwrap()
         .get(&instance_id)
         == Some(&process);
+    // Keep the router lease through the existing stop/checkpoint path. The independent
+    // runtime acquires a second lease on its own router under its lifecycle lock.
+    let _lease = if let Some(expected) = guard.clone() {
+        let router = state.proxy_router_runtime.lock().unwrap().clone();
+        let run = ri.clone();
+        tokio::task::spawn_blocking(move || service_ops::final_idle_check(&run, &expected, router))
+            .await.map_err(|e| e.to_string())??
+    } else { None };
     if crate::runtime_service::manages_instances() && runtime_managed {
-        crate::runtime_service::stop_instance(instance_id.clone()).await?;
+        if let Some(expected) = guard {
+            crate::runtime_service::stop_idle_instance(instance_id.clone(), expected).await?;
+        } else {
+            crate::runtime_service::stop_instance(instance_id.clone()).await?;
+        }
         crate::runtime_service::instance_ownership_changed();
         let removed = {
             let mut running = state.running.lock().unwrap();
@@ -5699,8 +5730,8 @@ fn observe_inference_line(
         if let Some(complete) = super::live_rates::Completion::gufo(line) {
             super::monitoring::live_completion(instance_id, session_id, complete);
         }
-        if let (Some(session), Some(record)) = (session_id, crate::commands::prefill::GufoCompletion::parse(line)) {
-            if let Err(error) = crate::commands::telemetry::record_gufo_prefill(session, record) {
+        if let (Some(session), Some(record)) = (session_id, super::gufo_requests::parse(line)) {
+            if let Err(error) = crate::commands::telemetry::record_gufo_prefill(session, Box::new(record)) {
                 eprintln!("Failed to record Gufo Prefill: {error}");
             }
         }

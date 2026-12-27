@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VECTOR_SCHEMA_VERSION: i64 = 9;
 const PREFILL_SCHEMA_VERSION: i64 = 10;
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const VECTOR_RATE_WINDOW_MS: i64 = 60_000;
 const TELEMETRY_WRITE_QUEUE_CAPACITY: usize = 4_096;
 const TELEMETRY_WRITE_BATCH_SIZE: usize = 128;
@@ -220,6 +220,7 @@ pub struct RecentVectorActivity {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetrySessionDetail {
+    pub gufo_requests: Vec<super::gufo_requests::NativeRequest>,
     pub samples: Vec<TelemetrySampleSummary>,
     pub requests: Vec<InferenceRequestSummary>,
     pub vector_activity: Vec<RecentVectorActivity>,
@@ -323,7 +324,7 @@ enum TelemetryWrite {
         completed_at: i64,
         record: InferenceRequestRecord,
     },
-    GufoPrefill { session_id: String, timestamp: i64, record: super::prefill::GufoCompletion },
+    GufoPrefill { session_id: String, timestamp: i64, record: Box<super::gufo_requests::Completed> },
     Proxy {
         session_id: String,
         completed_at: i64,
@@ -644,6 +645,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     }
     // v10 shipped both with and without gufo_speculative_requests. Ensure the
     // tables on every initialization, just like the core telemetry tables.
+    super::gufo_requests::init(&tx).map_err(|e| e.to_string())?;
     super::prefill::init_schema(&tx).map_err(|e| format!("无法初始化 Gufo 遥测表: {e}"))?;
     if stored_version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -1129,7 +1131,7 @@ fn apply_telemetry_write(conn: &Connection, write: &TelemetryWrite) -> Result<()
                 params![inference]).map_err(|e| format!("failed to save inference throughput: {e}"))?;
             Ok(())
         }
-        TelemetryWrite::GufoPrefill { session_id, timestamp, record } => super::prefill::insert_gufo(conn, session_id, *timestamp, record).map_err(|e| e.to_string()),
+        TelemetryWrite::GufoPrefill { session_id, timestamp, record } => super::gufo_requests::insert(conn, session_id, *timestamp, record).map_err(|e| e.to_string()),
         TelemetryWrite::Inference {
             session_id,
             completed_at,
@@ -1248,7 +1250,7 @@ fn insert_metric_sample(
 
 pub(super) fn record_gufo_prefill(
     session_id: &str,
-    record: super::prefill::GufoCompletion,
+    record: Box<super::gufo_requests::Completed>,
 ) -> Result<(), String> {
     enqueue_telemetry(TelemetryWrite::GufoPrefill {
         session_id: session_id.into(),
@@ -1675,6 +1677,7 @@ pub async fn get_telemetry_session_detail(
         let context_usage = latest_slot_context(&conn, &session_id).map_err(|e| e.to_string())?;
         let diagnostics = query_session_diagnostics_with_analysis(&conn, &session_id, &analysis)?;
         Ok(TelemetrySessionDetail {
+            gufo_requests: super::gufo_requests::recent(&conn, &session_id, request_limit).map_err(|e| e.to_string())?,
             samples,
             requests,
             vector_activity,
@@ -1805,6 +1808,7 @@ fn prune_connection(conn: &mut Connection, before: i64) -> Result<u32, String> {
         ("slot_snapshots", "ts"),
         ("inference_requests", "completed_at"),
         ("gufo_prefill_requests", "completed_at"),
+        ("gufo_request_details", "completed_at"),
         ("vector_activity_events", "completed_at"),
     ] {
         affected += tx

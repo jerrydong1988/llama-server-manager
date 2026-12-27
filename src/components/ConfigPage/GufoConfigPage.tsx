@@ -1,3 +1,9 @@
+import { cancelPlan, planFor, runPlan, useExecution } from '../../servicePlans'
+import { operationCopy } from '../../i18n/operationCopy'
+import { GufoReview } from './GufoReview'
+import { GufoAssets } from './GufoAssets'
+import { serviceCopy } from '../../i18n/serviceTools'
+import { invokeApp as invoke } from '../../lib/ipc'
 import { ConfigInstanceTitle } from './ConfigInstanceTitle'
 import { EngineParameterSearch } from './ParameterSearch'
 import { useId, useState, type ReactNode } from 'react'
@@ -30,6 +36,7 @@ function GufoSection({ id, title, children }: { id: string; title: string; child
 export function GufoConfigPage({ instance }: { instance: Instance }) {
   const { lang } = useI18n()
   const copy = gufoCopy(lang)
+  const service = serviceCopy(lang)
   const labels = getConfigPageLabels(lang)
   const saveShortcut = useConfigSaveShortcut()
   const id = useId()
@@ -51,6 +58,9 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const draftTokensIgnored = engine?.capabilities?.status === 'detected'
     ? engine.capabilities.gufoDraftTokensIgnored ?? undefined : undefined
   const providers = engine?.capabilities?.gufoProviders ?? []
+  const role = local.reranking ? 'rerank' : local.embedding ? 'embedding' : 'llm'
+  const vector = role !== 'llm'
+  const flags = engine?.capabilities?.gufoServiceFlags
   const family = local.gufo.model_family
   const families: Array<[string, string]> = [['qwen38_flash_next', 'Qwen3.8-Flash-Next'], ['qwen38_27b', 'Qwen3.8-27B']]
   for (const [key, provider, title] of [
@@ -66,7 +76,12 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     if (family === 'qwen38_flash_next' || family === 'qwen4_35b_a3b') modes.push(['mtp', 'MTP'])
     modes.push(['dflash2', 'DFlash2'])
   }
-  const running = instance.status === 'running'
+  const active = instance.status === 'running'
+  const [editingPid,setEditingPid] = useState<string>()
+  const generation = instance.id + '/' + instance.pid + '/' + instance.startTime
+  const operation = operationCopy(lang)
+  const execution = useExecution()
+  const running = active && editingPid !== generation
   const reasoningBudget = local.gufo.reasoning_budget ?? -1
   const flashNext = local.gufo.model_family === 'qwen38_flash_next'
   const nativeContext = flashNext ? models.find(model => model.path === local.model_path)?.context_length : undefined
@@ -122,10 +137,6 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <span className="font-medium leading-5">{label}</span>
       <SelectInput id={`${id}-${key}`} value={String(local.gufo[key])} onChange={event => {
         const value = event.target.value
-        if (key === 'model_family' && value === 'nemochonk_nano') {
-          edit({ mmproj_path: '', gufo: { ...local.gufo, model_family: value, speculative: 'off', enable_yarn: false, sessions: 1, stream_experts: null, expert_cache_mib: null } })
-          return
-        }
         set('gufo', { ...local.gufo, [key]: value, ...(key === 'model_family' ? { speculative: 'off', enable_yarn: false, sessions: 1, stream_experts: null, expert_cache_mib: null } : {}) })
       }} className="w-full">
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -149,16 +160,16 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const validate = async (persist: boolean) => {
     if (saving.current || running) return
     if (!engine) { setError(copy.missing); return }
-    if (nativeContext && engine.capabilities?.status === 'detected' && engine.capabilities.supportedFlags.includes('--enable-yarn')
+    if (!vector && nativeContext && engine.capabilities?.status === 'detected' && engine.capabilities.supportedFlags.includes('--enable-yarn')
       && Boolean(local.gufo.enable_yarn) !== (local.ctx_size > nativeContext)) {
       setError(copy.yarnContextInvalid(nativeContext)); return
     }
-    if (!Number.isSafeInteger(reasoningBudget) || reasoningBudget < -1) { setError(copy.reasoningBudgetInvalid); return }
+    if (!vector && (!Number.isSafeInteger(reasoningBudget) || reasoningBudget < -1)) { setError(copy.reasoningBudgetInvalid); return }
     saving.current = true; draft.setSaveStage('validating'); setBusy(true); setError(''); setSaved(false)
     const store = useAppStore.getState()
     const previous = store.instances.find(item => item.id === instance.id)?.config
     try {
-      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 5) await store.probeEngineCapabilities(engine.id)
+      if (draftTokensIgnored === undefined || (engine.capabilities?.reportedDefaultsVersion ?? 0) < 6) await store.probeEngineCapabilities(engine.id)
       const preview = await store.generateCommand(local, engine.exe)
       setCommand(preview.command.map((arg, index, all) => all[index - 1] === '--api-key' ? '"***"' : JSON.stringify(arg)).join(' '))
       if (!persist) return
@@ -180,7 +191,19 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     } catch (cause) { setError(String(cause)) }
     finally { saving.current = false; draft.setSaveStage(null); setBusy(false) }
   }
-  saveShortcut.current = () => validate(true)
+  async function reloadWhenIdle(){
+    if (!active || running || execution.busy || saving.current) return
+    setBusy(true); saving.current=true; draft.setSaveStage('validating'); setError('')
+    try {
+      const steps=planFor(useAppStore.getState().instances,{[instance.id]:'on'},instance.id)
+      const ok=await runPlan(steps,lang,0,{
+        config:local, saved:c=>draft.setBaseline(c,local),
+      })
+      if(ok){setSaved(true);setEditingPid(undefined)}
+      else setError(useExecution.getState().message)
+    }finally{saving.current=false;draft.setSaveStage(null);setBusy(false)}
+  }
+  saveShortcut.current = () => validate(!active)
   const changed = !isEqualValue(local, draft.baseline ?? instance.config)
   const sampling: Array<[keyof InstanceConfig, string]> = [
     ['temp', copy.temperature], ['top_k', copy.topK], ['top_p', copy.topP], ['min_p', copy.minP],
@@ -198,19 +221,55 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
         {changed && <span role="status" className="text-xs text-ui-warn">{labels.unsavedChanges}</span>}
         <BackToInstancesButton disabled={busy} />
         <Button size="toolbar" icon={<Eye size={16}/>} disabled={busy || running || !engine} onClick={() => void validate(false)}>{copy.preview}</Button>
+        {active && !running ? <Button size="toolbar" variant="primary" disabled={busy || execution.busy || !changed || !engine}
+          onClick={() => void reloadWhenIdle()}>{operation.schedule}</Button> :
         <Button size="toolbar" variant="primary" icon={busy ? <LoaderCircle size={16} className="animate-spin"/> : <Save size={16}/>}
-          disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>
+          disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>}
       </div>
     </header>
     <EngineParameterSearch labels={labels} />
     {error && <p role="alert" className="break-words text-sm text-ui-danger">{error}</p>}
     {saved && <p role="status" className="text-sm text-ui-positive">{copy.saved}</p>}
     {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-4 text-xs text-ui-ink">{command}</pre>}
-    {running && <p role="status" className="text-sm text-ui-warn">{copy.running}</p>}
+    {running && <div className="flex flex-wrap items-center gap-3 text-sm text-ui-warn"><p role="status">{copy.running}</p>
+      {!vector && <Button size="sm" disabled={busy || execution.busy} onClick={()=>setEditingPid(generation)}>{operation.editRunning}</Button>}</div>}
+    {active && !running && <p className="text-sm text-ui-warn">{operation.draftRunning}</p>}
+    {execution.busy && <div role="status" className="flex items-center gap-2 text-xs">{execution.message}
+      <Button size="sm" onClick={cancelPlan}>{operation.cancel}</Button></div>}
     <Surface>
-      <fieldset data-engine-editor disabled={busy || running} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
+      <fieldset data-engine-editor disabled={busy || running || execution.busy} className="min-w-0 divide-y divide-ui-line disabled:opacity-60">
+        <GufoSection id={`${id}-role`} title={service.role}>
+          <div className="flex flex-wrap items-center gap-3">
+            <SelectInput aria-label={service.role} value={role} onChange={e => {
+              const next = e.target.value
+              if (next !== 'llm' && local.api_key) { setError(service.clearKey); return }
+              edit({ embedding: next !== 'llm', reranking: next === 'rerank', model_path: '', mmproj_path: '',
+                gufo: { ...local.gufo, speculative: 'off', enable_yarn: false, sessions: 1 } })
+            }}>
+              <option value="llm">{service.text}</option>
+              {(['embedding', 'rerank'] as const).map(r => <option key={r} disabled={!flags?.[r]} value={r}>{service[r]}</option>)}
+            </SelectInput>
+            <Button size="sm" onClick={() => void probeDraftPolicy()} disabled={!engine || busy}>{service.needProbe}</Button>
+          </div>
+        </GufoSection>
+        <GufoReview config={local} edit={edit} lang={lang} />
+        {vector ? <GufoSection id={`${id}-directory`} title={service.dir}>
+          <p className="text-sm text-ui-muted">{service.vectorHint}</p>
+          {!flags?.[role] && <p className="text-sm text-ui-warn">{service.noEvidence}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <TextInput className="min-w-0 flex-1" aria-label={service.dir} value={local.model_path} onChange={e => set('model_path',e.target.value)} />
+            <Button size="sm" onClick={async () => {
+              try {
+                const dir = await invoke<string | null>('pick_authorized_directory', { purpose: 'model' })
+                if (dir && !saving.current) set('model_path', dir)
+              } catch (cause) { setError(String(cause)) }
+            }}>{service.browse}</Button>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-3">{field('alias', copy.alias)}{field('port', copy.port, true)}{gufoField('startup_timeout_seconds', copy.timeout, true)}</div>
+        </GufoSection> : <>
         <GufoSection id={`${id}-files`} title={copy.filesSection}>
-          {pathField('model_path')}{family !== 'nemochonk_nano' && pathField('mmproj_path')}
+          {pathField('model_path')}{pathField('mmproj_path')}
+          <GufoAssets config={local} models={models} lang={lang} edit={edit} />
         </GufoSection>
         <GufoSection id={`${id}-service`} title={copy.serviceSection}>
           <div className="grid items-end gap-4 sm:grid-cols-3">
@@ -218,12 +277,13 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             {field('port', copy.port, true)}
             <label className="grid gap-2 text-sm">{copy.sessions}
               <SelectInput value={String(local.gufo.sessions)} onChange={e => gufo('sessions', Number(e.target.value))}>
-                <option value="1">1</option>{(flashNext || family === 'qwen4_35b_a3b') && <option value="2">2</option>}
+                <option value="1">1</option>{(flashNext || ['qwen4_35b_a3b','qwen38_27b','inkling2'].includes(family)) && <option value="2">2</option>}
               </SelectInput>
             </label>
             {field('ctx_size', copy.context, true)}{field('n_predict', copy.maxTokens, true)}
             {gufoField('startup_timeout_seconds', copy.timeout, true)}
           </div>
+          {local.gufo.sessions === 2 && ['qwen38_27b','inkling2'].includes(family) && <p className="text-xs text-ui-warn">{service.experimental}</p>}
           {family === 'qwen4_35b_a3b' && <Button size="sm" variant="secondary" title={copy.native1MHint}
             className="min-h-9 aria-pressed:border-ui-focus"
             aria-pressed={local.ctx_size === QWEN4_NATIVE_CONTEXT && !local.gufo.enable_yarn}
@@ -315,6 +375,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             onChange={e => gufo('inherit_sampling', e.target.checked)} />{copy.inheritSampling}</label>
             {!local.gufo.inherit_sampling && sampling.map(([key, label]) => field(key, label, true))}</div>
         </details>
+        </>}
       </fieldset>
       <p className="border-t border-ui-line px-5 py-3 text-xs leading-5 text-ui-muted">{copy.scope}</p>
     </Surface>
@@ -328,7 +389,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
         setPickerTarget(null)
         const current = useAppStore.getState().instances.find(item => item.id === instance.id)
         if (saving.current) return
-        if (current?.status === 'running' || !current) { setError(copy.running); return }
+        if (!current || (current.status === 'running' && editingPid !== current.id + '/' + current.pid + '/' + current.startTime)) { setError(copy.running); return }
         setPath(pickerTarget, model.path)
       }}
       onClose={() => setPickerTarget(null)}

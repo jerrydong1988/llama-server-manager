@@ -16,7 +16,7 @@ const MAX_PROBE_STREAM_BYTES: usize = 512 * 1024;
 const MIN_CONFIDENT_FLAG_COUNT: usize = 10;
 // Revision 3 also records the per-option KV type enums from --help.
 pub(crate) const REPORTED_DEFAULTS_VERSION: u8 = 4;
-const GUFO_HELP_VERSION: u8 = 5; // Includes declarations from both serve and serve llm.
+const GUFO_HELP_VERSION: u8 = 6; // Per-service flags and structured provider discovery.
 const CONTEXT_CHECKPOINT_HELP_MARKER: &str = "path to save slot kv cache and context checkpoints";
 #[cfg(test)]
 #[path = "engine_capabilities_b12469_tests.rs"]
@@ -867,12 +867,34 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
     let flm = engine.kind == crate::gufo::EngineKind::FastFlowLm;
     let version_output = if flm { run_bounded_args(&engine.exe, &["version", "--json"]) } else { run_bounded(&engine.exe, "--version") };
     let is_gufo = engine.kind == crate::gufo::EngineKind::Gufo;
+    let mut gufo_service_flags = std::collections::BTreeMap::new();
+    let mut gufo_providers = Vec::new();
     let help_output = if is_gufo {
         let mut llm = run_bounded_args(&engine.exe, &["serve", "llm", "--help"]);
         if !llm.timed_out && llm.error.is_none() {
             let server = run_bounded_args(&engine.exe, &["serve", "--help"]);
             llm.timed_out = server.timed_out;
             llm.error = server.error;
+            gufo_providers = crate::gufo::available_providers(None, &version_output.text);
+            if gufo_providers.is_empty() {
+                let probe = run_bounded_args(&engine.exe, &["diagnose", "--section", "extensions", "--json"]);
+                if !probe.timed_out && probe.error.is_none() {
+                    let json = serde_json::from_str::<serde_json::Value>(probe.text.trim()).ok();
+                    gufo_providers = crate::gufo::available_providers(json.as_ref(), &version_output.text);
+                }
+            }
+            for (role, provider) in crate::gufo::VECTOR_ROLES {
+                if gufo_providers.iter().any(|id| id == provider)
+                    && server.text.lines().any(|line| line.split_whitespace().next() == Some(role)) {
+                    let sub = run_bounded_args(&engine.exe, &["serve", role, "--help"]);
+                    if !sub.timed_out && sub.error.is_none() {
+                        let flags = crate::gufo::help_flags(&sub.text);
+                        if flags.iter().any(|s| s == "--model") {
+                            gufo_service_flags.insert(role.to_string(), flags);
+                        }
+                    }
+                }
+            }
             llm.text.push('\n');
             llm.text.push_str(&server.text);
         }
@@ -963,9 +985,8 @@ fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
         ui_agent_ignored: !is_gufo && help_output.text.lines().any(|line|
             declared_flags(line).iter().any(|flag| flag == "--ui-agent")
                 && line.to_ascii_lowercase().contains("deprecated and ignored")),
-        gufo_providers: if is_gufo { version_output.text.lines().filter_map(|line|
-            line.trim().strip_prefix("provider ")?.strip_suffix(": available").map(str::to_owned)
-        ).collect() } else { Vec::new() },
+        gufo_providers,
+        gufo_service_flags,
         gufo_draft_tokens_ignored: (engine.kind == crate::gufo::EngineKind::Gufo)
             .then(|| crate::gufo::draft_tokens_ignored(&help_output.text)),
         reported_defaults,

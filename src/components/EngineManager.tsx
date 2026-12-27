@@ -1,3 +1,4 @@
+import { EngineImpact } from './EngineImpact'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Cpu, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, ShieldCheck, Star, Trash2 } from 'lucide-react'
 import { confirm, message } from '@tauri-apps/plugin-dialog'
@@ -299,6 +300,7 @@ const EngineManager = () => {
         </div>
       </div>
 
+      <EngineImpact />
       {scanError && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-ui-warn">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

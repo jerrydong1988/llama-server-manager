@@ -233,6 +233,11 @@ fn normalize_for_vector_workload(
 }
 
 pub fn normalize_for_launch(mut config: InstanceConfig) -> VectorNormalization {
+    if crate::gufo::is_gufo(&config) {
+        let workload = if config.reranking { ModelWorkload::Reranker }
+            else if config.embedding { ModelWorkload::Embedding } else { ModelWorkload::Inference };
+        return VectorNormalization { config, workload };
+    }
     if crate::fastflowlm::is_flm(&config) {
         let workload = match config.fastflowlm.primary_role.as_str() {
             "embedding" => ModelWorkload::Embedding,

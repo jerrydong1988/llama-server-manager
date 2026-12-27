@@ -44,6 +44,7 @@ pub(crate) struct TargetHealthSnapshot {
 
 #[derive(Debug, Clone)]
 struct TargetRuntime {
+    idle_lease: bool,
     identity: Arc<()>,
     ready: bool,
     consecutive_failures: u32,
@@ -59,6 +60,7 @@ struct TargetRuntime {
 impl Default for TargetRuntime {
     fn default() -> Self {
         Self {
+            idle_lease: false,
             identity: Arc::new(()),
             // A running process is provisionally eligible until the first active probe.
             ready: true,
@@ -111,6 +113,20 @@ struct RouterMetrics {
     completed_requests: AtomicU64,
     duration_sum_ms: AtomicU64,
     latency_buckets: Mutex<[u64; LATENCY_BUCKETS_MS.len()]>,
+}
+
+pub(crate) struct IdleLease {
+    router: Arc<RouterRuntime>,
+    identity: Arc<()>,
+    id: String,
+}
+
+impl Drop for IdleLease {
+    fn drop(&mut self) {
+        if let Some(target) = self.router.targets.lock().unwrap().get_mut(&self.id) {
+            if Arc::ptr_eq(&target.identity, &self.identity) { target.idle_lease = false; }
+        }
+    }
 }
 
 pub(crate) struct RouterRuntime {
@@ -315,6 +331,14 @@ impl RouterRuntime {
         self.select_target_locked(&targets, candidates, strategy, routing_key)
     }
 
+    pub(crate) fn try_idle_lease(self: &Arc<Self>, id: &str) -> Result<IdleLease, String> {
+        let mut targets = self.targets.lock().unwrap();
+        let target = targets.entry(id.to_owned()).or_default();
+        if target.active_requests != 0 || target.idle_lease { return Err("Router target is busy".into()); }
+        target.idle_lease = true;
+        Ok(IdleLease { router: self.clone(), id: id.to_owned(), identity: target.identity.clone() })
+    }
+
     fn select_target_locked(
         &self,
         targets: &HashMap<String, TargetRuntime>,
@@ -328,7 +352,7 @@ impl RouterRuntime {
             .filter(|candidate| {
                 let state = targets.get(&candidate.instance_id);
                 let circuit_open =
-                    state.is_some_and(|state| state.circuit_open_until_ms > now || !state.ready);
+                    state.is_some_and(|state| state.idle_lease || state.circuit_open_until_ms > now || !state.ready);
                 let active = state.map(|state| state.active_requests).unwrap_or(0);
                 let at_capacity = candidate.max_concurrent_requests > 0
                     && active >= candidate.max_concurrent_requests as usize;
@@ -431,6 +455,7 @@ impl RouterRuntime {
     ) -> Option<TargetRequestPermit> {
         let mut targets = self.targets.lock().unwrap();
         let target = targets.entry(candidate.instance_id.clone()).or_default();
+        if target.idle_lease { return None; }
         if candidate.max_concurrent_requests > 0
             && target.active_requests >= candidate.max_concurrent_requests as usize
         {
@@ -674,6 +699,23 @@ impl RouterRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_lease_rechecks_in_flight_and_releases_on_cancel() {
+        let router = Arc::new(RouterRuntime::default());
+        let target = RoutingCandidate {
+            instance_id: "waiting".into(), priority: 0, weight: 1, max_concurrent_requests: 0,
+        };
+        let candidates = std::slice::from_ref(&target);
+        let (_, active) = router.select_and_acquire_target(candidates, "priorityFailover", "test").unwrap();
+        assert!(router.try_idle_lease("waiting").is_err());
+        drop(active);
+        let guard = router.try_idle_lease("waiting").unwrap();
+        assert!(router.acquire_target(&target).is_none());
+        assert!(router.select_and_acquire_target(candidates, "priorityFailover", "test").is_err());
+        drop(guard);
+        assert!(router.select_and_acquire_target(candidates, "priorityFailover", "test").is_ok());
+    }
 
     #[test]
     fn stale_target_permit_cannot_release_capacity_of_a_recreated_target() {

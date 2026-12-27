@@ -19,6 +19,10 @@ pub struct ModelCapabilities {
     #[serde(default)]
     pub mtp_layers: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_bytes_per_token_f16: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_mtp_tensor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_swa: Option<bool>,
     #[serde(default)]
     pub is_vision_model: bool,
@@ -284,6 +288,8 @@ pub struct EngineCapabilities {
     #[serde(default)]
     pub gufo_providers: Vec<String>,
     #[serde(default)]
+    pub gufo_service_flags: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub reported_defaults: HashMap<String, String>,
     #[serde(default)]
     pub reported_defaults_version: u8,
@@ -328,6 +334,7 @@ impl Default for EngineCapabilities {
             gufo_draft_tokens_ignored: None,
             ui_agent_ignored: false,
             gufo_providers: Vec::new(),
+            gufo_service_flags: Default::default(),
             reported_defaults: HashMap::new(),
             reported_defaults_version: 0,
             speculative_types: Vec::new(),

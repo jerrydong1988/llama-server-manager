@@ -73,6 +73,14 @@ pub fn set_data_dir_override(path: PathBuf) -> Result<(), String> {
         .map_err(|_| "runtime data directory override was already configured".to_string())
 }
 
+/// On-demand tensor index inspection. Inventory scans keep their header-only budget.
+pub(crate) fn inspect_gufo_model(path:&Path) -> Result<GgufMetadataSummary,String> {
+    let source = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let length = source.metadata().map_err(|e| e.to_string())?.len();
+    let mut reader = GgufReader::new(source,length);
+    parse_gguf_with_layout(path,&mut reader,&mut GgufLayout::default(),true)
+}
+
 pub fn parse_gguf_metadata(path: &Path) -> Result<GgufMetadataSummary, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}", e))?;
     let file_size = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -153,6 +161,7 @@ fn parse_gguf_with_layout<R: Read + Seek>(
     let mut context_length: Option<u32> = None;
     let mut file_type: Option<u32> = None;
     let mut mtp_layers: Option<u32> = None;
+    let mut shape = std::collections::BTreeMap::<String,u32>::new();
     let mut has_swa: Option<bool> = None;
     let mut general_type: Option<String> = None;
     let mut model_name: Option<String> = None;
@@ -234,6 +243,12 @@ fn parse_gguf_with_layout<R: Read + Seek>(
             }
             4 => {
                 let value = read_u32(file)?;
+                // Keep only the unsigned architecture dimensions, never tensor data.
+                if ["block_count", "embedding_length", "attention.head_count", "attention.head_count_kv",
+                    "attention.key_length", "attention.value_length", "full_attention_interval"]
+                    .iter().any(|s|key_lower.ends_with(s)) {
+                    shape.insert(key_lower.clone(), value);
+                }
                 if key == "general.file_type" {
                     file_type = Some(value);
                 }
@@ -290,6 +305,23 @@ fn parse_gguf_with_layout<R: Read + Seek>(
     if full_layout || layout.tensor_count == 1 {
         layout.read_tensors(file, &mut budget)?;
     }
+    let dims = |key:&str| shape.get(&format!("{}.{key}",architecture.as_deref()?.to_ascii_lowercase())).copied().filter(|x|*x>0);
+    let embedded_mtp_tensor = if full_layout {
+        match (dims("block_count"),mtp_layers) {
+            (Some(n),Some(m)) if n>m => Some(layout.tensors.contains_key(&format!("blk.{}.nextn.eh_proj.weight",n-m))),
+            (Some(_),None) => Some(false),
+            _ => None,
+        }
+    } else {None};
+    let kv_bytes_per_token_f16 = (|| {
+        if has_swa==Some(true) {return None;}
+        let layers=dims("block_count")?.checked_sub(mtp_layers.unwrap_or_default())?;
+        let layers=layers / dims("full_attention_interval").unwrap_or(1);
+        let heads=dims("attention.head_count_kv")?;
+        let key=dims("attention.key_length").or_else(||dims("embedding_length")?.checked_div(dims("attention.head_count")?))?;
+        let value=dims("attention.value_length").unwrap_or(key);
+        [layers,heads,key.checked_add(value)?,2].into_iter().try_fold(1u64,|a,b|a.checked_mul(b as u64)).filter(|v|*v>0&&*v<1<<30)
+    })();
     let file_kind = classify_gguf_file(path);
     let arch_family = architecture.as_deref().and_then(detect_model_family);
     let family = arch_family.or(family_hint);
@@ -349,6 +381,8 @@ fn parse_gguf_with_layout<R: Read + Seek>(
             is_embedding_model: Some(workload == ModelWorkload::Embedding),
             is_reranker_model: Some(workload == ModelWorkload::Reranker),
             has_builtin_mtp: mtp_layers.unwrap_or(0) > 0,
+            kv_bytes_per_token_f16,
+            embedded_mtp_tensor,
             mtp_layers,
             has_swa,
             is_vision_model,

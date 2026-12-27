@@ -88,7 +88,7 @@ impl LaunchPlan {
         .await;
         timing.mark("capabilities");
         let plan = plan.with_capabilities(evidence, purpose)?;
-        if crate::gufo::is_gufo(&plan.config)
+        if crate::gufo::is_gufo(&plan.config) && crate::gufo::vector_role(&plan.config).is_none()
             && plan.capabilities.as_deref().is_some_and(|caps| caps.supported_flags.iter().any(|flag| flag == "--enable-yarn"))
         {
             crate::gufo::validate_yarn_context(&plan.config, &state.models.lock().unwrap())?;
@@ -137,6 +137,18 @@ impl LaunchPlan {
                     ))
                 }
             };
+            if let Some((role, id)) = crate::gufo::vector_role(&self.config) {
+                if !caps.gufo_providers.iter().any(|p| p == id) {
+                    return Err(AppError::new("GUFO_PROVIDER_UNAVAILABLE", format!("Gufo provider unavailable: {id}"), false));
+                }
+                let flags = caps.gufo_service_flags.get(role).ok_or_else(||
+                    AppError::new("GUFO_PROBE_REQUIRED", format!("Probe Gufo {role} support before launching"), false))?;
+                let mut scoped = (*caps).clone();
+                scoped.supported_flags.clone_from(flags);
+                self.command = crate::gufo::apply_launch_capabilities(&self.command, &scoped)?;
+                self.capabilities = Some(caps);
+                return Ok(self);
+            }
             let provider = match self.config.gufo.model_family.as_str() {
                 "qwen4_35b_a3b" => Some("qwen4-35b-a3b-q4"),
                 "inkling2" => Some("inkling2"),

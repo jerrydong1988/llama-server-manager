@@ -1,4 +1,4 @@
-//! Gufo's managed LLM launch contract. No llama.cpp argument projection applies here.
+//! Gufo's managed service launch contract. No llama.cpp argument projection applies here.
 use crate::error::{AppError, AppResult};
 use crate::models::InstanceConfig;
 use serde::{Deserialize, Serialize};
@@ -201,7 +201,7 @@ pub fn draft_tokens_ignored(help: &str) -> bool {
 
 // Skip option values even when a key or model alias looks like another switch.
 fn takes_value(arg: &str) -> bool {
-    arg.starts_with("--") && !matches!(arg, "--enable-yarn" | "--log-progress") && !arg.contains('=')
+    arg.starts_with("--") && !matches!(arg, "--enable-yarn" | "--log-progress" | "--no-download") && !arg.contains('=')
 }
 
 pub(crate) fn apply_launch_capabilities(
@@ -287,6 +287,40 @@ pub(crate) fn check_gguf(value: &str, label: &str, shards: bool) -> AppResult<()
     Ok(())
 }
 
+pub(crate) const VECTOR_ROLES: [(&str, &str); 2] =
+    [("embedding", "embeddinggemma-2"), ("rerank", "qwen3-reranker")];
+
+pub(crate) fn available_providers(json: Option<&serde_json::Value>, legacy: &str) -> Vec<String> {
+    if let Some(list) = json.and_then(|j| j.get("providers")).and_then(|p| p.as_array()) {
+        list.iter().filter(|p| p["available"] == true)
+            .filter_map(|p| p["id"].as_str().map(str::to_owned)).collect()
+    } else {
+        legacy.lines().filter_map(|line| line.trim().strip_prefix("provider ")?
+            .strip_suffix(": available").map(str::to_owned)).collect()
+    }
+}
+
+pub(crate) fn vector_role(config: &InstanceConfig) -> Option<(&'static str, &'static str)> {
+    if config.reranking { Some(VECTOR_ROLES[1]) }
+    else if config.embedding { Some(VECTOR_ROLES[0]) }
+    else { None }
+}
+
+fn vector_command(config: &InstanceConfig, executable: &str, role: &str) -> AppResult<Vec<String>> {
+    let dir = Path::new(&config.model_path);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(invalid("Gufo vector services require an existing local model directory"));
+    }
+    if config.host != "127.0.0.1" || config.port == 0 || !config.api_key.is_empty()
+        || !config.mmproj_path.is_empty() || config.gufo.speculative != "off"
+        || !(60..=3600).contains(&config.gufo.startup_timeout_seconds) {
+        return Err(invalid("Use loopback, a valid port and no LLM attachments or native key for Gufo vector services"));
+    }
+    Ok(vec![executable.into(), "serve".into(), role.into(), "--model".into(),
+        config.model_path.clone(), "--host".into(), config.host.clone(), "--port".into(),
+        config.port.to_string(), "--served-model-name".into(), config.alias.clone(), "--no-download".into()])
+}
+
 pub fn prepare(
     mut config: InstanceConfig,
     executable: &str,
@@ -304,8 +338,6 @@ pub fn prepare(
     }
     if config.launch_mode != "managed"
         || !config.custom_args.is_empty()
-        || config.embedding
-        || config.reranking
         || config.kv_checkpoint.enabled
         || !config.rpc_servers.is_empty()
         || !config.slot_save_path.is_empty()
@@ -319,10 +351,12 @@ pub fn prepare(
         || !config.lookup_cache_static.is_empty()
     {
         return Err(invalid(
-            "Gufo phase 1 supports managed local LLM instances, without llama.cpp extensions",
+            "Gufo supports managed local services without llama.cpp extensions",
         ));
     }
     const FIELDS: &[&str] = &[
+        "embedding",
+        "reranking",
         "engine_kind",
         "gufo",
         "engine_id",
@@ -356,6 +390,11 @@ pub fn prepare(
             "Remove llama.cpp parameter overrides before selecting Gufo",
         ));
     }
+    if let Some((role, _)) = vector_role(&config) {
+        if config.alias.trim().is_empty() { config.alias = config.id.clone(); }
+        let command = vector_command(&config, executable, role)?;
+        return Ok((config, command));
+    }
     let g = &config.gufo;
     if g.enable_yarn && g.model_family != "qwen38_flash_next" {
         return Err(invalid("Gufo YaRN context extension requires Qwen3.8-Flash-Next"));
@@ -375,7 +414,7 @@ pub fn prepare(
         "qwen38_flash_next" | "qwen4_35b_a3b" => matches!(g.speculative.as_str(), "off" | "mtp" | "dflash2"),
         "qwen38_27b" | "inkling2" => matches!(g.speculative.as_str(), "off" | "dflash2"),
         "deepseek41" => matches!(g.speculative.as_str(), "off" | "dspark"),
-        "nemochonk_nano" => matches!(g.speculative.as_str(), "off" | "mtp") && config.mmproj_path.is_empty(),
+        "nemochonk_nano" => matches!(g.speculative.as_str(), "off" | "mtp"),
         _ => false,
     };
     if !valid_mode
@@ -386,10 +425,10 @@ pub fn prepare(
     }
     if !(1..=7).contains(&g.draft_tokens)
         || !(1..=2).contains(&g.sessions)
-        || (g.sessions == 2 && !matches!(g.model_family.as_str(), "qwen38_flash_next" | "qwen4_35b_a3b"))
+        || (g.sessions == 2 && !matches!(g.model_family.as_str(), "qwen38_flash_next" | "qwen4_35b_a3b" | "qwen38_27b" | "inkling2"))
         || g.max_pending_per_client.zip(g.max_pending).is_some_and(|(client, total)| client > total)
         || g.stall_timeout_ms.is_some_and(|ms| ms != 0 && ms < 60000)
-        || (g.model_family != "deepseek41" && (g.stream_experts.is_some() || g.expert_cache_mib.is_some()))
+        || (!matches!(g.model_family.as_str(), "deepseek41" | "nemochonk_nano") && (g.stream_experts.is_some() || g.expert_cache_mib.is_some()))
         || (g.stream_experts == Some(false) && g.expert_cache_mib.is_some())
         || !(60..=3600).contains(&g.startup_timeout_seconds)
         || !(1..=65536).contains(&g.cache_disk_gib)
@@ -737,6 +776,57 @@ mod tests {
             assert_eq!(command_for_draft_policy(&current, true), current);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn structured_provider_list_overrides_legacy_and_honors_unavailable() {
+        let data=serde_json::json!({"providers":[{"id":"qwen3-reranker","available":true},
+            {"id":"inkling2","available":false},{"id":"bad"}]});
+        let old="provider inkling2: available";
+        assert_eq!(available_providers(Some(&data),old), ["qwen3-reranker"]);
+        assert_eq!(available_providers(None,old), ["inkling2"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vector_commands_are_local_only_and_separate_from_llm_settings() {
+        let temp=std::env::temp_dir();
+        for (role, _) in VECTOR_ROLES {
+            let mut c=InstanceConfig {id:"local-vector".into(),engine_kind:EngineKind::Gufo,
+                model_path:temp.to_string_lossy().into_owned(), embedding:true,reranking:role=="rerank",
+                ..Default::default()};
+            let (_,args)=prepare(c.clone(),"gufo.exe").unwrap();
+            assert_eq!(args[2],role);
+            assert!(args.iter().any(|a|a=="--no-download"));
+            assert!(!args.iter().any(|a|a=="--speculative" || a=="--sessions" || a=="--cache-disk"));
+            c.host="0.0.0.0".into();
+            assert!(prepare(c,"gufo.exe").is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dual_session_and_nemo_options_use_only_matching_families() {
+        let path=std::env::temp_dir().join(format!("lsm-{}.gguf",uuid::Uuid::new_v4()));
+        std::fs::write(&path,b"GGUF").unwrap();
+        let mut c=InstanceConfig {id:"dual".into(),engine_kind:EngineKind::Gufo,ctx_size:32768,
+            model_path:path.to_string_lossy().into_owned(),..Default::default()};
+        c.gufo.sessions=2;
+        for family in ["inkling2","qwen38_27b"] {
+            c.gufo.model_family=family.into();
+            let (_,args)=prepare(c.clone(),"gufo.exe").unwrap();
+            assert!(args.windows(2).any(|w|w==["--sessions","2"]));
+        }
+        c.gufo.model_family="nemochonk_nano".into();
+        assert!(prepare(c.clone(),"gufo.exe").is_err());
+        c.gufo.sessions=1;
+        c.mmproj_path=c.model_path.clone();
+        c.gufo.stream_experts=Some(true);
+        c.gufo.expert_cache_mib=Some(256);
+        let (_,args)=prepare(c,"gufo.exe").unwrap();
+        assert!(args.iter().any(|a|a=="--mmproj"));
+        assert!(args.windows(2).any(|w|w==["--expert-cache-bytes","268435456"]));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

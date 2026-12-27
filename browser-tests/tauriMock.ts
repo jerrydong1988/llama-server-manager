@@ -311,6 +311,11 @@ if (BROWSER_SCENARIO === 'gufo' || BROWSER_SCENARIO === 'gufo-delayed-config-sav
   engine.exe = 'C:\\browser-test\\engine\\gufo.exe'
   if (engine.capabilities) {
     engine.capabilities.gufoDraftTokensIgnored = false
+    if (new URLSearchParams(location.search).has('services')) {
+      engine.capabilities.gufoProviders = ['qwen4-35b-a3b-q4','nemochonk-nano','embeddinggemma-2','qwen3-reranker','inkling2']
+      engine.capabilities.gufoServiceFlags = {embedding:['--model'],rerank:['--model']}
+      engine.capabilities.supportedFlags.push('--stream-experts','--expert-cache-bytes')
+    }
     engine.capabilities.supportedFlags.push('--enable-yarn')
   }
   instanceConfig.engine_kind = 'gufo'
@@ -1516,8 +1521,15 @@ mockIPC((command, payload) => {
     case 'list_telemetry_sessions':
       return HAS_MONITORING_DATA ? clone(monitoringSessions) : []
     case 'get_telemetry_session_analysis': return clone(emptyMonitoringAnalysis)
+    case 'inspect_gufo_model': return {capabilities:{embedded_mtp_tensor:true,kv_bytes_per_token_f16:65536}}
+    case 'service_observation': return {pid:4243,started:123,ready:true,guard:{prompt:'10',generated:'2'},busy:false,comparison:'same',vision:true,slots:1,context:32768,model:instanceConfig.model_path,engine:instanceConfig.engine_id}
+    case 'stop_idle_service': return undefined
+    case 'service_benchmark': return Array.from({length:args.scenario==='pair'?2:1},()=>({elapsed_ms:222,input:15,output:12,cached:2,decode:24,prefill:50,ttft_ms:34}))
     case 'get_telemetry_session_detail':
       return {
+        gufo_requests: new URLSearchParams(location.search).has('services') ? [
+          {request:'r71',status:200,outcome:'completed',prompt:800,cached:800,prefill:0,ttft_ms:null,cache:'disk',restore_ms:21.5,generated:10,decode_tps:32.5,accepted:30,proposed:40},
+        ] : [],
         samples: HAS_MONITORING_DATA ? clone(monitoringSamples.filter(s => s.session_id === args.sessionId)) : [],
         request_prefill: HAS_MONITORING_DATA && !vectorDemo && args.sessionId === monitoringSessionId
           ? fixturePrefill(monitoringNow, prefillDemo) : {asOf:monitoringNow,points:[],latest:null,bucketed:false},

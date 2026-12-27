@@ -128,6 +128,13 @@ pub async fn start_instance(
     }
 }
 
+pub(crate) async fn stop_idle_instance(instance_id: String, guard: crate::commands::server::service_ops::IdleGuard) -> Result<(), String> {
+    match call(RuntimeCommand::StopIdleInstance { instance_id, guard }).await? {
+        RuntimeReply::Ack => Ok(()),
+        _ => Err("runtime service returned an unexpected stop response".into()),
+    }
+}
+
 pub async fn stop_instance(instance_id: String) -> Result<(), String> {
     match call_recovering(RuntimeCommand::StopInstance { instance_id }).await? {
         RuntimeReply::Ack => Ok(()),
