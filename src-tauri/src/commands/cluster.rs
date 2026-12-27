@@ -343,7 +343,7 @@ pub async fn scan_workers_tcp(state: State<'_, AppState>) -> Result<Vec<WorkerIn
                                     origin: WorkerOrigin::Manual,
                                     devices: Vec::new(),
                                     status: WorkerStatus::Unknown,
-                                    last_seen: Some(chrono::Utc::now().to_rfc3339()),
+                                    last_seen: Some(crate::timestamps::now_rfc3339()),
                                     auto_discovered: true,
                                 });
                             }
@@ -380,7 +380,7 @@ pub async fn scan_workers_tcp(state: State<'_, AppState>) -> Result<Vec<WorkerIn
                         if worker.auto_discovered {
                             worker.status = WorkerStatus::Unknown;
                         }
-                        worker.last_seen = Some(chrono::Utc::now().to_rfc3339());
+                        worker.last_seen = Some(crate::timestamps::now_rfc3339());
                     } else if existing
                         .iter()
                         .filter(|worker| worker.auto_discovered)
@@ -404,7 +404,7 @@ pub async fn scan_workers_tcp(state: State<'_, AppState>) -> Result<Vec<WorkerIn
                         if worker.auto_discovered {
                             worker.status = WorkerStatus::Unknown;
                         }
-                        worker.last_seen = Some(chrono::Utc::now().to_rfc3339());
+                        worker.last_seen = Some(crate::timestamps::now_rfc3339());
                     } else if existing
                         .iter()
                         .filter(|worker| worker.auto_discovered)
@@ -439,7 +439,7 @@ pub async fn test_worker(
                     } else {
                         WorkerStatus::Online
                     };
-                    worker.last_seen = Some(chrono::Utc::now().to_rfc3339());
+                    worker.last_seen = Some(crate::timestamps::now_rfc3339());
                 }
             })?;
 

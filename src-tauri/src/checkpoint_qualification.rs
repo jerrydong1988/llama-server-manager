@@ -1244,7 +1244,7 @@ fn run_pair(
         schema: SCHEMA,
         fingerprint: fingerprint.clone(),
         hardware: hardware.into(),
-        completed_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: crate::timestamps::now_rfc3339(),
         old_process_exited: true,
         processes,
         effective_slots,

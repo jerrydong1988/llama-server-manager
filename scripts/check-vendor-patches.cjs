@@ -28,7 +28,7 @@ for (const [name, series] of Object.entries({
     assert.ok(version.startsWith(`${series}.`), `Review ${name} ${version} before changing the supported series`)
   }
 }
-for (const name of ['proc-macro-error', 'proc-macro-error2', 'unic-char-range', 'unic-char-property', 'unic-common', 'unic-ucd-version', 'unic-ucd-ident']) {
+for (const name of ['chrono', 'proc-macro-error', 'proc-macro-error2', 'unic-char-range', 'unic-char-property', 'unic-common', 'unic-ucd-version', 'unic-ucd-ident']) {
   assert.equal(lockedCrates(name).length, 0, `${name} must not return to the dependency graph`)
 }
 console.log('Reviewed dependency checks passed.')

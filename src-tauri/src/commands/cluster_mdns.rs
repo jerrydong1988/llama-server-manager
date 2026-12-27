@@ -108,7 +108,7 @@ async fn run_mdns_discovery(
                                 if worker.auto_discovered {
                                     worker.status = WorkerStatus::Unknown;
                                 }
-                                worker.last_seen = Some(chrono::Utc::now().to_rfc3339());
+                                worker.last_seen = Some(crate::timestamps::now_rfc3339());
                                 return;
                             }
                             if workers
@@ -127,7 +127,7 @@ async fn run_mdns_discovery(
                                 origin: WorkerOrigin::Manual,
                                 devices: Vec::new(),
                                 status: WorkerStatus::Unknown,
-                                last_seen: Some(chrono::Utc::now().to_rfc3339()),
+                                last_seen: Some(crate::timestamps::now_rfc3339()),
                                 auto_discovered: true,
                             });
                         })?;

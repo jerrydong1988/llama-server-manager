@@ -24,7 +24,7 @@ pub(super) fn begin(directory: &Path, tasks: &mut [Task], id: &str) -> Result<bo
     if tasks[index].status != "queued" { return Ok(false); }
     let previous = tasks[index].clone();
     tasks[index].status = "running".into();
-    tasks[index].updated_at = chrono::Utc::now().timestamp_millis();
+    tasks[index].updated_at = crate::commands::telemetry::current_time_ms();
     if let Err(error) = persist_tasks(directory, tasks) {
         tasks[index] = previous;
         return Err(error);

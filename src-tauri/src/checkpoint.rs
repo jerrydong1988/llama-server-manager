@@ -8,8 +8,8 @@ use crate::speculative::{
     checkpoint_speculative_types_supported, checkpoint_uses_draft_state,
     normalize_speculative_types,
 };
+use crate::timestamps::{now_rfc3339, parse_rfc3339};
 use crate::vector_policy::ModelWorkload;
-use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1561,7 +1561,7 @@ impl CheckpointManifestV1 {
             generation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance_id.into(),
             fingerprint,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now_rfc3339(),
             slots: vec![CheckpointSlotManifest {
                 id: 0,
                 filename: SLOT_FILENAME.into(),
@@ -1600,7 +1600,7 @@ impl CheckpointManifestV1 {
             || !validate_identifier(&self.instance_id)
             || self.instance_id != expected_instance_id
             || !validate_uuid(&self.generation_id)
-            || DateTime::parse_from_rfc3339(&self.created_at).is_err()
+            || parse_rfc3339(&self.created_at).is_err()
         {
             return Err(CheckpointStoreError::manifest(
                 "checkpoint manifest identity is invalid",
@@ -1663,7 +1663,7 @@ impl LatestPointerV1 {
         if self.schema_version != LATEST_POINTER_SCHEMA_VERSION
             || !validate_uuid(&self.generation_id)
             || !is_lower_hex_digest(&self.manifest_sha256)
-            || DateTime::parse_from_rfc3339(&self.updated_at).is_err()
+            || parse_rfc3339(&self.updated_at).is_err()
         {
             return Err(CheckpointStoreError::manifest(
                 "checkpoint latest pointer is invalid",
@@ -1930,7 +1930,7 @@ impl CheckpointStore {
                 .unwrap_or_default(),
             Err(_) => HashCacheFile::default(),
         };
-        let now_unix_secs = Utc::now().timestamp().max(0) as u64;
+        let now_unix_secs = time::UtcDateTime::now().unix_timestamp().max(0) as u64;
         maintain_hash_cache(&mut cache, now_unix_secs);
         let mut digests = Vec::with_capacity(paths.len());
         for path in paths {
@@ -2260,7 +2260,7 @@ impl CheckpointStore {
                 schema_version: LATEST_POINTER_SCHEMA_VERSION,
                 generation_id: manifest.generation_id.clone(),
                 manifest_sha256: sha256_bytes(&manifest_bytes),
-                updated_at: Utc::now().to_rfc3339(),
+                updated_at: now_rfc3339(),
             };
             let latest_bytes = serde_json::to_vec_pretty(&latest).map_err(|_| {
                 CheckpointStoreError::manifest("latest pointer serialization failed")
@@ -2426,7 +2426,7 @@ impl CheckpointStore {
             if let Ok(loaded) =
                 self.load_generation(instance_id, fingerprint, &generations_root, &name, None)
             {
-                if let Ok(created_at) = DateTime::parse_from_rfc3339(&loaded.manifest.created_at) {
+                if let Ok(created_at) = parse_rfc3339(&loaded.manifest.created_at) {
                     candidates.push((created_at, loaded));
                 }
             }
@@ -2496,7 +2496,7 @@ impl CheckpointStore {
             ));
         }
         let mut usage = self.read_usage(instance_id);
-        let now = Utc::now().timestamp_millis().max(0) as u64;
+        let now = checkpoint_now_millis();
         usage
             .entries
             .insert(format!("{fingerprint}/{generation_id}"), now);
@@ -2533,11 +2533,11 @@ impl CheckpointStore {
             ) else {
                 continue;
             };
-            let Ok(created_at) = DateTime::parse_from_rfc3339(&loaded.manifest.created_at) else {
+            let Ok(created_at) = parse_rfc3339(&loaded.manifest.created_at) else {
                 continue;
             };
             let replace = newest.as_ref().is_none_or(
-                |(current, _): &(DateTime<chrono::FixedOffset>, LoadedGeneration)| {
+                |(current, _): &(time::OffsetDateTime, LoadedGeneration)| {
                     created_at > *current
                 },
             );
@@ -2556,7 +2556,7 @@ impl CheckpointStore {
                 schema_version: LATEST_POINTER_SCHEMA_VERSION,
                 generation_id: loaded.manifest.generation_id,
                 manifest_sha256: sha256_bytes(&manifest_bytes),
-                updated_at: Utc::now().to_rfc3339(),
+                updated_at: now_rfc3339(),
             };
             let latest_bytes = serde_json::to_vec_pretty(&latest).map_err(|_| {
                 CheckpointStoreError::manifest("latest pointer serialization failed")
@@ -2601,7 +2601,7 @@ impl CheckpointStore {
         let mut generations = Vec::new();
         let mut fingerprint_ids = Vec::new();
         let mut valid_keys = HashSet::new();
-        let mut newest_global: Option<(DateTime<chrono::FixedOffset>, String, u64)> = None;
+        let mut newest_global: Option<(time::OffsetDateTime, String, u64)> = None;
         let mut removed_generations = 0;
         let mut usage_next = usage.clone();
         let fingerprint_entries = fs::read_dir(&instance_root)
@@ -2655,7 +2655,7 @@ impl CheckpointStore {
                     .payload_bytes()
                     .saturating_add(manifest_size);
                 let key = format!("{fingerprint}/{generation_id}");
-                if let Ok(created_at) = DateTime::parse_from_rfc3339(&loaded.manifest.created_at) {
+                if let Ok(created_at) = parse_rfc3339(&loaded.manifest.created_at) {
                     let replace = newest_global
                         .as_ref()
                         .is_none_or(|(newest, _, _)| created_at > *newest);
@@ -2664,8 +2664,8 @@ impl CheckpointStore {
                     }
                 }
                 let last_used = usage.entries.get(&key).copied().unwrap_or_else(|| {
-                    DateTime::parse_from_rfc3339(&loaded.manifest.created_at)
-                        .map(|value| value.timestamp_millis().max(0) as u64)
+                    parse_rfc3339(&loaded.manifest.created_at)
+                        .map(|value| (value.unix_timestamp_nanos().max(0) / 1_000_000) as u64)
                         .unwrap_or(0)
                 });
                 valid_keys.insert(key.clone());
@@ -3293,7 +3293,7 @@ impl<'a> CheckpointOperationUpdate<'a> {
 }
 
 fn checkpoint_now_millis() -> u64 {
-    Utc::now().timestamp_millis().max(0) as u64
+    crate::commands::telemetry::current_time_ms().max(0) as u64
 }
 
 fn legal_checkpoint_transition(from: CheckpointPhase, to: CheckpointPhase) -> bool {
@@ -6809,7 +6809,9 @@ mod tests {
 
         let second_payload = write_scratch_payload(&store, "instance-1", 12, b"second payload");
         let mut second = manifest_for_payload("instance-1", &fingerprint, &second_payload, 512);
-        second.created_at = (Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+        second.created_at = crate::timestamps::format_utc(
+            time::UtcDateTime::now() + time::Duration::seconds(1),
+        );
         store
             .commit_generation(&second, &second_payload, 1024 * 1024)
             .unwrap();
@@ -6933,8 +6935,9 @@ mod tests {
             );
             let mut manifest =
                 manifest_for_payload("instance-1", &fingerprint, &payload, 256 + index as u64);
-            manifest.created_at =
-                (Utc::now() + chrono::Duration::seconds(index.into())).to_rfc3339();
+            manifest.created_at = crate::timestamps::format_utc(
+                time::UtcDateTime::now() + time::Duration::seconds(index.into()),
+            );
             latest_id.clone_from(&manifest.generation_id);
             store.commit_generation(&manifest, &payload, 4096).unwrap();
         }

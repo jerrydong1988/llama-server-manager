@@ -38,7 +38,7 @@ cap-fs-ext = "4.0.3"
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 sysinfo = "0.32"
 libloading = "0.8"
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3.47", features = ["parsing"] }
 regex-lite = "0.1"
 if-addrs = "0.13"
 socket2 = "0.5"
