@@ -1,6 +1,5 @@
 const installCommand = 'cargo install cargo-audit --version 0.22.2 --locked'
-const auditPrefix = 'cargo audit --file src-tauri/Cargo.lock'
-const approvedAdvisories = ['RUSTSEC-2024-0429']
+const auditCommand = 'cargo audit --file src-tauri/Cargo.lock'
 
 function rustsecWorkflow(workflow) {
   const quality = workflow.match(/^  quality:\r?\n([\s\S]*?)(?=^  [\w-]+:|$(?![\s\S]))/m)?.[1]
@@ -19,17 +18,13 @@ function rustsecWorkflow(workflow) {
   const install = run('Install pinned Rust audit tool')
   const audit = run('Audit Rust dependencies')
   if (install !== installCommand) throw new Error('RustSec tool version and locked installation must stay pinned')
-  if (quality.indexOf(installCommand) >= quality.indexOf(auditPrefix)) {
+  if (quality.indexOf(installCommand) >= quality.indexOf(auditCommand)) {
     throw new Error('Install the pinned RustSec auditor before running it')
   }
-  if (!/^cargo audit --file src-tauri\/Cargo\.lock(?: --ignore RUSTSEC-\d{4}-\d{4})*$/.test(audit)) {
-    throw new Error('RustSec must audit the Tauri lockfile without bypasses or shell fallbacks')
+  if (audit !== auditCommand) {
+    throw new Error('RustSec must audit the full Tauri lockfile without exceptions or shell fallbacks')
   }
-  const advisories = [...audit.matchAll(/--ignore (RUSTSEC-\d{4}-\d{4})/g)].map(m => m[1])
-  if (JSON.stringify([...advisories].sort()) !== JSON.stringify(approvedAdvisories)) {
-    throw new Error('RustSec exceptions must exactly match the reviewed GLib backport')
-  }
-  return { advisories }
+  return { advisories: [] }
 }
 
 module.exports = { rustsecWorkflow }

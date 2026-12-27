@@ -6,21 +6,21 @@ authors = ["开发者"]
 license-file = "../LICENSE"
 edition = "2021"
 default-run = "llama-server-manager"
-rust-version = "1.89"
+rust-version = "1.94"
 
 [[bin]]
 name = "lsm"
 path = "src/management_cli.rs"
 
 [build-dependencies]
-tauri-build = { version = "2.6", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
-tauri = { version = "2.11", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2.7"
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2.9"
 tauri-plugin-process = "2.3"
 tauri-plugin-shell = "2.3"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance-2.4.2" }
 # Windows updates use raw EXE/MSI payloads; Linux archive updates are suspended.
 # Avoid the unused legacy ZIP extractor. macOS TAR.GZ support is unconditional.
 tauri-plugin-updater = { version = "2.10", default-features = false, features = ["rustls-tls"] }
@@ -38,7 +38,7 @@ cap-fs-ext = "4.0.3"
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 sysinfo = "0.32"
 libloading = "0.8"
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3.47", features = ["parsing"] }
 regex-lite = "0.1"
 if-addrs = "0.13"
 socket2 = "0.5"
@@ -58,13 +58,13 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1.0", features = ["test-util"] }
-tauri = { version = "2.11", features = ["test"] }
-urlpattern = "0.3"
-glib-macros = "0.18"
-gtk3-macros = "0.18"
+tauri = { version = "2.13.1", features = ["test"] }
+urlpattern = "0.6"
+glib-macros = "0.22"
+gtk3-macros = "0.19"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-glib = "0.18"
+glib = "0.22"
 
 # The GLib pointer regression manifested under optimization. Keep that dependency
 # optimized in debug/test builds as well as release builds.
@@ -81,10 +81,3 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
-
-# ABI-compatible security backports; see vendor/README.md.
-[patch.crates-io]
-glib = { path = "vendor/glib-0.18.5" }
-glib-macros = { path = "vendor/glib-macros-0.18.5" }
-gtk3-macros = { path = "vendor/gtk3-macros-0.18.2" }
-urlpattern = { path = "vendor/urlpattern-0.3.0" }

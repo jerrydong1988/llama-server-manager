@@ -1,6 +1,6 @@
 const en = {
   native1M: 'Native 1M', native1MHint: '1,048,576 context tokens per session',
-  sessions: 'Concurrent sessions', embeddedMtp: 'MTP GGUF (leave empty for embedded weights)', inheritSampling: 'Use model sampling defaults',
+  sessions: 'Concurrent sessions', embeddedMtp: 'MTP GGUF (optional with verified embedded weights)', inheritSampling: 'Use model sampling defaults',
   enableYarn: 'Enable YaRN', contextPresets: 'Extended context presets',
   yarnHint: (native: number) => `Input and output share the context limit. The native context is ${native.toLocaleString('en-US')} tokens. Select 384K or 512K to set the total and enable YaRN.`,
   yarnUnsupported: 'The selected engine does not advertise --enable-yarn.',
@@ -29,7 +29,7 @@ const en = {
 }
 const zh: typeof en = {
   native1M: '原生 1M', native1MHint: '每会话上下文为 1,048,576 Token',
-  sessions: '并发会话数', embeddedMtp: 'MTP GGUF（留空使用内置权重）', inheritSampling: '使用模型采样预设',
+  sessions: '并发会话数', embeddedMtp: 'MTP GGUF（已确认内置预测头时可留空）', inheritSampling: '使用模型采样预设',
   enableYarn: '启用 YaRN', contextPresets: '长上下文预设',
   yarnHint: (native: number) => `输入和输出共用上下文额度。原生上下文为 ${native.toLocaleString('zh-CN')} Token，选择 384K 或 512K 会设置总额度并开启 YaRN。`,
   yarnUnsupported: '所选引擎未提供 --enable-yarn 参数。',

@@ -4,19 +4,19 @@ const fs = require('node:fs')
 const { rustsecWorkflow } = require('./lib/rustsec-workflow.cjs')
 const workflow = fs.readFileSync('.github/workflows/build.yml', 'utf8')
 
-test('Rust audit keeps the exact reviewed exception and a locked tool version', () => {
-  assert.deepEqual(rustsecWorkflow(workflow).advisories, ['RUSTSEC-2024-0429'])
-  assert.deepEqual(rustsecWorkflow(workflow.replace(/\r\n/g, '\n')).advisories, ['RUSTSEC-2024-0429'])
+test('Rust audit keeps zero exceptions and a locked tool version', () => {
+  assert.deepEqual(rustsecWorkflow(workflow).advisories, [])
+  assert.deepEqual(rustsecWorkflow(workflow.replace(/\r\n/g, '\n')).advisories, [])
 })
 
 test('Rust audit policy rejects missing, weakened or conditional gates', () => {
-  const audit = 'cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429'
+  const audit = 'cargo audit --file src-tauri/Cargo.lock'
   for (const replacement of [
     'echo audit passed', `${audit} || true`, `${audit}; exit 0`,
     `${audit} --ignore RUSTSEC-2026-0001`, `${audit} --ignore RUSTSEC-2024-0429`,
     `${audit} --no-fetch`, `${audit} --no-yanked`, `${audit} --target-os windows`,
     audit.replace('src-tauri/Cargo.lock', 'fixture/Cargo.lock'),
-    audit.replace(' --ignore RUSTSEC-2024-0429', ''),
+    `${audit} --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2026-0717`,
   ]) assert.throws(() => rustsecWorkflow(workflow.replace(audit, replacement)), replacement)
   for (const line of ['if: false', 'continue-on-error: true']) {
     assert.throws(() => rustsecWorkflow(workflow.replace('      - name: Audit Rust dependencies', `      - name: Audit Rust dependencies\n        ${line}`)))

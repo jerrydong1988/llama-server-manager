@@ -28,7 +28,7 @@ function compare(executable) {
   if (!previous.size || !current.size) throw new Error('Missing Gufo LLM option declarations')
   const diagnostic = JSON.parse(run('diagnose', '--section', 'extensions', '--json'))
   const help = run('serve', '--help').split(/Commands:\r?\n/)[1]?.split(/\r?\nOptions:/)[0] || ''
-  const commands = [...help.matchAll(/^  ([a-z]+)\s+/gm)].map(m => m[1]).sort()
+  const commands = [...help.matchAll(/^[ \t]+([a-z][a-z0-9-]*)[ \t]+/gm)].map(m => m[1]).sort()
   const providers = diagnostic.providers.filter(p => p.available).map(p => p.id).sort()
   const added = (all, before) => all.filter(name => !before.includes(name)).sort()
   return {

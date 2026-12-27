@@ -1,3 +1,6 @@
+import { GufoCreateSource, type GufoService } from './InstanceManager/GufoCreateSource'
+import { useInstanceMenu } from './InstanceManager/useInstanceMenu'
+import { ServicePlans, RuntimeReading } from './InstanceManager/ServicePlans'
 import { getConfigPageLabels } from '../i18n/configPageCopy'
 import { CommandSummary } from './ConfigPage/ParameterViews'
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
@@ -64,6 +67,7 @@ const InstanceManager = () => {
   const [commandError, setCommandError] = useState<CommandErrorState | null>(null)
   const [showCreatePicker, setShowCreatePicker] = useState(false)
   const [pickerCollapsed, setPickerCollapsed] = useState<Set<string>>(new Set())
+  const [service, setService] = useState<GufoService>('llm')
   const [newInst, setNewInst] = useState({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: 8080, engineId: '', native1M: false })
   const [testResults, setTestResults] = useState<Record<string, TestState>>({})
   const [editingId, setEditingId] = useState('')
@@ -124,24 +128,7 @@ const InstanceManager = () => {
     search, statusFilter, engineFilter, filteredInstances, selectedInstance, setSelectedInstanceId, selectedRowRef,
   } = useInstanceSelection(instances, defaultEngineId, engineNameFor)
 
-  const [menuId, setMenuId] = useState<string | null>(null)
-  const activeMenu = useRef<HTMLDetailsElement>(null)
-  useEffect(() => { setMenuId(null) }, [selectedInstance?.id])
-  useEffect(() => {
-    if (!menuId) return
-    const close = () => setMenuId(null)
-    const dismissOutside = (event: Event) => {
-      if (!activeMenu.current?.contains(event.target as Node)) close()
-    }
-    document.addEventListener('pointerdown', dismissOutside, true)
-    document.addEventListener('focusin', dismissOutside, true)
-    window.addEventListener('blur', close)
-    return () => {
-      document.removeEventListener('pointerdown', dismissOutside, true)
-      document.removeEventListener('focusin', dismissOutside, true)
-      window.removeEventListener('blur', close)
-    }
-  }, [menuId])
+  const { menuId, setMenuId, activeMenu } = useInstanceMenu(selectedInstance?.id)
 
   const runningCount = instances.filter(inst => inst.status === 'running').length
   const stoppedCount = instances.filter(inst => inst.status === 'stopped').length
@@ -158,11 +145,12 @@ const InstanceManager = () => {
   const creatingFlm = createEngine?.kind === 'fastflowlm'
   const flmCatalog = useFlmCatalog(creatingFlm && showCreateModal ? createEngine.id : '', '')
   const selectedFlm = flmCatalog.models.find(m => m.installed && m.name === newInst.modelId)
-  const creatingGufoQwen4 = createEngine?.kind === 'gufo' && gufoFamilyForModel(newInst.modelPath) === 'qwen4_35b_a3b'
+  const vector = createEngine?.kind === 'gufo' && service !== 'llm'
+  const creatingGufoQwen4 = !vector && createEngine?.kind === 'gufo' && gufoFamilyForModel(newInst.modelPath) === 'qwen4_35b_a3b'
   const gufoLabels = gufoCopy(lang)
   const handleCreate = async () => {
     const model = models.find(m => m.id === newInst.modelId)
-    if (creatingFlm ? !selectedFlm : !model || !newInst.modelPath) return
+    if (creatingFlm ? !selectedFlm : (!vector && !model) || !newInst.modelPath) return
 
     try {
       const portFree = await invoke<boolean>('check_port', { port: newInst.port, host: '127.0.0.1' })
@@ -179,13 +167,14 @@ const InstanceManager = () => {
     const id = crypto.randomUUID()
     let config = defaultInstanceConfig()
     config.id = id
-    config.name = newInst.name || selectedFlm?.name || model?.name.replace('.gguf', '') || 'FastFlowLM'
+    config.name = newInst.name || selectedFlm?.name || model?.name.replace('.gguf', '') || (vector ? 'Gufo ' + service : 'FastFlowLM')
     config.model_path = newInst.modelPath
     config = markExplicitOverride(config, 'mmproj_path', newInst.mmprojPath)
     config.port = newInst.port
     config.host = '127.0.0.1'
     config.engine_id = newInst.engineId || defaultEngineId || ''
     if (createEngine) config = configForEngine(config, createEngine)
+    if (vector) config = { ...config, embedding: true, reranking: service === 'rerank', alias: config.name }
     if (creatingFlm && selectedFlm) {
       const role = flmRole(selectedFlm)
       const fixed = role === 'asr' || role === 'decision'
@@ -211,6 +200,7 @@ const InstanceManager = () => {
 
     setSelectedInstanceId(id)
     setShowCreateModal(false)
+    setService('llm')
     setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + 1, engineId: newInst.engineId, native1M: false })
     setPortStatus('')
   }
@@ -357,6 +347,7 @@ const InstanceManager = () => {
         </Button>
       </header>
 
+      <ServicePlans selected={selectedInstance} />
       <div className="instance-workspace-grid">
         <div className="instance-workspace-main">
           <Surface as="section" className="instance-list-container relative z-10 min-w-0" aria-label={labels.listTitle}>
@@ -648,6 +639,8 @@ const InstanceManager = () => {
                   {preparingCommand === selectedInstance.id ? labels.preparingCommand : t.instance.genCommand}
                 </Button>
               </div>
+              {selectedInstance.status==='running' && selectedInstance.config.engine_kind==='gufo' &&
+                <RuntimeReading key={selectedInstance.id + ':' + selectedInstance.pid} instance={selectedInstance} />}
               <div className="instance-links">
                 <Button size="sm" className="w-full" icon={<Activity size={15} />} data-instance-monitor
                   aria-label={t.nav.perf + ' · ' + selectedInstance.name}
@@ -756,6 +749,9 @@ const InstanceManager = () => {
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.selectModel}</label>
+                <GufoCreateSource engine={createEngine} lang={lang} role={service} model={newInst.modelPath} change={(r,path)=>{
+                  setService(r); setNewInst({...newInst,modelId:'',modelPath:path,mmprojPath:'',native1M:false})
+                }}>
                 {creatingFlm ? <div className="grid gap-2">
                   <SelectInput value={newInst.modelId} onChange={e=>setNewInst({...newInst,modelId:e.target.value})}>
                     <option value="">{flmCatalog.loading ? '…' : t.instance.selectModelPlaceholder}</option>
@@ -774,6 +770,7 @@ const InstanceManager = () => {
                     <FolderOpen className="h-4 w-4" />
                   </Button>
                 </div>}
+                </GufoCreateSource>
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.selectEngine}</label>
@@ -781,8 +778,9 @@ const InstanceManager = () => {
                   value={newInst.engineId || defaultEngineId || ''}
                   onChange={e => {
                     const nextFlm = engines.find(item => item.id === e.target.value)?.kind === 'fastflowlm'
+                    setService('llm')
                     setNewInst({ ...newInst, engineId: e.target.value, native1M: false,
-                      ...(nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
+                      ...(vector || nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
                       port: nextFlm && newInst.port === 8080 ? 52626 : newInst.port })
                   }}
                 >
@@ -819,7 +817,7 @@ const InstanceManager = () => {
             </div>
             <div className="flex gap-3 border-t border-ui-line px-6 py-4">
               <Button onClick={() => setShowCreateModal(false)} variant="subtle" className="flex-1">{t.instance.cancelCreate}</Button>
-              <Button onClick={handleCreate} disabled={creatingFlm ? !selectedFlm : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
+              <Button onClick={handleCreate} disabled={creatingFlm ? !selectedFlm : vector ? !newInst.modelPath.trim() : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
             </div>
           </Surface>
         </div>

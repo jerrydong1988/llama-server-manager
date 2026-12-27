@@ -1,7 +1,7 @@
 {
-  "commit": "87b8240de50532bf33a0a5b7a69ab1055b111bce",
-  "extensionApiVersion": "0.3.81",
-  "textFixture": "gufo-87b8240d.txt",
+  "commit": "b7a46dac66da3961f97bcf7b5c6a956dec7fff84",
+  "extensionApiVersion": "0.3.143",
+  "textFixture": "gufo-b7a46dac.txt",
   "providers": [
     "deepseek41",
     "embeddinggemma-2",
@@ -9,19 +9,24 @@
     "inkling2",
     "loom-text",
     "minimax-h3",
+    "nemochonk-nano",
     "qwen-image-21",
     "qwen27-q4",
     "qwen3-asr",
     "qwen3-reranker",
     "qwen3-tts",
-    "qwen4-35b-a3b-q4"
+    "qwen4-35b-a3b-q4",
+    "yue2"
   ],
   "commands": [
     "asr",
+    "audio-generation",
     "decision",
     "embedding",
+    "frame-postprocess",
     "image",
     "llm",
+    "object-generation",
     "rerank",
     "tts",
     "video"

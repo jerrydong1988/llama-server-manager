@@ -16,7 +16,7 @@ export function GufoTuningFields({ config, capabilities, lang, onChange }: {
     <div className="grid gap-4 pt-4 sm:grid-cols-2">
       {copy.options.map(([key, flag, label]) => {
         if (!supports(flag) && config[key] == null) return null
-        if (key === 'expert_cache_mib' && config.model_family !== 'deepseek41') return null
+        if (key === 'expert_cache_mib' && !['deepseek41','nemochonk_nano'].includes(config.model_family)) return null
         if (key === 'cache_disk_staging_mib' && !config.cache_disk) return null
         if (key === 'cache_ram_reserve_mib' && config.cache_ram_mode === 'off') return null
         return <label key={key} className="grid gap-1 text-sm">{label}
@@ -37,7 +37,7 @@ export function GufoTuningFields({ config, capabilities, lang, onChange }: {
       {supports('--trace') && <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!!config.trace_requests} onChange={e => onChange('trace_requests',e.target.checked)} />{copy.trace}
       </label>}
-      {config.model_family === 'deepseek41' && supports('--stream-experts') && <label className="grid gap-1 text-sm">
+      {['deepseek41','nemochonk_nano'].includes(config.model_family) && supports('--stream-experts') && <label className="grid gap-1 text-sm">
         {copy.stream}
         <SelectInput value={String(config.stream_experts ?? 'auto')} onChange={e =>
           onChange('stream_experts', e.target.value === 'auto' ? null : e.target.value === 'true')}>

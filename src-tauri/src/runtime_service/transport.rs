@@ -411,6 +411,7 @@ pub async fn send_request(request: &RuntimeRequest) -> Result<RuntimeResponse, S
         .map_err(|_| "timed out writing to runtime service".to_string())??;
     let timeout = match request.command {
         super::protocol::RuntimeCommand::StartInstance { .. }
+        | super::protocol::RuntimeCommand::StopIdleInstance { .. }
         | super::protocol::RuntimeCommand::StopInstance { .. }
         | super::protocol::RuntimeCommand::Shutdown { .. } =>
             crate::checkpoint::CHECKPOINT_SLOT_OPERATION_TIMEOUT + Duration::from_secs(60),

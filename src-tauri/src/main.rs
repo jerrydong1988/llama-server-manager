@@ -29,6 +29,7 @@ mod runtime_service;
 mod security;
 mod speculative;
 mod storage_maintenance;
+mod timestamps;
 mod utils;
 mod vector_policy;
 
@@ -436,7 +437,7 @@ fn ensure_desktop_tray(app: &tauri::AppHandle) -> Result<(), tauri::Error> {
         .item(&show).item(&quit).build()?;
 
     let tray_builder = TrayIconBuilder::with_id(DESKTOP_TRAY_ID)
-        .icon(tray_icon_image()?)
+        .icon_templated(tray_icon_image()?)
         .menu(&menu)
         .on_menu_event(|app, event| {
             match event.id().as_ref() {
@@ -471,8 +472,6 @@ fn ensure_desktop_tray(app: &tauri::AppHandle) -> Result<(), tauri::Error> {
                 let _ = restore_main_window(app);
             }
         });
-    #[cfg(target_os = "macos")]
-    let tray_builder = tray_builder.icon_as_template(true);
     tray_builder.build(app)?;
     Ok(())
 }
@@ -767,6 +766,10 @@ fn main() {
             set_download_low_priority_throttle, get_download_low_priority_throttle,
             get_download_manager_snapshot,
             test_connection, check_port,
+            crate::commands::server::service_ops::inspect_gufo_model,
+            crate::commands::server::service_ops::service_observation,
+            crate::commands::server::service_ops::stop_idle_service,
+            crate::commands::server::service_ops::service_benchmark,
             get_system_metrics, get_system_health, get_slots, get_metrics, get_monitoring_series,
             runtime_service::get_live_inference,
             get_telemetry_overview, list_telemetry_sessions, get_telemetry_session_samples, get_telemetry_session_detail, get_telemetry_session_analysis, get_telemetry_session_diagnostics, list_inference_requests, prune_telemetry, optimize_telemetry_storage,

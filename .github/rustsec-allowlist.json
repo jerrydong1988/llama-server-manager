@@ -1,16 +1,5 @@
 {
-  "reviewBy": "2027-01-19",
-  "upstream": "Tauri 2.11 Linux GTK3 GLib ABI-compatible security backport",
-  "entries": [
-    {
-      "id": "RUSTSEC-2024-0429",
-      "package": "glib",
-      "kind": "unsound",
-      "target": "linux",
-      "restriction": "ABI-compatible local backport of gtk-rs/gtk-rs-core#1343; checked by scripts/check-vendor-patches.cjs. Remove when Tauri adopts glib >=0.20."
-    }
-  ],
-  "reviewedAt": "2026-12-20",
-  "advisoryDatabaseCommit": "c5d0516f42507460e57f18636b3dccc07e4344cb",
-  "reviewNotes": "Reviewed RUSTSEC-2024-0429 against gtk-rs/gtk-rs-core#1343. The locked GTK3 build still selects the vendored glib 0.18.5. The patch uses a mutable pointer and passes its address to g_variant_get_child. check-vendor-patches verifies both changes. Keep the five iterator regression cases in Linux CI and remove this exception when the GTK dependency permits glib >= 0.20. No additional advisories ignored."
+  "entries": [],
+  "reviewedAt": "2026-12-27",
+  "reviewNotes": "Tauri 2.13 uses GTK 0.19 and GLib 0.22. The upstream iterator fix replaces the RUSTSEC-2024-0429 backport. No advisories are ignored."
 }

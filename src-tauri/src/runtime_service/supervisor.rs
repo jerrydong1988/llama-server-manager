@@ -471,6 +471,7 @@ impl RuntimeSupervisor {
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
                 "gufo_engine_v4".to_string(),
+                "gufo_engine_v5".to_string(),
                 super::protocol::GUFO_ENGINE_CAPABILITY.to_string(),
                 super::protocol::LIVE_RATES.to_string(),
             ]
@@ -2090,6 +2091,18 @@ impl RuntimeSupervisor {
                     .map_err(|error| format!("runtime start task failed: {error}"))?
                     .map(Box::new)
                     .map(RuntimeReply::Instance)
+            }
+            RuntimeCommand::StopIdleInstance { instance_id, guard } => {
+                let supervisor = Arc::clone(self);
+                tokio::task::spawn_blocking(move || {
+                    let _lifecycle = supervisor.instance_lifecycle.lock().unwrap();
+                    let run = supervisor.state.lock().unwrap().running.get(&instance_id).cloned()
+                        .ok_or("Instance is no longer running")?;
+                    let router = supervisor.proxy_router_runtime.lock().unwrap().clone();
+                    let _lease = crate::commands::server::service_ops::final_idle_check(&run, &guard, router)?;
+                    supervisor.stop_instance_locked(&instance_id, false, "manual-stop")
+                }).await.map_err(|error| format!("runtime idle stop failed: {error}"))??;
+                Ok(RuntimeReply::Ack)
             }
             RuntimeCommand::StopInstance { instance_id } => {
                 // Checkpoint save uses reqwest's blocking client and streams the

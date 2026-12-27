@@ -1,3 +1,5 @@
+import { ServiceBench } from './ServiceBench'
+import { GufoRequests } from './GufoRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invokeApp as invoke } from '../../lib/ipc'
 import { Activity, AlertTriangle, BarChart3, Clock, Cpu, FastForward, Gauge, HardDrive, Radio, Maximize2, RefreshCw, Server, Zap } from 'lucide-react'
@@ -89,6 +91,7 @@ export default function PerformancePage() {
   const [loadedSamples, setSamples] = useState<TelemetrySampleSummary[]>([])
   const [loadedRequests, setRequests] = useState<InferenceRequestSummary[]>([])
   const [prefillWindow, setPrefillWindow] = useState<TelemetrySessionDetail['request_prefill']>()
+  const [gufoRequests, setGufoRequests] = useState<TelemetrySessionDetail['gufo_requests']>([])
   const [vectorRecords, setVectorRecords] = useState<TelemetrySessionDetail['vector_activity']>([])
   const [slotUsage, setSlotUsage] = useState<TelemetrySessionDetail['context_usage']>(null)
   const [loadedAnalysis, setAnalysis] = useState<TelemetrySessionAnalysis | null>(null)
@@ -172,6 +175,7 @@ export default function PerformancePage() {
       if (selectedSessionIdRef.current !== sessionId) return
       setSamples(detail.samples)
       setRequests(detail.requests)
+      setGufoRequests(detail.gufo_requests ?? [])
       setPrefillWindow(detail.request_prefill)
       setVectorRecords(detail.vector_activity ?? [])
       setSlotUsage(detail.context_usage)
@@ -434,6 +438,8 @@ export default function PerformancePage() {
           batches={matchesLiveSession && detailReady ? vectorRecords ?? [] : []}
           context={matchesLiveSession && detailReady ? slotUsage : null} />
       )}
+      {detailReady && gufoRequests?.length && (tab === 'history' || (tab === 'live' && matchesLiveSession)) ?
+        <GufoRequests key={selectedSessionId} rows={gufoRequests} lang={lang} /> : null}
       {tab === 'history' && <SessionRecords copy={copy} sessions={sessions.filter(s => s.instance_id === selectedInstanceId)}
         selected={selectedSession} analysis={analysis} choose={s => { selectedSessionIdRef.current = s.id; setSelectedSessionId(s.id) }}>
         {selectedSession && <HistorySummary key={selectedSession.id} copy={copy} session={selectedSession}
@@ -441,6 +447,7 @@ export default function PerformancePage() {
           baselineLabel={baselineLabel} rows={comparisonRows} />}
       </SessionRecords>}
       {tab === 'diagnostics' && <>
+        <ServiceBench instance={selectedInstance} lang={lang} />
         <div className="diagnostic-overview">
         <section className="console-surface monitor-detail"><header><h3>{copy.hardware}</h3><span className="monitor-note">{sysMetrics?.gpu_name}</span></header>
           <dl className="monitor-readouts">

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const { test } = require('node:test')
-const { collectMacroArtifact, expectedManifests } = require('./test-rust.cjs')
+const { collectMacroArtifact, expectedPackages } = require('./test-rust.cjs')
 
 test('Cargo artifact discovery accepts cached flat and per-crate build layouts', () => {
   for (const extension of ['dll', 'so', 'dylib']) {
@@ -10,7 +10,7 @@ test('Cargo artifact discovery accepts cached flat and per-crate build layouts',
       const artifacts = {}
       collectMacroArtifact({
         reason: 'compiler-artifact', fresh: true,
-        manifest_path: expectedManifests.glib_macros,
+        package_id: expectedPackages.glib_macros,
         target: { name: 'glib_macros', kind: ['proc-macro'] },
         filenames: [library + '.lib', library],
       }, artifacts)
@@ -22,13 +22,14 @@ test('Cargo artifact discovery accepts cached flat and per-crate build layouts',
 test('Macro discovery rejects other versions, crate kinds and non-library outputs', () => {
   const valid = {
     reason: 'compiler-artifact',
-    manifest_path: expectedManifests.glib_macros,
+    package_id: expectedPackages.glib_macros,
     target: { name: 'glib_macros', kind: ['proc-macro'] },
     filenames: [path.resolve('macro.dll')],
   }
   for (const changes of [
     { reason: 'compiler-message' },
-    { manifest_path: path.resolve('other/glib-macros/Cargo.toml') },
+    { package_id: expectedPackages.glib_macros.replace(/@.+$/, '@0.18.5') },
+    { package_id: 'path+file:///other/glib-macros' },
     { target: { name: 'glib_macros', kind: ['lib'] } },
     { target: { name: 'unexpected', kind: ['proc-macro'] } },
     { filenames: ['macro.dll.lib', 'macro.rmeta'] },

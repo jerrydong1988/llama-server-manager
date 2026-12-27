@@ -210,7 +210,10 @@ export function normalizeInstanceConfig(
     const workload: 'embedding' | 'reranker' | 'inference' = role === 'embedding' ? 'embedding' : role === 'rerank' ? 'reranker' : 'inference'
     return { config: { ...config, embedding: workload !== 'inference', reranking: workload === 'reranker' }, workload, vectorMode: workload !== 'inference', changes: [] as VectorCleanupChange[] }
   }
-  if (config.engine_kind === 'gufo') return { config: { ...config }, workload: 'inference' as const, vectorMode: false, changes: [] as VectorCleanupChange[] }
+  if (config.engine_kind === 'gufo') {
+    const workload = config.reranking ? 'reranker' as const : config.embedding ? 'embedding' as const : 'inference' as const
+    return { config: { ...config }, workload, vectorMode: workload !== 'inference', changes: [] as VectorCleanupChange[] }
+  }
   const publicConfig = ensureManagedPublicModelAlias(config)
   const workload = detectModelWorkload(model, publicConfig.model_path, publicConfig)
   if (workload === 'inference') {

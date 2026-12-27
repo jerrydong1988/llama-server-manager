@@ -1,6 +1,5 @@
 use super::usage_store::{UsageSummary, DAY_MS};
 use crate::models::{AppState, ProxyApiKey};
-use chrono::{Datelike, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -51,15 +50,14 @@ pub(crate) struct BudgetReport {
 }
 
 pub(super) fn periods(now: i64) -> Result<(i64, i64), String> {
-    let date = Utc
-        .timestamp_millis_opt(now)
-        .single()
-        .ok_or("Invalid budget timestamp")?;
-    let month = Utc
-        .with_ymd_and_hms(date.year(), date.month(), 1, 0, 0, 0)
-        .single()
-        .ok_or("Invalid budget month")?;
-    Ok((now.div_euclid(DAY_MS) * DAY_MS, month.timestamp_millis()))
+    let date = time::UtcDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
+        .map_err(|_| "Invalid budget timestamp")?
+        .date();
+    let month = date.replace_day(1).map_err(|_| "Invalid budget month")?;
+    Ok((
+        now.div_euclid(DAY_MS) * DAY_MS,
+        month.midnight().assume_utc().unix_timestamp() * 1_000,
+    ))
 }
 
 fn query(
@@ -159,20 +157,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn utc_periods_handle_epoch_rollover_and_out_of_range_timestamps() {
+        assert_eq!(periods(-1).unwrap(), (-DAY_MS, -31 * DAY_MS));
+        assert_eq!(periods(0).unwrap(), (0, 0));
+        for invalid in [i64::MIN, i64::MAX] {
+            assert_eq!(periods(invalid).unwrap_err(), "Invalid budget timestamp");
+        }
+    }
+
+    #[test]
     fn utc_month_boundaries_and_partial_usage_do_not_double_count_cache() {
-        let now = Utc
-            .with_ymd_and_hms(2024, 3, 1, 0, 0, 0)
-            .unwrap()
-            .timestamp_millis();
+        let now = 1_709_251_200_000; // 2024-03-01 00:00 UTC
         assert_eq!(periods(now).unwrap(), (now, now));
         let (day, month) = periods(now - 1).unwrap();
         assert_eq!(day, now - DAY_MS);
-        assert_eq!(
-            month,
-            Utc.with_ymd_and_hms(2024, 2, 1, 0, 0, 0)
-                .unwrap()
-                .timestamp_millis()
-        );
+        assert_eq!(month, 1_706_745_600_000); // 2024-02-01 00:00 UTC
         let conn = Connection::open_in_memory().unwrap();
         super::super::usage_store::schema(&conn).unwrap();
         let summary = UsageSummary {

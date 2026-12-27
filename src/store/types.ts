@@ -4,6 +4,8 @@ export interface ModelCapabilities {
   is_reranker_model?: boolean
   has_builtin_mtp?: boolean
   mtp_layers?: number
+  kv_bytes_per_token_f16?: number
+  embedded_mtp_tensor?: boolean
   has_swa?: boolean
   is_vision_model?: boolean
   vision_status?: 'confirmed' | 'text-only' | 'unknown'
@@ -122,6 +124,7 @@ export interface EngineCapabilities {
   supportedFlags: string[]
   uiAgentIgnored?: boolean
   gufoProviders?: string[]
+  gufoServiceFlags?: Record<string, string[]>
   gufoDraftTokensIgnored?: boolean | null
   reportedDefaults?: Record<string, string>
   reportedDefaultsVersion?: number
@@ -725,7 +728,17 @@ export interface RequestPrefillWindow {
   bucketed: boolean
 }
 
+export interface GufoRequest {
+  request: string; status: number; outcome: 'completed' | 'cancelled' | 'failed' | 'unknown'
+  prompt: number | null; generated: number | null; prefill: number | null; cached: number | null
+  cache: 'memory' | 'disk' | 'miss' | null; miss: string | null
+  prefix: number | null; nearest: number | null; proposed: number | null; accepted: number | null
+  queue_ms: number | null; ttft_ms: number | null; restore_ms: number | null; duration_ms: number | null
+  prefill_tps: number | null; decode_tps: number | null
+}
+
 export interface TelemetrySessionDetail {
+  gufo_requests?: GufoRequest[]
   request_prefill?: RequestPrefillWindow
   samples: TelemetrySampleSummary[]
   requests: InferenceRequestSummary[]

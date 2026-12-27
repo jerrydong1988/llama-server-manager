@@ -826,7 +826,7 @@ async fn downloads(app: &tauri::AppHandle, name: &str, args: &Value) -> Result<V
                 source,
                 files,
                 save_dir: text(args, "directory"),
-                added_at: chrono::Utc::now().timestamp_millis() as u64,
+                added_at: crate::commands::telemetry::current_time_ms() as u64,
                 status: "queued".into(),
                 retries: 0,
                 max_retries: 3,

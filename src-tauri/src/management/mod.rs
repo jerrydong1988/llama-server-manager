@@ -170,7 +170,7 @@ impl Host {
                 return Err(Failure::new("BUSY", "management task queue is full"));
             }
             let id = uuid::Uuid::new_v4().to_string();
-            let now = chrono::Utc::now().timestamp_millis();
+            let now = crate::commands::telemetry::current_time_ms();
             journal::enqueue(&self.directory, &mut tasks, Task {
                 id: id.clone(),
                 operation: request.operation.clone(),
@@ -315,7 +315,7 @@ impl Host {
         if tasks[index].status == "queued" {
             let previous = tasks[index].clone();
             tasks[index].status = "cancelled".into();
-            tasks[index].updated_at = chrono::Utc::now().timestamp_millis();
+            tasks[index].updated_at = crate::commands::telemetry::current_time_ms();
             tasks[index].error = Some(Failure::new("CANCELLED", "cancelled before side effects started"));
             if let Err(error) = persist_tasks(&self.directory, &tasks) { tasks[index] = previous; return Err(error); }
             if let Some(cancellation) = self.cancellations.lock().unwrap().get(id) { cancellation.notify_one(); }
@@ -338,7 +338,7 @@ impl Host {
             .find(|task| task.id == id)
             .ok_or_else(|| Failure::new("NOT_FOUND", "task disappeared"))?;
         task.status = status.into();
-        task.updated_at = chrono::Utc::now().timestamp_millis();
+        task.updated_at = crate::commands::telemetry::current_time_ms();
         match result {
             Some(Ok(value)) => {
                 // Completion remains successful even when the full resource snapshot is too large.
@@ -385,7 +385,7 @@ pub fn start(app: tauri::AppHandle) -> Result<(), String> {
     for task in &mut tasks {
         if task.status == "running" || task.status == "queued" {
             task.status = "interrupted".into();
-            task.updated_at = chrono::Utc::now().timestamp_millis();
+            task.updated_at = crate::commands::telemetry::current_time_ms();
             task.error = Some(Failure::new(
                 "INTERRUPTED",
                 "host exited before recording completion; inspect resource state before retrying",
