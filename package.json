@@ -49,8 +49,8 @@
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.6",
-    "@tauri-apps/api": "^2.0.0",
-    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.3.1",
     "@tauri-apps/plugin-shell": "^2.0.0",
     "@tauri-apps/plugin-updater": "^2.10.1",
@@ -63,7 +63,7 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "0.115.0",
     "@playwright/test": "1.61.1",
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^18.2.15",
     "@types/react-dom": "^18.2.7",
     "@vitejs/plugin-react": "^6.0.3",

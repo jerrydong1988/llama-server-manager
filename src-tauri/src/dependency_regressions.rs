@@ -37,7 +37,7 @@ fn bundled_sqlite_is_patched_and_preserves_wal_transactions() {
 }
 
 #[test]
-fn urlpattern_identifier_backport_preserves_url_boundaries() {
+fn urlpattern_identifier_preserves_url_boundaries() {
     use urlpattern::{UrlPattern, UrlPatternInit, UrlPatternMatchInput};
     for name in ["id", "编号", "Δvalue", "_value", "$value"] {
         let pattern = <UrlPattern>::parse(
@@ -66,7 +66,7 @@ fn urlpattern_identifier_backport_preserves_url_boundaries() {
 }
 
 #[test]
-fn macro_backports_preserve_valid_expansions_and_report_invalid_inputs() {
+fn upstream_macros_preserve_valid_expansions_and_report_invalid_inputs() {
     use std::{fs, process::Command};
     let deps = std::env::current_exe()
         .unwrap()
@@ -112,12 +112,12 @@ fn macro_backports_preserve_valid_expansions_and_report_invalid_inputs() {
     }
     let base = std::env::temp_dir().join(format!("macro-regression-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&base).unwrap();
-    fs::write(base.join("Cargo.toml"), "[package]\nname=\"fixture\"\nversion=\"0.0.0\"\n[dependencies]\nglib=\"0.18\"\ngtk=\"0.18\"\n").unwrap();
+    fs::write(base.join("Cargo.toml"), "[package]\nname=\"fixture\"\nversion=\"0.0.0\"\n[dependencies]\nglib=\"0.22\"\ngtk=\"0.19\"\n").unwrap();
     let source = base.join("fixture.rs");
     let fixtures = [
-        ("const _: &[u8] = glib_macros::cstr_bytes!(\"hello\"); fn valid() { let value = 1; let _ = glib_macros::clone!(@strong value => move || value); }", None),
+        ("const _: &[u8] = glib_macros::cstr_bytes!(\"hello\"); fn valid() { let value = 1; let _ = glib_macros::clone!(#[strong] value, move || value); }", None),
         ("#[derive(glib_macros::Enum)] enum Invalid { A }", Some("requires #[enum_type")),
-        ("fn main() { glib_macros::closure!(async || {}); }", Some("Async closure not allowed")),
+        ("fn main() { glib_macros::closure!(async || {}); }", Some("async closures not supported")),
         ("#[derive(gtk3_macros::CompositeTemplate)] struct Invalid;", Some("requires #[template")),
     ];
     for (text, expected) in fixtures {
@@ -161,7 +161,7 @@ fn macro_backports_preserve_valid_expansions_and_report_invalid_inputs() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn optimized_glib_string_iterator_backport_covers_both_directions() {
+fn optimized_glib_string_iterator_covers_both_directions() {
     use glib::variant::ToVariant;
     let value = ["alpha", "beta", "gamma"].to_variant();
     let mut iter = value.array_iter_str().unwrap();

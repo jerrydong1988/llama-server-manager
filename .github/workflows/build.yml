@@ -51,14 +51,8 @@ jobs:
       - name: Install pinned Rust audit tool
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit Rust dependencies
-        # Tauri 2 still depends on GTK3 on Linux. Local GLib/URLPattern backports
-        # are checked by check:rustsec-policy; the GLib advisory remains visible
-        # because its ABI-compatible package version is unchanged. The matching
-        # metadata and expiry live in .github/rustsec-allowlist.json; new
-        # advisories remain unignored and therefore block the release.
-        # Use the auditor's exit status directly. A separate Checks API report
-        # must not prevent the required quality job from recording its result.
-        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429
+        # Audit all platforms without exceptions and propagate the tool's exit status.
+        run: cargo audit --file src-tauri/Cargo.lock
       - name: Test Rust
         run: npm run test:rust
       - name: Lint Rust

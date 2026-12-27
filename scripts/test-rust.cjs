@@ -6,22 +6,20 @@ const { spawn } = require('node:child_process')
 const readline = require('node:readline')
 
 const root = path.resolve(__dirname, '..')
-const expectedManifests = {
-  glib_macros: path.join(root, 'src-tauri/vendor/glib-macros-0.18.5/Cargo.toml'),
-  gtk3_macros: path.join(root, 'src-tauri/vendor/gtk3-macros-0.18.2/Cargo.toml'),
-}
-const identity = value => {
-  const absolute = path.resolve(value)
-  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
-}
+const { lockedCrates } = require('./lib/locked-crates.cjs')
+const expectedPackages = Object.fromEntries(['glib-macros', 'gtk3-macros'].map(name => {
+  const copies = lockedCrates(name)
+  assert.equal(copies.length, 1, `Expected exactly one locked ${name} version`)
+  const [{ source, version }] = copies
+  return [name.replaceAll('-', '_'), `${source}#${name}@${version}`]
+}))
 
 function collectMacroArtifact(message, artifacts) {
   const name = message.target?.name
-  const expected = expectedManifests[name]
+  const expected = expectedPackages[name]
   if (message.reason !== 'compiler-artifact' || !expected
     || !message.target.kind?.includes('proc-macro')
-    || typeof message.manifest_path !== 'string'
-    || identity(message.manifest_path) !== identity(expected)) return
+    || message.package_id !== expected) return
   const library = message.filenames?.find(file => /\.(dll|so|dylib)$/.test(file))
   if (library) artifacts[name] = library
 }
@@ -56,7 +54,7 @@ async function main() {
   const artifacts = {}
   const compiled = await runCargo([...common, ...compileArgs, '--no-run', '--message-format=json'], process.env, artifacts)
   if (compiled !== 0) return compiled
-  for (const name of Object.keys(expectedManifests)) {
+  for (const name of Object.keys(expectedPackages)) {
     assert.ok(artifacts[name] && fs.existsSync(artifacts[name]), `Cargo did not report the reviewed ${name} library`)
   }
   return runCargo([...common, ...args], {
@@ -64,7 +62,7 @@ async function main() {
   })
 }
 
-module.exports = { collectMacroArtifact, expectedManifests }
+module.exports = { collectMacroArtifact, expectedPackages }
 if (require.main === module) main().then(code => { process.exitCode = code }).catch(error => {
   console.error(error.message)
   process.exitCode = 1

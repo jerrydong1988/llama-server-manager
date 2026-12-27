@@ -175,9 +175,9 @@ Built packages do not require Rust or Node.js. You need a supported OS, a compat
 
 ## 从源码构建 / Build from Source
 
-源码构建需要 Node.js 20.19.x 及更新的 20.x，或 Node.js 22.12 及以上版本、Rust stable（至少 1.89）和对应平台的 Tauri 系统依赖。
+源码构建需要 Node.js 20.19.x 及更新的 20.x，或 Node.js 22.12 及以上版本、Rust stable（至少 1.94）和对应平台的 Tauri 系统依赖。
 
-Source builds require Node.js 20.x from 20.19, or Node.js 22.12 or newer, stable Rust (at least 1.89), and platform-specific Tauri dependencies.
+Source builds require Node.js 20.x from 20.19, or Node.js 22.12 or newer, stable Rust (at least 1.94), and platform-specific Tauri dependencies.
 
 ```bash
 git clone https://github.com/jerrydong1988/llama-server-manager.git

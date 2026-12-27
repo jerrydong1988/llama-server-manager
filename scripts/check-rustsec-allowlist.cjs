@@ -14,13 +14,8 @@ if (missingFromPolicy.length || missingFromWorkflow.length) {
   throw new Error(`RustSec allowlist drift: undocumented=${missingFromPolicy.join(',') || '-'} inactive=${missingFromWorkflow.join(',') || '-'}`)
 }
 
-const reviewBy = new Date(`${policy.reviewBy}T23:59:59Z`)
-if (!Number.isFinite(reviewBy.getTime()) || reviewBy <= new Date()) {
-  throw new Error(`RustSec allowlist review expired on ${policy.reviewBy}`)
+if (policy.entries.length) {
+  throw new Error('This project has no approved RustSec exceptions')
 }
 
-if (policy.entries.some(entry => !entry.package || !entry.kind)) {
-  throw new Error('Each RustSec exception must name its package and warning kind')
-}
-
-console.log(`RustSec allowlist policy passed (${policy.entries.length} entries, review by ${policy.reviewBy}).`)
+console.log('RustSec policy passed with zero exceptions.')
