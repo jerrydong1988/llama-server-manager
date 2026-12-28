@@ -10,6 +10,7 @@ pub enum EngineKind {
     #[default]
     LlamaCpp,
     Gufo,
+    Qwenox,
     #[serde(rename = "fastflowlm")]
     FastFlowLm,
 }
@@ -27,6 +28,8 @@ impl EngineKind {
     fn for_file_name(name: &str, windows: bool) -> Self {
         if name.eq_ignore_ascii_case("gufo.exe") || name == "gufo" {
             Self::Gufo
+        } else if windows && name.eq_ignore_ascii_case("qwenox-engine-win.exe") {
+            Self::Qwenox
         } else if windows && name.eq_ignore_ascii_case("flm.exe") {
             Self::FastFlowLm
         } else {
@@ -37,7 +40,7 @@ impl EngineKind {
     /// Gufo and FastFlowLM bundles may share a directory with other engines, so
     /// their scan identity is the executable instead of the directory.
     pub fn identified_by_executable(self) -> bool {
-        matches!(self, Self::Gufo | Self::FastFlowLm)
+        matches!(self, Self::Gufo | Self::FastFlowLm | Self::Qwenox)
     }
 }
 
@@ -616,6 +619,9 @@ pub fn environment(config: &InstanceConfig) -> std::io::Result<Vec<(String, Stri
 }
 
 pub fn startup_grace(config: &InstanceConfig) -> std::time::Duration {
+    if crate::qwenox::enabled(config) {
+        return std::time::Duration::from_secs(config.qwenox.startup_timeout_seconds.into());
+    }
     if crate::fastflowlm::is_flm(config) {
         std::time::Duration::from_secs(600)
     } else if is_gufo(config) {

@@ -399,6 +399,10 @@ fn model_artifact_references(instance: &InstanceConfig) -> Result<ModelArtifactR
     let mut references = ModelArtifactReferences::default();
     for value in [
         instance.model_path.as_str(),
+        instance.qwenox.mtp_path.as_str(),
+        instance.qwenox.ngram_path.as_str(),
+        instance.qwenox.tokenizer_path.as_str(),
+        instance.qwenox.overlay_path.as_str(),
         instance.draft_model_path.as_str(),
         instance.mmproj_path.as_str(),
         instance.lora_path.as_str(),
@@ -1327,7 +1331,7 @@ struct EngineTreeInspection {
 fn inspect_engine_tree(root: &Path, max_depth: usize) -> Result<EngineTreeInspection, String> {
     // The marker guarantees that inventory created by the former two-level algorithm is not
     // reused after upgrading to recursive engine discovery.
-    let mut signature_parts = vec!["engine-tree-signature-v4-flm".to_string()];
+    let mut signature_parts = vec!["engine-tree-signature-v5-qwenox".to_string()];
     let mut executables = Vec::new();
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut visited = HashSet::new();
@@ -1346,6 +1350,10 @@ fn inspect_engine_tree(root: &Path, max_depth: usize) -> Result<EngineTreeInspec
         }
         signature_parts.push(format!("dir|{identity}"));
 
+        if let Some(exe) = crate::qwenox::discover(&dir) {
+            signature_parts.push(format!("qx|{}|{}", canonical_key(&exe), crate::qwenox::fingerprint(&exe.to_string_lossy())));
+            executables.push((dir.clone(), exe));
+        }
         let names = [ENGINE_EXE_NAME, if cfg!(windows) { "gufo.exe" } else { "gufo" }];
         for executable_name in names.into_iter().chain(cfg!(windows).then_some("flm.exe")) {
             let exe = dir.join(executable_name);
@@ -1423,6 +1431,7 @@ pub fn build_engine_info(dir: &Path, exe: &Path, _source: &str) -> Option<Engine
     let mut backend = utils::detect_backend(dir);
     // #10: Use the canonical directory path as a stable ID so moved directories do not break references.
     let kind = crate::gufo::EngineKind::for_executable(&exe.to_string_lossy());
+    if kind == crate::gufo::EngineKind::Qwenox { backend = "HIP".into(); }
     if kind == crate::gufo::EngineKind::FastFlowLm { backend = "Ryzen AI".into(); }
     let identity = if kind.identified_by_executable() { exe } else { dir };
     let id = std::fs::canonicalize(identity)
@@ -1433,6 +1442,7 @@ pub fn build_engine_info(dir: &Path, exe: &Path, _source: &str) -> Option<Engine
         kind,
         id,
         name: match kind {
+            crate::gufo::EngineKind::Qwenox => format!("Qwenox — {name} (gfx1151)"),
             crate::gufo::EngineKind::FastFlowLm => format!("FastFlowLM — {name}"),
             crate::gufo::EngineKind::Gufo => format!("Gufo — {name} ({backend})"),
             crate::gufo::EngineKind::LlamaCpp => format!("{name} ({backend})"),

@@ -43,7 +43,7 @@ function FleetRow({ instance, raw, now, copy, lang, open }: {
         onClick={() => open(instance.id)}>
         <span>{instance.name}</span><ChevronRight size={16} />
       </button>
-      <small>{instance.config.engine_kind === 'gufo' ? 'Gufo' : instance.config.engine_kind === 'fastflowlm' ? 'FastFlowLM' : 'llama.cpp'} · {workloadLabel(workload, lang)} · {instance.port}</small>
+      <small>{instance.config.engine_kind === 'gufo' ? 'Gufo' : instance.config.engine_kind === 'fastflowlm' ? 'FastFlowLM' : instance.config.engine_kind === 'qwenox' ? 'Qwenox' : 'llama.cpp'} · {workloadLabel(workload, lang)} · {instance.port}</small>
     </th>
     <td><span className="console-status" data-state={state}>
       {running && failed ? copy.healthFailed : instanceActivity(copy, instance, current, workload, now)}

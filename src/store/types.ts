@@ -58,7 +58,15 @@ export interface ModelDeletionResult {
   removedBytes: number
 }
 
-export type EngineKind = 'llama_cpp' | 'gufo' | 'fastflowlm'
+export type EngineKind = 'llama_cpp' | 'gufo' | 'fastflowlm' | 'qwenox'
+export interface QwenoxConfig {
+  family: string; api_model: string; engine_port: number
+  ngram_path: string; tokenizer_path: string; mtp_path: string; overlay_path: string
+  kv_pool_mode: string; kv_pool_tokens: number; prefill_chunk: number; mtp_gamma: number
+  drafter: string; gguf_native: string; router_q8: boolean; rope_factor: number
+  max_images: number; ram_checkpoints: number; disk_cache_gib: number; token_cache: boolean
+  startup_timeout_seconds: number; allow_over_budget: boolean
+}
 export interface FastFlowConfig {
   model_root: string
   primary_role: 'chat' | 'embedding' | 'rerank' | 'local' | 'on_demand'
@@ -218,7 +226,7 @@ export interface CheckpointEligibility {
 }
 
 export interface InstanceConfig {
-  engine_kind: EngineKind; gufo: GufoConfig; fastflowlm: FastFlowConfig;
+  engine_kind: EngineKind; gufo: GufoConfig; fastflowlm: FastFlowConfig; qwenox: QwenoxConfig;
   engine_options?: Record<string, string>
   // Launch policy. null explicit_overrides identifies a legacy config that has
   // not yet been migrated to intent-based command generation.

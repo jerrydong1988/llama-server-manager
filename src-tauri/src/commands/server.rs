@@ -1902,6 +1902,10 @@ fn prepare_launch_checked(
     config: InstanceConfig,
     engine_path: &str,
 ) -> AppResult<(InstanceConfig, ModelWorkload, Vec<String>)> {
+    if crate::qwenox::enabled(&config) {
+        let (config,cmd)=crate::qwenox::prepare(config,engine_path)?;
+        return Ok((config,ModelWorkload::Inference,cmd))
+    }
     if crate::fastflowlm::is_flm(&config) {
         if !cfg!(windows) || !config.engine_options.is_empty() || config.hip_no_pinned || !config.model_extra_files.is_empty() || !config.api_prefix.is_empty() {
             return Err(AppError::new("FLM_INCOMPATIBLE","Windows FLM managed instances require native FLM settings.", false));
@@ -2017,6 +2021,9 @@ pub(crate) fn validate_effective_launch_security(
     config: &InstanceConfig,
     command: &[String],
 ) -> AppResult<()> {
+    if crate::qwenox::enabled(config) {
+        return crate::qwenox::validate_spec(config,command,&config.id).map_err(Into::into)
+    }
     crate::model_attachments::validate_command(config, command)
         .map_err(|message| AppError::new("MODEL_ATTACHMENT_INVALID", message, false))?;
     let mut effective = config.clone();
@@ -2842,6 +2849,9 @@ pub(crate) fn probe_config_readiness(
     key: &str,
     config: &InstanceConfig,
 ) -> bool {
+    if crate::qwenox::enabled(config) {
+        return crate::qwenox::status::ready(client,config).is_some()
+    }
     if crate::fastflowlm::is_flm(config) {
         return crate::flm_status::probe(client,endpoint,config);
     }
@@ -3048,7 +3058,9 @@ struct RuntimeServiceStartParams<'a> {
 }
 
 async fn start_via_runtime_service(params: RuntimeServiceStartParams<'_>) -> AppResult<()> {
-    let working_directory = if crate::fastflowlm::is_flm(params.config) {
+    let working_directory = if crate::qwenox::enabled(params.config) {
+        Some(crate::qwenox::directory(params.config).to_string_lossy().into_owned())
+    } else if crate::fastflowlm::is_flm(params.config) {
         std::path::Path::new(&params.cmd[0]).parent().map(|p|p.to_string_lossy().into_owned())
     } else if crate::gufo::is_gufo(params.config) {
         Some(
@@ -3473,7 +3485,7 @@ async fn start_server_impl(
         executable_path: executable_path.to_string_lossy().to_string(),
         telemetry_session_id: telemetry_session_id.clone(),
         workload: workload.as_str().to_string(),
-        launch_config: Some(config.clone()),
+        launch_config: Some(crate::engine_process::runtime_snapshot(&config,&child)),
     };
     let launched_process = Arc::new(launch_record.process());
     crate::runtime_service::instance_ownership_changed();
@@ -3562,6 +3574,7 @@ async fn start_server_impl(
         );
     });
 
+    let monitor_config=crate::engine_process::runtime_snapshot(&config,&child);
     spawn_process_exit_supervisor(ProcessExitSupervisorParams {
         child,
         pid,
@@ -3576,7 +3589,7 @@ async fn start_server_impl(
     spawn_instance_monitor_thread(
         instance_id,
         launched_process,
-        &config,
+        &monitor_config,
         workload,
         telemetry_session_id,
         app,
@@ -3687,6 +3700,10 @@ pub(crate) fn wait_with_inference_sampling(
         std::thread::sleep(interval.saturating_sub(iteration_started.elapsed()));
         return;
     }
+    if engine_kind == crate::gufo::EngineKind::Qwenox {
+        std::thread::sleep(std::time::Duration::from_secs(1).saturating_sub(iteration_started.elapsed()));
+        return
+    }
     if engine_kind == crate::gufo::EngineKind::FastFlowLm {
         std::thread::sleep(interval.saturating_sub(iteration_started.elapsed()));
         return;
@@ -3787,6 +3804,7 @@ pub(crate) fn collect_instance_monitor_sample(
     process_system: &mut System,
     pid: u32,
     uptime_secs: u64,
+    config:&InstanceConfig,
 ) -> InstanceMonitorSample {
     let authenticated_get = |url: &str| {
         let request = client.get(url).timeout(std::time::Duration::from_secs(2));
@@ -3798,7 +3816,11 @@ pub(crate) fn collect_instance_monitor_sample(
     };
 
     let gpu_system = collect_gpu_and_system();
-    let (process_cpu, process_memory) = get_process_metrics(process_system, pid);
+    let (mut process_cpu, mut process_memory) = get_process_metrics(process_system, pid);
+    if crate::qwenox::enabled(config) && crate::qwenox::status::owned(config) {
+        let (cpu,memory)=get_process_metrics(process_system,config.qwenox.api_pid);
+        process_cpu+=cpu;process_memory+=memory;
+    }
     let cpu_percent = gpu_system.cpu_percent.unwrap_or(process_cpu);
     let memory_mb = if gpu_system.cpu_percent.is_some() {
         gpu_system.memory_mb.unwrap_or(process_memory)
@@ -3822,6 +3844,20 @@ pub(crate) fn collect_instance_monitor_sample(
         gpu_name: gpu_system.gpu_name,
     };
 
+    if crate::qwenox::enabled(config) {
+        let sample=crate::qwenox::status::sample(client,config);
+        let slots=crate::qwenox::status::get(client,config,"/kv").map(|kv|{
+            crate::qwenox::status::slots(&kv).iter().map(|v| crate::commands::telemetry::SlotSnapshotRecord{
+                slot_id:v["id"].as_u64().unwrap_or(0) as u32,is_processing:v["is_processing"]==true,
+                n_ctx:config.ctx_size,n_past:v["n_past"].as_u64().map(|n|n as u32),
+                task_id:None,cached_tokens:None,processed_tokens:None
+            }).collect()
+        });
+        return InstanceMonitorSample {
+            prefill_counters:sample.as_ref().map(|v|super::prefill::CounterTotals{prompt:v.prompt_tokens,generated:v.gen_tokens,seconds:None}),
+            metrics_clock:std::time::Instant::now(),metrics_ts:crate::commands::telemetry::current_time_ms(),system,llama:sample,slots
+        }
+    }
     let body = fetch_engine_metrics(client, endpoint_base, api_key, std::time::Duration::from_secs(2));
     let metrics_clock = std::time::Instant::now();
     let metrics_ts = crate::commands::telemetry::current_time_ms();
@@ -4017,6 +4053,7 @@ fn monitor_loop(
             &mut proc_sys,
             expected_pid,
             start_instant.elapsed().as_secs(),
+            &launch_config,
         );
         if !is_my_instance() {
             break;
@@ -4802,6 +4839,10 @@ pub async fn test_connection(
     };
     let scheme = effective_server_scheme(&launch_config);
     let prefix = launch_config.api_prefix.as_str();
+    if crate::qwenox::enabled(&launch_config) {
+        crate::qwenox::status::check(launch_config).await?;
+        return Ok("Qwenox ready".into())
+    }
     if crate::fastflowlm::is_flm(&launch_config) {
         let status=crate::flm_control::status(launch_config).await?;
         return if status["ready"]==true {Ok("FastFlowLM ready".into())} else {Err("FastFlowLM: model identity not confirmed".into())}
@@ -5121,6 +5162,13 @@ pub async fn get_slots(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SlotInfo>, String> {
     let config = running_launch_config(state.inner(), &instance_id)?;
+    if crate::qwenox::enabled(&config) {
+        let kv=crate::qwenox::status::check(config).await?;
+        return Ok(crate::qwenox::status::slots(&kv).iter().map(|v|SlotInfo {
+            id:v["id"].as_u64().unwrap_or(0) as u32,
+            is_processing:v["is_processing"]==true,n_ctx:v["n_ctx"].as_u64().unwrap_or(0) as u32
+        }).collect())
+    }
     let h = if config.host == "0.0.0.0" || config.host == "::" {
         "localhost"
     } else {
@@ -5173,6 +5221,12 @@ pub async fn get_metrics(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<MetricsInfo>, String> {
     let config = running_launch_config(state.inner(), &instance_id)?;
+    if crate::qwenox::enabled(&config) {
+        return tokio::task::spawn_blocking(move||{
+            let client=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().ok()?;
+            crate::qwenox::status::sample(&client,&config).map(|m|MetricsInfo{engine_counters:m.engine_counters,tokens_per_sec:m.tokens_per_sec,prompt_tokens:m.prompt_tokens,gen_tokens:m.gen_tokens,decode_calls_total:None,max_tokens_observed:m.max_tokens_observed,prompt_tokens_per_sec:m.prompt_tokens_per_sec,requests_processing:m.requests_processing,requests_deferred:m.requests_deferred,busy_slots_per_decode:None})
+        }).await.map_err(|e|e.to_string())
+    }
     let h = if config.host == "0.0.0.0" || config.host == "::" {
         "localhost"
     } else {

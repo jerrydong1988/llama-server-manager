@@ -21,7 +21,7 @@ function useEngineLabel() {
   return (item: Instance): EngineLabel => {
     const engine = resolveEffectiveEngine(item.config, engines, defaultId)
     const kind = item.config.engine_kind
-    const family = kind === 'gufo' ? 'Gufo' : kind === 'fastflowlm' ? 'FastFlowLM' : 'llama.cpp'
+    const family = kind === 'gufo' ? 'Gufo' : kind === 'fastflowlm' ? 'FastFlowLM' : kind === 'qwenox' ? 'Qwenox' : 'llama.cpp'
     if (!engine) return { text: family + ' · ' + getConfigTargetCopy(lang).missing }
     const name = engine.custom_name?.trim() || engine.name
     const backend = engine.backend?.trim()

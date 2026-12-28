@@ -1138,6 +1138,7 @@ mod tests {
                 ROUTER_LISTENER_CAPABILITY.into(),
                 GUFO_ENGINE_CAPABILITY.into(),
                 compatibility::FLM_ENGINE_CAPABILITY.into(),
+                compatibility::QWENOX_ENGINE_CAPABILITY.into(),
             ],
             config_revision: 1,
             background_enabled: false,
@@ -1188,6 +1189,9 @@ mod tests {
             .is_some_and(|value| value.is_empty()));
         assert!(has_required_runtime_capabilities(&status));
 
+        let mut old_engine = status.clone();
+        old_engine.capabilities.retain(|cap|cap!=compatibility::QWENOX_ENGINE_CAPABILITY);
+        assert!(!has_required_runtime_capabilities(&old_engine));
         let mut old_router = status.clone();
         old_router
             .capabilities

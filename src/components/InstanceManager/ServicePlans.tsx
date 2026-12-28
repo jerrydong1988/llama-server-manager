@@ -32,7 +32,7 @@ export function ServicePlans({ selected }: {selected?: Instance | null}) {
     setChoices(groups.find(g=>g.name===value)?.choices??{})
     setPreview(undefined)
   }
-  const control = selected?.status==='running' && selected.config.engine_kind!=='fastflowlm' && selected.config.launch_mode==='managed'
+  const control = selected?.status==='running' && !['fastflowlm','qwenox'].includes(selected.config.engine_kind) && selected.config.launch_mode==='managed'
   return <details className="console-surface rounded-xl border border-ui-line px-4 text-sm" data-testid="service-plans">
     <summary className="cursor-pointer py-3 font-medium text-ui-ink">{l.plans} {exec.busy && ' · '+exec.message}</summary>
     <div className="space-y-3 pb-4">

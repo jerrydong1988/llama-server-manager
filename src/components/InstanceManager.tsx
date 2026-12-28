@@ -1,3 +1,4 @@
+import { formatUptime } from '../store/instanceSummary'
 import { GufoCreateSource, type GufoService } from './InstanceManager/GufoCreateSource'
 import { useInstanceMenu } from './InstanceManager/useInstanceMenu'
 import { ServicePlans, RuntimeReading } from './InstanceManager/ServicePlans'
@@ -18,6 +19,7 @@ import { findMatchingProjector } from '../modelProjector'
 import { CommandFeedbackModal, MissingEngineBanner } from './InstanceManager/CommandFeedbackModal'
 import { configForEngine, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../gufo'
 import { FlmLive } from './FlmPanel'
+import { QwenoxSource, QwenoxLive, useQwenoxProfiles, prepareQwenox } from './Qwenox'
 import { flmRole, useFlmCatalog } from '../fastflowlm'
 import { gufoCopy } from '../i18n/gufoCopy'
 import { isConfiguredEngineMissing, resolveEffectiveEngine } from '../store/engineResolution'
@@ -83,19 +85,6 @@ const InstanceManager = () => {
     }
   }, [])
 
-  const formatUptime = (startTime?: number) => {
-    if (!startTime) return '--'
-    const ms = Date.now() - startTime
-    if (ms < 0) return '--'
-    const hours = Math.floor(ms / 3600000)
-    const minutes = Math.floor((ms % 3600000) / 60000)
-    if (hours > 24) {
-      const days = Math.floor(hours / 24)
-      return `${days}d ${hours % 24}h`
-    }
-    return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
-  }
-
   const engineMissingFor = useCallback((inst: Instance) => isConfiguredEngineMissing(inst.config, engines), [engines])
   const engineNameFor = useCallback((inst: Instance) => resolveEffectiveEngine(inst.config, engines, defaultEngineId)?.name
     || (engineMissingFor(inst) ? labels.configuredEngineMissing : t.instance.sysPath), [defaultEngineId, engineMissingFor, engines, labels.configuredEngineMissing, t.instance.sysPath])
@@ -142,6 +131,9 @@ const InstanceManager = () => {
   const filteredInstanceIds = useMemo(() => filteredInstances.map(inst => inst.id), [filteredInstances])
 
   const createEngine = engines.find(engine => pathsEqual(engine.id, newInst.engineId || defaultEngineId || ''))
+  const creatingQwenox = createEngine?.kind === 'qwenox'
+  const qx = useQwenoxProfiles(creatingQwenox && showCreateModal ? createEngine.id : '')
+  const selectedQx = qx.profiles.find(p => p.name === newInst.modelId)
   const creatingFlm = createEngine?.kind === 'fastflowlm'
   const flmCatalog = useFlmCatalog(creatingFlm && showCreateModal ? createEngine.id : '', '')
   const selectedFlm = flmCatalog.models.find(m => m.installed && m.name === newInst.modelId)
@@ -150,7 +142,7 @@ const InstanceManager = () => {
   const gufoLabels = gufoCopy(lang)
   const handleCreate = async () => {
     const model = models.find(m => m.id === newInst.modelId)
-    if (creatingFlm ? !selectedFlm : (!vector && !model) || !newInst.modelPath) return
+    if (creatingQwenox ? !newInst.modelPath : creatingFlm ? !selectedFlm : (!vector && !model) || !newInst.modelPath) return
 
     try {
       const portFree = await invoke<boolean>('check_port', { port: newInst.port, host: '127.0.0.1' })
@@ -167,7 +159,7 @@ const InstanceManager = () => {
     const id = crypto.randomUUID()
     let config = defaultInstanceConfig()
     config.id = id
-    config.name = newInst.name || selectedFlm?.name || model?.name.replace('.gguf', '') || (vector ? 'Gufo ' + service : 'FastFlowLM')
+    config.name = newInst.name || selectedQx?.name || (creatingQwenox ? newInst.modelPath.split(/[\\/]/).pop() : '') || selectedFlm?.name || model?.name.replace('.gguf', '') || (vector ? 'Gufo ' + service : 'FastFlowLM')
     config.model_path = newInst.modelPath
     config = markExplicitOverride(config, 'mmproj_path', newInst.mmprojPath)
     config.port = newInst.port
@@ -175,6 +167,10 @@ const InstanceManager = () => {
     config.engine_id = newInst.engineId || defaultEngineId || ''
     if (createEngine) config = configForEngine(config, createEngine)
     if (vector) config = { ...config, embedding: true, reranking: service === 'rerank', alias: config.name }
+    if (creatingQwenox) {
+      try { config=await prepareQwenox(config,selectedQx,labels.configuredEngineMissing) }
+      catch(err) {setPortStatus(String(err));return}
+    }
     if (creatingFlm && selectedFlm) {
       const role = flmRole(selectedFlm)
       const fixed = role === 'asr' || role === 'decision'
@@ -192,7 +188,7 @@ const InstanceManager = () => {
       id,
       name: config.name,
       status: 'stopped',
-      model: selectedFlm?.name || model?.name || config.name,
+      model: selectedQx?.name || selectedFlm?.name || model?.name || config.name,
       port: newInst.port,
       healthCheck: 'pending',
       config: normalized.config,
@@ -201,7 +197,7 @@ const InstanceManager = () => {
     setSelectedInstanceId(id)
     setShowCreateModal(false)
     setService('llm')
-    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + 1, engineId: newInst.engineId, native1M: false })
+    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + (creatingQwenox ? 2 : 1), engineId: newInst.engineId, native1M: false })
     setPortStatus('')
   }
   const handleDelete = async (id: string) => {
@@ -717,6 +713,7 @@ const InstanceManager = () => {
                 </div>
                 </details>
               </div>
+              {selectedInstance.config.engine_kind === 'qwenox' && selectedInstance.status === 'running' && <QwenoxLive key={selectedInstance.id} id={selectedInstance.id} />}
               {selectedInstance.config.engine_kind === 'fastflowlm' && selectedInstance.status === 'running' && <FlmLive key={selectedInstance.id} id={selectedInstance.id} />}
               {(selectedInstance.config.engine_kind ?? 'llama_cpp') === 'llama_cpp' && <CheckpointStatusCard instance={selectedInstance} />}
 
@@ -752,7 +749,8 @@ const InstanceManager = () => {
                 <GufoCreateSource engine={createEngine} lang={lang} role={service} model={newInst.modelPath} change={(r,path)=>{
                   setService(r); setNewInst({...newInst,modelId:'',modelPath:path,mmprojPath:'',native1M:false})
                 }}>
-                {creatingFlm ? <div className="grid gap-2">
+                {creatingQwenox ? <QwenoxSource catalog={qx} value={newInst.modelId} model={newInst.modelPath} change={(name, modelPath) =>
+                  setNewInst(current => ({...current,modelId:name,modelPath,mmprojPath:''}))} /> : creatingFlm ? <div className="grid gap-2">
                   <SelectInput value={newInst.modelId} onChange={e=>setNewInst({...newInst,modelId:e.target.value})}>
                     <option value="">{flmCatalog.loading ? '…' : t.instance.selectModelPlaceholder}</option>
                     {flmCatalog.models.filter(m=>m.installed).map(m=><option key={m.name} value={m.name}>{m.name} · {flmRole(m)}</option>)}
@@ -777,11 +775,12 @@ const InstanceManager = () => {
                 <SelectInput className="w-full"
                   value={newInst.engineId || defaultEngineId || ''}
                   onChange={e => {
-                    const nextFlm = engines.find(item => item.id === e.target.value)?.kind === 'fastflowlm'
+                    const next = engines.find(item => item.id === (e.target.value || defaultEngineId))?.kind
+                    const nextFlm = next === 'fastflowlm'
                     setService('llm')
                     setNewInst({ ...newInst, engineId: e.target.value, native1M: false,
-                      ...(vector || nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
-                      port: nextFlm && newInst.port === 8080 ? 52626 : newInst.port })
+                      ...(vector || creatingQwenox || next === 'qwenox' || nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
+                      port: nextFlm && newInst.port === 8080 ? 52626 : next === 'qwenox' && newInst.port === 8080 ? 18871 : newInst.port })
                   }}
                 >
                   <option value="">{t.instance.sysPath}</option>
@@ -817,7 +816,7 @@ const InstanceManager = () => {
             </div>
             <div className="flex gap-3 border-t border-ui-line px-6 py-4">
               <Button onClick={() => setShowCreateModal(false)} variant="subtle" className="flex-1">{t.instance.cancelCreate}</Button>
-              <Button onClick={handleCreate} disabled={creatingFlm ? !selectedFlm : vector ? !newInst.modelPath.trim() : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
+              <Button onClick={handleCreate} disabled={creatingQwenox ? !newInst.modelPath : creatingFlm ? !selectedFlm : vector ? !newInst.modelPath.trim() : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
             </div>
           </Surface>
         </div>

@@ -172,7 +172,7 @@ fn observe(run: &RunningInstance) -> Result<Observation, String> {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .unwrap_or_default()
     };
-    let can_poll = ready && !crate::fastflowlm::is_flm(config);
+    let can_poll = ready && !crate::fastflowlm::is_flm(config) && !crate::qwenox::enabled(config);
     let props = if can_poll {
         json("/props")
     } else {

@@ -67,7 +67,7 @@ pub(super) async fn prepare(
         // Preserve bytes and avoid count requests entirely when hard quotas are off.
         return Ok(prepared);
     };
-    if target.flm.is_some() {
+    if target.flm.is_some() || (target.qwenox.is_some() && path != "/v1/messages") {
         // FLM does not implement llama.cpp's exact count endpoints.
         return Err(QuotaError::Unmetered)
     }

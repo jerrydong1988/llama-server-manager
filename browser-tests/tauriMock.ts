@@ -292,6 +292,23 @@ const instanceConfig: InstanceConfig = {
   explicit_overrides: ['temp', 'top_k', 'kv_unified', 'kv_unified_mode', 'models_autoload', 'image_min_tokens'],
 }
 
+if (BROWSER_SCENARIO === 'qwenox') {
+  engine.kind='qwenox'
+  engine.name='Qwenox'
+  engine.backend='HIP'
+  engine.version='c44d39d'
+  engine.exe='C:\\browser-test\\Qwenox\\build\\runtime\\c44d39d\\qwenox-engine-win.exe'
+  instanceConfig.engine_kind='qwenox'
+  instanceConfig.alias='Qwen4-35B'
+  instanceConfig.name='Qwen4-35B'
+  instanceConfig.model_path='D:\\Models\\Qwen4-35B-A3B-Q4_K_M.gguf'
+  instanceConfig.ctx_size=1048576
+  instanceConfig.parallel=1
+  instanceConfig.api_key='example-local-api'
+  instanceConfig.qwenox.api_model='Qwen4-35B'
+  instanceConfig.explicit_overrides=[]
+}
+
 if (BROWSER_SCENARIO === 'flm') {
   engine.kind='fastflowlm'
   engine.name='FastFlowLM'
@@ -1676,12 +1693,23 @@ mockIPC((command, payload) => {
       mdnsDiscoveryActive = false
       return 'stopped'
     case 'resolve_path': return args.path === 'models' ? 'C:\\browser-test\\models' : String(args.path ?? '')
+    case 'qwenox_profiles':
+      return [{name:'Qwen4 · HGN',model_path:'D:\\Models\\Qwen4.hgn',alias:'new-35b',ctx_size:32768,parallel:2,mmproj_path:'',qwenox:{...instanceConfig.qwenox,api_model:'new-35b',tokenizer_path:'D:\\Models\\tokenizer'}}]
+    case 'qwenox_estimate': {
+      const c=args.config as InstanceConfig
+      const over=c.parallel>1 && c.ctx_size>262144
+      return {available:true,allowed:true,within_arena_budget:!over,required_gib:over?108:68.04,weights_gib:26.2,kv_gib:32.36,workspace_gib:5.48,reserve_gib:4,budget_gib:95,device:'AMD Radeon 8060S'}
+    }
     case 'flm_catalog':
       return {models:[{name:'llama3.2:1b',installed:true,available_backends:['flm'],default_context_length:32768},
         {name:'embed-gemma2:740m',installed:true,model_kind:'embedding'},
         {name:'whisper-v3:turbo',installed:true,label:['transcription']},
         {name:'d3:lite',installed:true,label:['decision']}], validation:{ready:true,npu_platform:'aie2p'}}
     case 'generate_server_command': {
+      if(BROWSER_SCENARIO==='qwenox'){
+        const c=args.config as InstanceConfig
+        return {command:[engine.exe,c.model_path,'--serve','--port','18080','--lsm-qwenox-api','qwenox-api-35b-win.exe','--port',String(c.port)],unsupportedFlags:[],emittedOverrideKeys:[]}
+      }
       if (BROWSER_SCENARIO==='flm') {
         const c=args.config as InstanceConfig
         return {command:[engine.exe,'serve',c.fastflowlm.primary_tag,'--port',String(c.port)],unsupportedFlags:[],emittedOverrideKeys:[]}

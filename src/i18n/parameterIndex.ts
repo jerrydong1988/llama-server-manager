@@ -1,4 +1,4 @@
-import type { InstanceConfig, KvCheckpointConfig, GufoConfig, FastFlowConfig } from '../store/types'
+import type { InstanceConfig, KvCheckpointConfig, GufoConfig, FastFlowConfig, QwenoxConfig } from '../store/types'
 import type { ProxyConfig, ProxyApiKey, ProxyRoute } from '../components/routing/model'
 import { parameterFlags } from '../parameterCatalog'
 import { inputs } from './engineOptions'
@@ -208,7 +208,7 @@ const parameters = {
   sse_ping_interval: 'ssePingInterval',
   reuse_port: 'reusePort',
   auto_start: ['随程序自动启动', 'Start automatically'],
-} as const satisfies Directory<Omit<InstanceConfig, 'gufo' | 'fastflowlm' | 'kv_checkpoint'>>
+} as const satisfies Directory<Omit<InstanceConfig, 'gufo' | 'fastflowlm' | 'kv_checkpoint' | 'qwenox'>>
 
 const checkpoints = {
   enabled: ['启用检查点', 'Enabled'],
@@ -221,6 +221,30 @@ const checkpoints = {
   allow_local_validation: ['允许本地验证', 'Allow local validation'],
   accept_unverified_risk: ['接受未经验证的风险', 'Accept unverified risk'],
 } as const satisfies Directory<KvCheckpointConfig>
+
+const qwenox = {
+  family: ["模型系列","Model family"],
+  api_model: ["API 模型 ID","API model ID"],
+  engine_port: ["推理端口","Engine port"],
+  ngram_path: ["PLE 词表","PLE table"],
+  tokenizer_path: ["词表目录","Tokenizer folder"],
+  mtp_path: ["MTP 草稿模型","MTP weights"],
+  overlay_path: ["覆盖层","Overlay"],
+  kv_pool_mode: ["页池模式","Pool mode"],
+  kv_pool_tokens: ["KV 池容量","KV pool size"],
+  prefill_chunk: ["预填充块","Prefill chunk"],
+  mtp_gamma: ["草稿长度（0 为自动）","Draft length (0 for auto)"],
+  drafter: ["草稿模式","Draft mode"],
+  gguf_native: ["GGUF 稠密层精度","GGUF dense precision"],
+  router_q8: ["量化路由器权重 (Q8)","Quantize router weights (Q8)"],
+  rope_factor: ["RoPE 扩展倍率","RoPE factor"],
+  max_images: ["每个请求的图片上限","Images per request"],
+  ram_checkpoints: ["内存检查点数","RAM checkpoints"],
+  disk_cache_gib: ["磁盘快照上限 (GiB)","Disk snapshots (GiB)"],
+  token_cache: ["保留分词缓存","Persist token cache"],
+  startup_timeout_seconds: ["启动超时（秒）","Startup timeout (s)"],
+  allow_over_budget: ["允许本实例超出显存池预算使用共享内存","Allow this instance to exceed the VRAM budget using shared memory"],
+} as const satisfies Directory<QwenoxConfig>
 
 const gufo = {
   model_family: ['模型系列', 'Model family'],
@@ -441,12 +465,12 @@ export function directoryCopy(lang: string) {
   return lang === 'zh-CN' ? {
     title: '全局参数索引', search: '搜索中文、英文、字段名或命令行参数', all: '全部分类', count: '项',
     help: '只读索引包含系统管理字段。实际可编辑项由模型、引擎版本和运行状态决定。',
-    groups: ['实例与模型', 'KV 检查点', 'Gufo', 'FastFlowLM', '路由服务', '密钥与配额', '路由规则', 'llama.cpp 扩展', 'Gufo 扩展'],
+    groups: ['实例与模型', 'KV 检查点', 'Gufo', 'FastFlowLM', '路由服务', '密钥与配额', '路由规则', 'llama.cpp 扩展', 'Gufo 扩展', 'Qwenox'],
     empty: '没有匹配的参数', close: '关闭索引',
   } : {
     title: 'Parameter index', search: 'Search labels, field names or flags', all: 'All categories', count: 'fields',
     help: 'Includes app-managed fields. Editable options depend on the model, engine version and service state.',
-    groups: ['Instance & model', 'KV checkpoints', 'Gufo', 'FastFlowLM', 'Router', 'Keys & quotas', 'Routes', 'llama.cpp options', 'Gufo options'],
+    groups: ['Instance & model', 'KV checkpoints', 'Gufo', 'FastFlowLM', 'Router', 'Keys & quotas', 'Routes', 'llama.cpp options', 'Gufo options', 'Qwenox'],
     empty: 'No matching parameters', close: 'Close index',
   }
 }
@@ -470,6 +494,7 @@ export function directoryEntries(lang: string) {
       add(group, prefixes[group] + key, caption, flags)
     }
   })
+  for (const [key, caption] of Object.entries(qwenox)) add(9, 'qwenox.' + key, caption)
   for (const isGufo of [false, true]) {
     const localized = inputs('zh-CN', isGufo).flatMap(g => g.entries)
     const english = new Map(inputs('en-US', isGufo).flatMap(g => g.entries).map(([key, name]) => [key, name]))

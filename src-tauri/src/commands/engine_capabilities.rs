@@ -753,6 +753,9 @@ fn update_fingerprint_hash(hash: &mut u64, bytes: &[u8]) {
 }
 
 pub(crate) fn executable_fingerprint(executable: &str) -> String {
+    if crate::gufo::EngineKind::for_executable(executable) == crate::gufo::EngineKind::Qwenox {
+        return crate::qwenox::fingerprint(executable);
+    }
     const SAMPLE_BYTES: u64 = 32 * 1024;
 
     let path = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.into());
@@ -863,6 +866,24 @@ fn gufo_deployment_commit(exe: &std::path::Path) -> Option<String> {
 }
 
 fn probe_engine(mut engine: EngineInfo) -> EngineInfo {
+    if engine.kind == crate::gufo::EngineKind::Qwenox {
+        let package = crate::qwenox::Installation::from_exe(&engine.exe).and_then(|b| {
+            b.verify_package()?;
+            Ok(b.version)
+        });
+        engine.version = package.clone().unwrap_or_default();
+        let status = if package.is_ok() {"detected"} else {"failed"};
+        engine.capabilities = EngineCapabilities {
+            status:status.into(),version_status:status.into(),
+            version_probe_detail:Some("Qwenox runtime.json v1 · HIP gfx1151".into()),
+            executable_fingerprint: executable_fingerprint(&engine.exe),
+            reported_defaults_version:REPORTED_DEFAULTS_VERSION,
+            persistence_revision:PERSISTENCE_REVISION,
+            probed_at:Some(SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs()).unwrap_or(0)),
+            error:package.err(),..Default::default()
+        };
+        return engine;
+    }
     let fingerprint_before = executable_fingerprint(&engine.exe);
     let flm = engine.kind == crate::gufo::EngineKind::FastFlowLm;
     let version_output = if flm { run_bounded_args(&engine.exe, &["version", "--json"]) } else { run_bounded(&engine.exe, "--version") };

@@ -219,6 +219,7 @@ mod flm;
 struct ResolvedProxyTarget {
     checkpoint_pid: Option<u32>,
     flm: Option<Arc<InstanceConfig>>,
+    qwenox: Option<Arc<InstanceConfig>>,
     flm_role: String,
     public: ProxyTarget,
     engine_kind: crate::gufo::EngineKind,
@@ -990,6 +991,7 @@ fn resolved_target_for_id(
     let workload = stored_instance_workload(config, &running_info.workload);
     Some(ResolvedProxyTarget {
         checkpoint_pid: config.kv_checkpoint.enabled.then_some(running_info.pid),
+        qwenox:crate::qwenox::enabled(config).then(||Arc::new(config.clone())),
         flm:crate::fastflowlm::is_flm(config).then(||Arc::new(config.clone())),
         flm_role:String::new(),
         engine_kind: config.engine_kind,
@@ -1001,7 +1003,9 @@ fn resolved_target_for_id(
             port: running_info.port,
             running: true,
         },
-        upstream_model_id: if config.alias.trim().is_empty() {
+        upstream_model_id: if crate::qwenox::enabled(config) {
+            crate::qwenox::model(config).into()
+        } else if config.alias.trim().is_empty() {
             config.model_path.trim().to_string()
         } else {
             config.alias.trim().to_string()
@@ -2030,6 +2034,7 @@ async fn fetch_input_token_count(
     proxy_config: &ProxyConfig,
 ) -> Option<u64> {
     match counter {
+        InputTokenCounter::Native(path) if target.qwenox.is_some() && path!="/v1/messages/count_tokens" => None,
         InputTokenCounter::Native(path) => fetch_token_count_value(
             client,
             target,
@@ -2043,8 +2048,14 @@ async fn fetch_input_token_count(
         .and_then(serde_json::Value::as_u64),
         InputTokenCounter::Completion => {
             let bodies = completion_tokenize_bodies(upstream_body)?;
-            let counts = futures_util::future::join_all(bodies.into_iter().map(|body| {
-                fetch_token_count_value(client, target, headers, "/tokenize", body, proxy_config)
+            let counts = futures_util::future::join_all(bodies.into_iter().map(|body| async move {
+                if target.qwenox.is_some() {
+                    let value:serde_json::Value=serde_json::from_slice(&body).ok()?;
+                    let text=value.get("content")?.as_str()?;
+                    let request=Bytes::from(serde_json::to_vec(&json!({"text":text})).ok()?);
+                    return fetch_token_count_value(client,target,headers,"/v1/tokenize",request,proxy_config).await
+                }
+                fetch_token_count_value(client, target, headers, "/tokenize", body, proxy_config).await
             }))
             .await;
             let mut maximum = None;
@@ -2271,6 +2282,20 @@ async fn probe_target(
     config: ProxyConfig,
 ) {
     let started = std::time::Instant::now();
+    if let Some(q)=&target.qwenox {
+        match crate::qwenox::status::check((**q).clone()).await {
+            Ok(kv)=>{
+                let slots=serde_json::Value::Array(crate::qwenox::status::slots(&kv));
+                let mut caps=capabilities_from_values(None,Some(&slots),&TargetCapabilities::default());
+                caps.context_length=kv["slot_ctx"].as_u64();
+                caps.updated_at_ms=current_time_ms().max(0) as u64;
+                caps.modalities=if q.mmproj_path.is_empty(){json!({"vision":false})}else{json!({"vision":true})};
+                runtime.mark_probe_success(&target.public.instance_id,started.elapsed().as_secs_f64()*1000.0,Some(caps));
+            }
+            Err(err)=>runtime.mark_probe_failure(&target.public.instance_id,err,1,Duration::from_millis(config.recovery_cooldown_ms)),
+        }
+        return
+    }
     // Gufo /health is liveness: it can succeed while weights/cache are loading.
     // Require the selected model to be ready before admitting router traffic.
     let health = if let Some(instance)=&target.flm {
@@ -2503,6 +2528,10 @@ async fn proxy_props(State(router_state): State<ProxyRouterState>, uri: Uri) -> 
         );
     };
     if target.flm.is_some(){return error_response(ProxyApiFormat::OpenAi,StatusCode::NOT_FOUND,"No llama.cpp properties for this target")}
+    if let Some(q)=&target.qwenox {
+        return Json(json!({"default_generation_settings":{"n_ctx":q.ctx_size},"total_slots":q.parallel,
+            "modalities":{"vision":!q.mmproj_path.is_empty()}})).into_response()
+    }
     match fetch_target_json(&target, "/props", &config).await {
         Ok(value) => {
             let public_model =
@@ -2536,6 +2565,12 @@ async fn proxy_slots(State(router_state): State<ProxyRouterState>, uri: Uri) -> 
         );
     };
     if target.flm.is_some(){return error_response(ProxyApiFormat::OpenAi,StatusCode::NOT_FOUND,"No llama.cpp slots for this target")}
+    if let Some(q)=&target.qwenox {
+        return match crate::qwenox::status::check((**q).clone()).await {
+            Ok(kv)=>Json(crate::qwenox::status::slots(&kv)).into_response(),
+            Err(message)=>error_response(ProxyApiFormat::OpenAi,StatusCode::SERVICE_UNAVAILABLE,&message)
+        }
+    }
     let upstream_path = if query_parameter(&uri, "fail_on_no_slot").as_deref() == Some("1") {
         "/slots?fail_on_no_slot=1"
     } else {
@@ -2604,7 +2639,7 @@ fn model_health_snapshots(
         .filter(|target| seen.insert(target.public.instance_id.clone()))
         .map(|target| {
             let mut snapshot = runtime.target_snapshot(&target.public.instance_id);
-            if target.engine_kind == crate::gufo::EngineKind::Gufo && snapshot.last_success_at_ms == 0 {
+            if (target.engine_kind == crate::gufo::EngineKind::Gufo || target.qwenox.is_some()) && snapshot.last_success_at_ms == 0 {
                 snapshot.ready = false;
                 snapshot.status = "loading".into();
             }
@@ -2942,7 +2977,7 @@ fn select_proxy_target(
     let scheduling = candidates
         .iter()
         .filter(|target| {
-            target.engine_kind != crate::gufo::EngineKind::Gufo || {
+            (target.engine_kind != crate::gufo::EngineKind::Gufo && target.qwenox.is_none()) || {
                 let health = router_state.runtime.target_snapshot(&target.public.instance_id);
                 health.ready && health.last_success_at_ms > 0
             }
@@ -3485,7 +3520,8 @@ async fn proxy_upstream(
     }
 
     let prior=resolution.candidates.len();
-    resolution.candidates.retain(|c|flm::supports(c,uri.path()));
+    resolution.candidates.retain(|c|flm::supports(c,uri.path()) && (c.qwenox.is_none() ||
+        matches!(uri.path(),"/v1/chat/completions"|"/v1/completions"|"/v1/responses"|"/v1/messages"|"/v1/messages/count_tokens")));
     if prior>0 && resolution.candidates.is_empty(){
         return error_response(api_format,StatusCode::BAD_REQUEST,"Requested endpoint is not available for this model");
     }
@@ -3516,6 +3552,11 @@ async fn proxy_upstream(
         }
     }
     global_permit.target(&response_model, &target.public.instance_id);
+    if let Some(q)=&target.qwenox {
+        if !crate::qwenox::status::owned(q) {
+            return error_response(api_format,StatusCode::SERVICE_UNAVAILABLE,"Qwenox process pair is not ready")
+        }
+    }
     let upstream_body = if target.flm.is_some(){
         if let Err(message)=flm::resolve_live(&mut target,&proxy_config).await {
             return error_response(api_format, StatusCode::SERVICE_UNAVAILABLE,&message)
@@ -5799,7 +5840,7 @@ mod tests {
     fn target_url_brackets_ipv6_and_preserves_prefix_and_query() {
         let target = super::ResolvedProxyTarget {
             checkpoint_pid: None,
-            flm: None, flm_role: String::new(),
+            qwenox: None, flm: None, flm_role: String::new(),
             engine_kind: crate::gufo::EngineKind::LlamaCpp,
             public: ProxyTarget {
                 instance_id: "ipv6".into(),

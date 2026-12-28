@@ -29,7 +29,7 @@ export function ServiceBench({instance,lang}:{instance:Instance|null;lang:string
   const [parallel,setParallel]=useState(false)
   const cancelled=useRef(false)
   const executing=useExecution(s=>s.busy)
-  const valid=instance?.status==='running' && instance.config.engine_kind!=='fastflowlm' &&
+  const valid=instance?.status==='running' && !['fastflowlm','qwenox'].includes(instance.config.engine_kind) &&
     !instance.config.embedding && !instance.config.reranking && instance.config.launch_mode==='managed'
   async function measure(){
     if(phase || !instance || !valid || executing || useExecution.getState().busy)return

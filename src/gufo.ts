@@ -29,6 +29,10 @@ export function configForEngine(config: InstanceConfig, engine: EngineInfo): Ins
   const next = { ...defaultInstanceConfig(), id: config.id, name: config.name,
     model_path: config.model_path, mmproj_path: config.mmproj_path, alias: config.alias,
     port: config.port, api_key: config.api_key, engine_id: engine.id, engine_kind: kind }
+  if (kind === 'qwenox') {
+    return { ...next, host: '127.0.0.1', parallel: 1, ctx_size: 32768, ctx_size_auto: false,
+      qwenox: { ...next.qwenox, family: /flash/i.test(config.model_path) ? 'flash' : '35b' } }
+  }
   if (kind === 'fastflowlm') {
     return { ...next, model_path: '', mmproj_path: '', host: '127.0.0.1', api_key: '', ctx_size: 0, parallel: 1 }
   }

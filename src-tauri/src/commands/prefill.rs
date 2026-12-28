@@ -61,7 +61,7 @@ impl CounterSample {
         let tokens = self.totals.prompt.checked_sub(previous.totals.prompt)?;
         let seconds = match self.kind {
             EngineKind::FastFlowLm => return None,
-            EngineKind::Gufo => wall.as_secs_f64(),
+            EngineKind::Gufo | EngineKind::Qwenox => wall.as_secs_f64(),
             EngineKind::LlamaCpp => self.totals.seconds? - previous.totals.seconds?,
         };
         if seconds < 0.0 || (tokens > 0 && seconds == 0.0) {
@@ -93,7 +93,7 @@ impl PrefillCounters {
         let basis = match kind {
             EngineKind::LlamaCpp => CounterBasis::EngineTime,
             EngineKind::FastFlowLm => return,
-            EngineKind::Gufo => CounterBasis::WallTime,
+            EngineKind::Gufo | EngineKind::Qwenox => CounterBasis::WallTime,
         };
         if self
             .intervals
@@ -105,7 +105,7 @@ impl PrefillCounters {
         }
         let current = counters
             .filter(|v| {
-                kind == EngineKind::Gufo || v.seconds.is_some_and(|n| n.is_finite() && n >= 0.0)
+                matches!(kind, EngineKind::Gufo | EngineKind::Qwenox) || v.seconds.is_some_and(|n| n.is_finite() && n >= 0.0)
             })
             .map(|totals| CounterSample {
                 kind,

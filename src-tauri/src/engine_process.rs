@@ -5,6 +5,18 @@ pub(crate) type Child = std::process::Child;
 #[cfg(windows)]
 pub(crate) use windows::Child;
 
+pub(crate) fn runtime_snapshot(config:&crate::models::InstanceConfig,child:&Child)->crate::models::InstanceConfig {
+    #[cfg(windows)]
+    if let Some(api)=child.companion(){
+        let mut c=config.clone();
+        c.qwenox.engine_pid=child.id();
+        c.qwenox.api_pid=api;
+        return c;
+    }
+    let _=child;
+    config.clone()
+}
+
 pub(crate) fn launch_path(path: &str) -> String {
     #[cfg(windows)]
     { windows::launch_path(path) }
@@ -35,6 +47,10 @@ pub(crate) fn spawn(args: &[String], cwd: Option<&str>, config: &crate::models::
 }
 
 pub(crate) fn spawn_with_timing(args: &[String], cwd: Option<&str>, config: &crate::models::InstanceConfig, _flm_timing: bool) -> std::io::Result<Child> {
+    if crate::qwenox::enabled(config) {
+        #[cfg(windows)] {return windows::spawn_qwenox(args,config);}
+        #[cfg(not(windows))] {return Err(std::io::Error::other("Qwenox requires Windows x64"));}
+    }
     #[cfg(windows)]
     if crate::fastflowlm::is_flm(config) {
         use std::io::Error;
@@ -212,19 +228,65 @@ mod windows {
         child.flm=Some(FlmEvent(child.pid));
         Ok(child)
     }
+    struct Pair {
+        job: OwnedHandle,
+        api: Box<Child>,
+    }
+    pub(super) fn spawn_qwenox(args:&[String],config:&crate::models::InstanceConfig)->io::Result<Child> {
+        use windows_sys::Win32::System::JobObjects::*;
+        let plan=crate::qwenox::process::spawn_plan(config,args)?;
+        let split=args.iter().position(|a|a==crate::qwenox::SEPARATOR).ok_or_else(||io::Error::other("Missing API plan"))?;
+        let job=unsafe {
+            let raw=CreateJobObjectW(std::ptr::null(),std::ptr::null());
+            if raw.is_null(){return Err(io::Error::last_os_error())}
+            let job=OwnedHandle::from_raw_handle(raw);
+            let mut info:JOBOBJECT_EXTENDED_LIMIT_INFORMATION=std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(raw,JobObjectExtendedLimitInformation,(&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),std::mem::size_of_val(&info) as u32)==0{
+                return Err(io::Error::last_os_error())
+            }
+            job
+        };
+        let mut engine=spawn_inner(&args[..split],Some(&plan.cwd),&plan.engine_env,false,Some(&job))?;
+        let mut api=spawn_inner(&args[split+1..],Some(&plan.cwd),&plan.api_env,false,Some(&job))?;
+        // One merged stream per side. The existing two log pumps drain both concurrently.
+        engine.stderr=api.stdout.take();
+        engine.store_lease=Some(plan.lease);
+        engine.pair=Some(Pair{job,api:Box::new(api)});
+        Ok(engine)
+    }
     pub(crate) struct Child {
         process: OwnedHandle,
         flm: Option<FlmEvent>,
+        pair: Option<Pair>,
         pub(super) store_lease: Option<std::fs::File>,
         pid: u32,
         pub stdout: Option<std::fs::File>,
         pub stderr: Option<std::fs::File>,
     }
     impl Child {
+        pub(crate) fn companion(&self)->Option<u32>{self.pair.as_ref().map(|pair|pair.api.id())}
+        fn wait_pair(&mut self,timeout:u32)->io::Result<Option<std::process::ExitStatus>>{
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            let pair=self.pair.as_ref().ok_or_else(||io::Error::other("Missing engine pair"))?;
+            let handles=[self.process.as_raw_handle(),pair.api.process.as_raw_handle()];
+            unsafe {
+                let who=WaitForMultipleObjects(2,handles.as_ptr(),0,timeout);
+                if who==WAIT_TIMEOUT{return Ok(None)}
+                if who!=WAIT_OBJECT_0 && who!=WAIT_OBJECT_0+1{return Err(io::Error::last_os_error())}
+                let mut code=1;
+                if GetExitCodeProcess(handles[(who-WAIT_OBJECT_0) as usize],&mut code)==0{return Err(io::Error::last_os_error())}
+                if who!=WAIT_OBJECT_0 && code==86 { code=1; }
+                TerminateJobObject(pair.job.as_raw_handle(),1);
+                if WaitForMultipleObjects(2,handles.as_ptr(),1,5000)!=WAIT_OBJECT_0{return Err(io::Error::other("Qwenox pair did not exit"))}
+                Ok(Some(std::process::ExitStatus::from_raw(code)))
+            }
+        }
         pub fn id(&self) -> u32 {
             self.pid
         }
         pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+            if self.pair.is_some(){return self.wait_pair(0)}
             unsafe {
                 match WaitForSingleObject(self.process.as_raw_handle(), 0) {
                     WAIT_TIMEOUT => Ok(None),
@@ -240,6 +302,7 @@ mod windows {
             }
         }
         pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+            if self.pair.is_some(){return self.wait_pair(INFINITE)?.ok_or_else(||io::Error::other("Pair did not exit"))}
             unsafe {
                 if WaitForSingleObject(self.process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0 {
                     return Err(io::Error::last_os_error());
@@ -336,6 +399,9 @@ mod windows {
     }
 
     pub(super) fn spawn(args: &[String], cwd: Option<&str>, environment: &[(String, String)], managed: bool) -> io::Result<Child> {
+        spawn_inner(args,cwd,environment,managed,None)
+    }
+    fn spawn_inner(args:&[String],cwd:Option<&str>,environment:&[(String,String)],managed:bool,job:Option<&OwnedHandle>)->io::Result<Child>{
         let program = args
             .first()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty engine command"))?;
@@ -359,6 +425,10 @@ mod windows {
             use std::os::windows::ffi::OsStrExt;
             let mut values: std::collections::BTreeMap<String, std::ffi::OsString> = std::env::vars_os()
                 .map(|(key, value)| (key.to_string_lossy().to_uppercase(), value)).collect();
+            if job.is_some() {
+                values.retain(|k,_|matches!(k.as_str(),"PATH"|"SYSTEMROOT"|"TEMP"|"TMP"|"WINDIR"|"SYSTEMDRIVE"|"LOCALAPPDATA"|"PROGRAMDATA"|"USERPROFILE"|"APPDATA"|"NUMBER_OF_PROCESSORS"|"COMSPEC"));
+                if environment.iter().any(|(_,v)|v.contains('\0')) {return Err(io::Error::other("Invalid environment value"))}
+            }
             if managed { values.remove("LLAMA_ARG_SHARD"); }
             if environment.iter().any(|(key,_)| key=="FLM_SHUTDOWN_EVENT"){
                 for key in ["FLM_BACKEND","FLM_LOG_CONTENT","FLM_PROGRESS_JSON","FLM_KV_CACHE_BITS"] {values.remove(key);}
@@ -416,7 +486,7 @@ mod windows {
                 startup.StartupInfo.wShowWindow = 0; // SW_HIDE from the first frame.
                 startup.StartupInfo.hStdInput = handles[0];
                 startup.StartupInfo.hStdOutput = handles[1];
-                startup.StartupInfo.hStdError = handles[2];
+                startup.StartupInfo.hStdError = if job.is_some(){handles[1]}else{handles[2]};
                 startup.lpAttributeList = attributes;
                 let mut info: PROCESS_INFORMATION = std::mem::zeroed();
                 if CreateProcessW(
@@ -425,7 +495,7 @@ mod windows {
                     std::ptr::null(),
                     std::ptr::null(),
                     1,
-                    CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | if job.is_some(){CREATE_SUSPENDED}else{0},
                     if environment_block.is_empty() { std::ptr::null() } else { environment_block.as_ptr().cast() },
                     directory.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
                     &startup.StartupInfo,
@@ -435,7 +505,17 @@ mod windows {
                     return Err(io::Error::last_os_error());
                 }
                 let _thread = OwnedHandle::from_raw_handle(info.hThread);
+                if let Some(job)=job {
+                    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+                    if AssignProcessToJobObject(job.as_raw_handle(),info.hProcess)==0 || ResumeThread(info.hThread)==u32::MAX {
+                        let err=io::Error::last_os_error();
+                        TerminateProcess(info.hProcess,1);
+                        CloseHandle(info.hProcess);
+                        return Err(err)
+                    }
+                }
                 Ok(Child {
+                    pair: None,
                     flm: None,
                     store_lease: None,
                     process: OwnedHandle::from_raw_handle(info.hProcess),

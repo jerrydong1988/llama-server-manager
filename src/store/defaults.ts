@@ -2,6 +2,10 @@ import type { InstanceConfig } from './types'
 
 export function defaultInstanceConfig(): InstanceConfig {
   return {
+    qwenox: { family: '35b', api_model: '', engine_port: 0, ngram_path: '', tokenizer_path: '', mtp_path: '', overlay_path: '',
+      kv_pool_mode: 'auto', kv_pool_tokens: 0, prefill_chunk: 2048, mtp_gamma: 0, drafter: 'auto', gguf_native: 'bf16',
+      router_q8: false, rope_factor: 1, max_images: 8, ram_checkpoints: 8, disk_cache_gib: 0, token_cache: false,
+      startup_timeout_seconds: 600, allow_over_budget: false },
     fastflowlm: { model_root: '', primary_role: 'chat', primary_tag: '', local_dir: '', family: '', xclbin_folder: '',
       asr: '', embed: '', decision: '', power_mode: 'balanced', backend: '', auto_model: false, auto_models: [], max_loaded_models: 1, advanced: {} },
     engine_kind: 'llama_cpp', gufo: { model_family: 'qwen38_flash_next', enable_yarn: false, speculative: 'off', mtp_model: '', dflash_model: '',
