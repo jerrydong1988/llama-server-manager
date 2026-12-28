@@ -58,6 +58,8 @@ export function RequestRecords({
           r.model, r.source === 'proxy' ? 'API' : copy.engine,
           r.slot_id >= 0 ? copy.slot + ' ' + r.slot_id : null,
           r.api_format,
+          r.cached_tokens != null ? copy.cachedInput + ' ' + numberText(r.cached_tokens, 0) : null,
+          r.cached_tokens != null && r.prompt_tokens != null ? copy.prefillWork + ' ' + numberText(Math.max(0, r.prompt_tokens - r.cached_tokens), 0) : null,
           r.prompt_tps != null ? copy.prefill + ' ' + rateNumber(r.prompt_tps) + ' tok/s' : null,
         ]
           .filter(Boolean)

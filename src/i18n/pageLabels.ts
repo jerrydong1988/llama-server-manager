@@ -332,7 +332,7 @@ export function getEngineLabels(lang: string) {
     engineCount: zh ? '{count} 个引擎' : '{count} engine(s)',
     subtitle: zh ? '整理运行时二进制，设置稳定的默认引擎，并在启动实例前确认后端覆盖情况。' : 'Keep runtime binaries organized, mark a stable default, and verify backend coverage before starting instances.',
     registered: zh ? '已登记' : 'Registered', default: zh ? '默认' : 'Default', backends: zh ? '后端数' : 'Backends',
-    scanRoots: zh ? '扫描根目录' : 'Scan Roots', scanRootsDescription: zh ? '用于搜索 `llama-server` 二进制文件的上级目录。' : 'Parent folders that are searched for `llama-server` binaries.',
+    scanRoots: zh ? '扫描根目录' : 'Scan Roots', scanRootsDescription: zh ? '可选择包含 llama-server、Gufo、FastFlowLM 或 Qwenox 运行时清单（runtime.json）的目录。' : 'Select a folder containing llama-server, Gufo, FastFlowLM or a Qwenox runtime.json manifest.',
     discovered: zh ? '个已发现' : 'discovered', backendMix: zh ? '后端分布' : 'Backend Mix', backendUnit: zh ? '路' : 'x',
     inventory: zh ? '引擎清单' : 'Engine Inventory', inventoryDescription: zh ? '搜索、重命名，并指定实例默认优先使用的运行时。' : 'Search, rename, and assign the runtime that instances should prefer by default.',
     search: zh ? '搜索引擎、后端、版本、路径...' : 'Search engines, backend, version, path...', allBackends: zh ? '所有后端' : 'All backends',

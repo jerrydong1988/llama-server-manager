@@ -22,6 +22,13 @@ export function exportShellCommand(args: string[], shell: ExportShell): string {
   const quote = (arg: string) => shell === 'powershell'
     ? `'${arg.replace(/'/g, "''")}'`
     : `'${arg.replace(/'/g, "'\"'\"'")}'`
+  const separator = args.indexOf('--lsm-qwenox-api')
+  if (separator > 0 && args[0].toLowerCase().endsWith('qwenox-engine-win.exe')) {
+    // Two managed argument vectors depend on private environment variables.
+    // A pasted preview must never accidentally start an unauthenticated API.
+    const show = (parts: string[]) => parts.map(quote).join(' ').replace(/[\r\n]+/g, ' ')
+    return '# Qwenox Engine  ' + show(args.slice(0, separator)) + '\n# Qwenox API  ' + show(args.slice(separator + 1))
+  }
   const command = args.map(quote).join(' ')
   // Standard mode preserves empty arguments and embedded quotes in native argv.
   return shell === 'powershell'

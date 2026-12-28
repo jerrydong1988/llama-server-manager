@@ -357,7 +357,7 @@ impl Drop for EngineProcess {
 // A free-port reservation has to be released before llama-server binds it.
 // Check the OS listener owner before every HTTP request, so another local
 // service cannot receive slot mutations if it wins that interval or reuses it.
-fn owns_listener(port: u16, expected_pid: u32) -> bool {
+pub(crate) fn owns_listener(port: u16, expected_pid: u32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{

@@ -465,8 +465,11 @@ impl RuntimeSupervisor {
                 CONFIG_SYNC_ACK_CAPABILITY.to_string(),
                 RUNTIME_ERROR_ACK_CAPABILITY.to_string(),
                 KV_CHECKPOINT_CAPABILITY.to_string(),
+                super::compatibility::EXIT_PROGRESS_CAPABILITY.to_string(),
                 ROUTER_USAGE_CAPABILITY.to_string(),
                 ROUTER_LISTENER_CAPABILITY.to_string(),
+                "qwenox_engine_v1".to_string(),
+                super::compatibility::QWENOX_ENGINE_CAPABILITY.to_string(),
                 super::compatibility::FLM_ENGINE_CAPABILITY.to_string(),
                 "gufo_engine_v2".to_string(),
                 "gufo_engine_v3".to_string(),
@@ -894,6 +897,7 @@ impl RuntimeSupervisor {
                         &mut process_system,
                         expected_pid,
                         initial_uptime.saturating_add(started.elapsed().as_secs()),
+                        &config,
                     );
                     let lifecycle = supervisor.instance_lifecycle.lock().unwrap();
                     if supervisor
@@ -913,6 +917,9 @@ impl RuntimeSupervisor {
                         sample.system.clone(),
                         sample.llama.clone(),
                     );
+                    if let Some(slots) = sample.qwenox_slots.as_deref() {
+                        crate::commands::monitoring::observe_qwenox_slots(&instance_id,telemetry_session_id.as_deref(),slots,sample.metrics_ts,false);
+                    }
                     crate::commands::monitoring::observe_prefill_counters(
                         &instance_id, telemetry_session_id.as_deref(), config.engine_kind,
                         sample.metrics_clock, sample.metrics_ts, sample.prefill_counters,
@@ -965,7 +972,7 @@ impl RuntimeSupervisor {
                         &instance_id,
                         telemetry_session_id.as_deref(),
                         workload,
-                        config.engine_kind,
+                        &config,
                         iteration_started,
                         || {
                             supervisor
@@ -1027,6 +1034,9 @@ impl RuntimeSupervisor {
             .map_err(|error| error.to_string())?;
         if spec.command.is_empty() || spec.command[0].trim().is_empty() {
             return Err("runtime launch command is empty".into());
+        }
+        if crate::qwenox::enabled(&spec.config) {
+            crate::qwenox::validate_spec(&spec.config, &spec.command, &spec.instance_id)?;
         }
         if crate::fastflowlm::is_flm(&spec.config) {
             crate::flm_control::validate_spec(&spec.config, &spec.command, &spec.instance_id)?;
@@ -1180,7 +1190,7 @@ impl RuntimeSupervisor {
             executable_path: executable_path.to_string_lossy().to_string(),
             telemetry_session_id,
             workload: spec.workload.clone(),
-            launch_config: Some(spec.config.clone()),
+            launch_config: Some(crate::engine_process::runtime_snapshot(&spec.config,&child)),
         };
         let perf_tracker = Arc::new(Mutex::new(RuntimePerfTracker::new(
             spec.instance_id.clone(),
@@ -1242,6 +1252,7 @@ impl RuntimeSupervisor {
             .name(format!("runtime-instance-{instance_id}"))
             .spawn(move || {
                 let exit_code = child.wait().ok().and_then(|status| status.code());
+                drop(child); // release the package lease before a possible one-shot recovery
                 crate::lookup_cache_store::finish(pid, exit_code == Some(0));
                 let _ = stdout_pump.join();
                 let _ = stderr_pump.join();
@@ -1266,7 +1277,7 @@ impl RuntimeSupervisor {
             return Err(format!("failed to start runtime process monitor: {error}"));
         }
 
-        if let Err(error) = self.spawn_instance_monitor(running.clone(), spec.config.clone()) {
+        if let Err(error) = self.spawn_instance_monitor(running.clone(), running.launch_config.clone().unwrap_or_else(||spec.config.clone())) {
             let _ = terminate_running_instance(&running);
             let mut state = self.state.lock().unwrap();
             state.running.remove(&spec.instance_id);
@@ -1287,7 +1298,7 @@ impl RuntimeSupervisor {
         Ok(running)
     }
 
-    fn record_process_exit(&self, instance_id: &str, pid: u32, exit_code: Option<i32>) {
+    fn record_process_exit(self: &Arc<Self>, instance_id: &str, pid: u32, exit_code: Option<i32>) {
         // Serialize generation ownership with start/stop through all cleanup.
         let _lifecycle = self.instance_lifecycle.lock().unwrap();
         if self
@@ -1300,6 +1311,13 @@ impl RuntimeSupervisor {
             return;
         }
         let stop_intent = self.stop_intents.lock().unwrap().remove(instance_id);
+        let retry = if stop_intent.is_none() && exit_code == Some(86)
+            && self.health.lock().unwrap().get(instance_id).is_some_and(|s| s == "ok")
+        {
+            self.state.lock().unwrap().desired_instances.get(instance_id)
+                .filter(|spec| crate::qwenox::enabled(&spec.config) && !spec.config.qwenox.retried)
+                .cloned()
+        } else { None };
         let expected_stop = stop_intent.is_some();
         let preserve_desired = stop_intent
             .as_ref()
@@ -1352,6 +1370,14 @@ impl RuntimeSupervisor {
             tracker.lock().unwrap().finish();
         }
         crate::commands::monitoring::remove_instance(instance_id);
+        // Qwenox uses exit 86 to report a prefill stall. Restart the whole
+        // pair once, never a single process or a user's interrupted request.
+        if let Some(mut spec) = retry {
+            spec.config.qwenox.retried = true;
+            if let Err(error)=self.start_instance_locked(spec,false){
+                *self.last_error.lock().unwrap()=Some(format!("Qwenox recovery failed: {error}"));
+            }
+        }
     }
 
     pub fn stop_instance(&self, instance_id: &str) -> Result<(), String> {
@@ -1541,6 +1567,7 @@ impl RuntimeSupervisor {
             self.cleanup_checkpoint_after_exit(instance_id, running.pid);
             None
         };
+        crate::exit_progress::stage(crate::exit_progress::Stage::Stopping);
         if running_instance_matches_live_process(&running) && !terminate_running_instance(&running)
         {
             self.stop_intents.lock().unwrap().remove(instance_id);
@@ -1593,7 +1620,8 @@ impl RuntimeSupervisor {
         let _lifecycle = self.instance_lifecycle.lock().unwrap();
         let running = self.state.lock().unwrap().running.clone();
         let mut failures = Vec::new();
-        for instance_id in running.keys() {
+        for (index, instance_id) in running.keys().enumerate() {
+            let _progress = crate::exit_progress::begin(instance_id, index + 1, running.len());
             if let Err(error) =
                 self.stop_instance_locked(instance_id, preserve_desired, telemetry_reason)
             {
@@ -2035,6 +2063,7 @@ impl RuntimeSupervisor {
         }
         match command {
             RuntimeCommand::Ping => Ok(RuntimeReply::Pong),
+            RuntimeCommand::ExitProgress => Ok(RuntimeReply::ExitProgress(crate::exit_progress::snapshot())),
             RuntimeCommand::LiveRates => {
                 let running: Vec<_> = self.state.lock().unwrap().running.iter()
                     .map(|(id, run)| (id.clone(), run.pid)).collect();
@@ -2465,6 +2494,7 @@ mod tests {
             live_upgrade: super::super::live_upgrade::LiveUpgrade::default(),
             retiring: std::sync::atomic::AtomicBool::new(false),
         };
+        let supervisor = Arc::new(supervisor);
         supervisor.record_process_exit(id, 100, Some(0));
         assert_eq!(supervisor.state.lock().unwrap().running[id].pid, 200);
         assert!(supervisor

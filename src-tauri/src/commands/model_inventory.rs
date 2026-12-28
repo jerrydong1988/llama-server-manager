@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Version 8 adds FastFlowLM engines. Older engine/directory rows are display-only,
 // so the new executable identity and probe contract are always rescanned.
-const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 8;
+const MODEL_INVENTORY_SCHEMA_VERSION: i64 = 9;
 // Cache versions 4 and 5 have the same persisted row shape as version 6. Version 6 only
 // adds metadata that can safely remain unknown until the background refresh
 // reparses the file and rebuilds logical shard metadata. Keep compatible rows visible during that refresh so an

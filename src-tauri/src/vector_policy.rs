@@ -233,6 +233,7 @@ fn normalize_for_vector_workload(
 }
 
 pub fn normalize_for_launch(mut config: InstanceConfig) -> VectorNormalization {
+    if crate::qwenox::enabled(&config) { return VectorNormalization { config, workload:ModelWorkload::Inference }; }
     if crate::gufo::is_gufo(&config) {
         let workload = if config.reranking { ModelWorkload::Reranker }
             else if config.embedding { ModelWorkload::Embedding } else { ModelWorkload::Inference };

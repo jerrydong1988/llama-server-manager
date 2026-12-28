@@ -25,7 +25,7 @@ import { I18nProvider, nextLanguage, useI18n } from './i18n'
 import { Button } from './components/ui'
 import { AppShell, type ShellNavigationItem, type ShellStatusChip } from './components/shell/AppShell'
 import { CommandCenter } from './components/shell/CommandCenter'
-import { RuntimeExitDialogs } from './components/shell/RuntimeExitDialogs'
+import { RuntimeExitDialogs, type ExitProgress } from './components/shell/RuntimeExitDialogs'
 import { useCommandCenterModel } from './components/shell/useCommandCenterModel'
 import { useAppUpdater } from './hooks/useAppUpdater'
 import { useOsAutoStart } from './hooks/useOsAutoStart'
@@ -139,7 +139,9 @@ function AppInner() {
   const [commandCenterOpen, setCommandCenterOpen] = useState(false)
   const closeCommandCenter = useCallback(() => setCommandCenterOpen(false), [])
   const [proxyExitConfirmOpen, setProxyExitConfirmOpen] = useState(false)
-  const [proxyExitBusy, setProxyExitBusy] = useState(false)
+  const [exitAction, setExitAction] = useState<'stop' | 'handoff' | null>(null)
+  const [exitProgress, setExitProgress] = useState<ExitProgress | null>(null)
+  const [handoffFailed, setHandoffFailed] = useState(false)
   const [proxyExitError, setProxyExitError] = useState('')
   const [backgroundDetachError, setBackgroundDetachError] = useState('')
 
@@ -191,6 +193,9 @@ function AppInner() {
     let unlistenConfirmation: (() => void) | undefined
     let unlistenFailure: (() => void) | undefined
 
+    const progress = listen<ExitProgress>('runtime-exit-progress', event => {
+      if (!disposed) setExitProgress(event.payload)
+    }).catch(() => undefined)
     listen('proxy-exit-confirmation-requested', () => {
       setProxyExitError('')
       setProxyExitConfirmOpen(true)
@@ -213,6 +218,7 @@ function AppInner() {
 
     return () => {
       disposed = true
+      void progress.then(cleanup => cleanup?.())
       if (unlistenConfirmation) unlistenConfirmation()
       if (unlistenFailure) unlistenFailure()
     }
@@ -351,41 +357,35 @@ function AppInner() {
     storage: shellCopy.pageDescriptions.storage,
     guide: shellCopy.pageDescriptions.guide,
   }
-  const handleStopProxyAndQuit = async () => {
-    setProxyExitBusy(true)
+  const handleQuit = async (action: 'stop' | 'handoff') => {
+    setExitAction(action)
+    setExitProgress(null)
     setProxyExitError('')
     try {
-      await invoke('quit_app')
+      if (action === 'stop') await invoke('quit_app')
+      else await invoke('enable_background_and_quit')
     } catch (error) {
+      setHandoffFailed(action === 'handoff')
       setProxyExitError(error instanceof Error ? error.message : String(error))
-      setProxyExitBusy(false)
-    }
-  }
-  const handleEnableBackgroundAndQuit = async () => {
-    setProxyExitBusy(true)
-    setProxyExitError('')
-    try {
-      await invoke('enable_background_and_quit')
-    } catch (error) {
-      setProxyExitError(error instanceof Error ? error.message : String(error))
-      setProxyExitBusy(false)
+      setExitAction(null)
     }
   }
   const handleKeepInTray = async () => {
     setProxyExitConfirmOpen(false)
     setProxyExitError('')
     await invoke('hide_window').catch(error => {
+      setHandoffFailed(false)
       setProxyExitError(error instanceof Error ? error.message : String(error))
       setProxyExitConfirmOpen(true)
     })
   }
   const handleRetryBackgroundDetach = async () => {
-    setProxyExitBusy(true)
+    setExitAction('handoff')
     try {
       await invoke('quit_keep_runtime')
     } catch (error) {
       setBackgroundDetachError(error instanceof Error ? error.message : String(error))
-      setProxyExitBusy(false)
+      setExitAction(null)
     }
   }
 
@@ -465,7 +465,8 @@ function AppInner() {
         confirmationOpen={proxyExitConfirmOpen}
         confirmationError={proxyExitError}
         detachError={backgroundDetachError}
-        busy={proxyExitBusy}
+        action={exitAction} progress={exitProgress} handoffFailed={handoffFailed}
+        instanceName={instances.find(i => i.id === exitProgress?.instanceId)?.name}
         copy={shellCopy}
         onCloseConfirmation={() => {
           setProxyExitConfirmOpen(false)
@@ -477,8 +478,8 @@ function AppInner() {
           setProxyExitConfirmOpen(false)
           setProxyExitError('')
         }}
-        onStopAndQuit={() => void handleStopProxyAndQuit()}
-        onEnableBackgroundAndQuit={() => void handleEnableBackgroundAndQuit()}
+        onStopAndQuit={() => void handleQuit('stop')}
+        onEnableBackgroundAndQuit={() => void handleQuit('handoff')}
         onCloseDetachError={() => setBackgroundDetachError('')}
         onOpenSettingsFromDetachError={() => {
           setActiveTab('proxy')

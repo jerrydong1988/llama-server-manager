@@ -318,6 +318,26 @@ When startup fails, inspect the instance state and server logs instead of repeat
 
 ---
 
+## Qwenox 实例 / Qwenox Instances
+
+Windows x64 的 Qwenox 适配器面向 AMD gfx1151。请先准备独立的版本化安装。MSI 仅安装管理器，引擎、模型与两套定制 API 需单独准备。
+
+On Windows x64, use a versioned Qwenox installation for AMD gfx1151. The MSI installs the manager. Supply the engine, weights and matching Flash and 35B APIs separately.
+
+1. 在引擎管理中添加含 `runtime.json`、`build/runtime` 和 `build/qwenox-memory-probe.exe` 的根目录。扫描并探测 Qwenox。旧的单文件入口及没有对应清单的程序不会自动启动。
+2. 在实例管理中新建实例，先选 Qwenox，再从启动预设导入，或选择 GGUF 首分片或 HGN 主权重。导入只读 `data/launcher-profiles.json`，不会改写外部启动器。HGN 需要词表，按模型补齐 PLE、草稿和视觉附件。
+3. 在参数配置中核对 API 模型 ID、路由别名、端口和密钥。两个端口都只监听本机。内部端口设为 0 时默认使用 API 端口减一。新实例使用独立的密钥，路由客户端仍使用路由密钥。
+4. 查看显存估算。自动页池按每槽上下文乘以并发数规划，共享模式允许显式设定总容量。超预算时先缩短上下文或减少槽位。允许超预算不会绕过引擎的图片准入保护。Flash 的大窗口文本可用并不保证图片可用。
+5. 校验并保存后启动。服务只有在推理进程、API、模型身份和 KV 都符合预期时才接收路由流量。实例详情显示进程、槽位、吞吐和页池数据。切换预设前先停机。同一安装一次启动一个实例，可使用多槽并发。
+6. 快照、RAM 检查点和分词缓存由 Qwenox 单独管理。不要使用 llama.cpp 槽位恢复文件。仅在确认支持精确计数的接口上使用硬 token 配额。CLI 和 MCP 可用 `qwenox.profiles` 查询引擎预设，用 `qwenox.estimate` 和 `qwenox.status` 查询实例容量及实时状态。
+
+1. Register the root containing `runtime.json`, `build/runtime` and `build/qwenox-memory-probe.exe`. Scan and probe Qwenox. Unrecognized launchers are not executed during discovery.
+2. Create an instance and select Qwenox. Import a read-only profile from `data/launcher-profiles.json` or choose the first GGUF shard or HGN weights. HGN requires a tokenizer. Add the matching PLE, draft and vision files when needed.
+3. Review the API model ID, public alias, ports and key. Both listeners are loopback only. Port zero selects the port immediately below the API port for the engine. New instances have a separate key. Router clients use the router key.
+4. Review estimated VRAM before starting. Automatic pooling multiplies context per slot by concurrency. Shared mode sets a total limit. Prefer fewer slots or a shorter context when over budget. Vision admission still applies.
+5. Validate, save and start. The router waits for both processes, the expected model and a live KV response. Check the process pair, throughput and KV slots in instance details. Stop before switching profiles. Each installation supports one active instance with multiple slots.
+6. Keep Qwenox snapshots and token caches separate from llama.cpp checkpoints. Hard token quotas require a supported exact counter. CLI and MCP expose `qwenox.profiles` by engine ID and `qwenox.estimate` and `qwenox.status` by instance ID.
+
 ## FastFlowLM 实例 / FastFlowLM instances
 
 Windows x64 可直接使用独立安装的 FastFlowLM。已验证的接口基线是 FastFlowLM-GUI 1.0.17.3 配套的 flm.exe 1.0.17。其他发行版可能缺少槽位、下载进度和退出事件接口。管理器不会安装或卸载独立程序。

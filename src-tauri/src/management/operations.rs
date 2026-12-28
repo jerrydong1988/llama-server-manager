@@ -106,6 +106,7 @@ pub(super) fn patch_instance(target: &mut Value, changes: &Value) -> Result<(), 
         "engine_kind",
         "gufo",
         "fastflowlm",
+        "qwenox",
         "launch_mode",
         "manual_command",
         "explicit_overrides",
@@ -324,6 +325,21 @@ pub async fn dispatch(app: &tauri::AppHandle, name: &str, args: &Value) -> Resul
                     Failure::from(message)
                 }
             })
+        }
+        "qwenox.estimate" => {
+            ensure_inventory(app).await?;
+            let config = instance(&state, &id)?;
+            let selected = instance_engine(&state, &config)?;
+            tokio::task::spawn_blocking(move || crate::qwenox::estimate(&config,&selected.exe))
+                .await.map_err(|err| Failure::from(err.to_string()))?.map_err(Failure::from)
+        }
+        "qwenox.status" => {
+            let config=server::running_launch_config(&state,&id).map_err(Failure::from)?;
+            crate::qwenox::status::snapshot(config).await.map_err(Failure::from)
+        }
+        "qwenox.profiles" => {
+            ensure_inventory(app).await?;
+            crate::qwenox::profiles(&state, &id).await.map_err(Failure::from)
         }
         "flm.catalog" => {
             ensure_inventory(app).await?;

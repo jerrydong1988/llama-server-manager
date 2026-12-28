@@ -8,11 +8,13 @@ mod commands;
 #[cfg(test)]
 mod dependency_regressions;
 mod error;
+mod exit_progress;
 mod engine_process;
 mod engine_options;
 mod engine_selection;
 mod gufo;
 mod fastflowlm;
+mod qwenox;
 mod flm_status;
 mod flm_control;
 mod lookup_cache_store;
@@ -335,7 +337,8 @@ fn hide_window(app: tauri::AppHandle) {
 #[tauri::command]
 async fn quit_app(app: tauri::AppHandle) -> crate::error::AppResult<()> {
     crate::commands::proxy::shutdown_proxy_for_app(&app).await?;
-    crate::runtime_service::shutdown(true).await?;
+    crate::runtime_service::shutdown_with_progress(&app).await?;
+    let _ = app.emit("runtime-exit-progress", serde_json::json!({"stage": "finishing"}));
     tokio::task::spawn_blocking(move || finalize_app_exit(&app, false))
         .await
         .map_err(|error| format!("application exit task failed: {error}"))?;
@@ -745,6 +748,7 @@ fn main() {
             management::desktop::delete_management_task,
             management::desktop::clear_management_tasks,
             scan_models, get_models, preview_model_deletion, delete_model_file, open_model_folder, read_gguf_metadata,
+            qwenox::qwenox_profiles, qwenox::qwenox_estimate, qwenox::status::qwenox_status,
             flm_control::flm_catalog, flm_control::flm_status_snapshot, flm_control::flm_model_action, flm_control::flm_cancel,
             scan_engines, get_engines, delete_engine, rename_engine, open_engine_folder,
             probe_engine_capabilities,

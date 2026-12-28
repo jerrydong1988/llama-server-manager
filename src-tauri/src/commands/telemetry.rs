@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VECTOR_SCHEMA_VERSION: i64 = 9;
 const PREFILL_SCHEMA_VERSION: i64 = 10;
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const VECTOR_RATE_WINDOW_MS: i64 = 60_000;
 const TELEMETRY_WRITE_QUEUE_CAPACITY: usize = 4_096;
 const TELEMETRY_WRITE_BATCH_SIZE: usize = 128;
@@ -105,6 +105,7 @@ pub struct TelemetrySampleSummary {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InferenceRequestSummary {
+    pub cached_tokens: Option<u64>,
     pub session_id: String,
     pub task_id: u32,
     pub slot_id: u32,
@@ -243,6 +244,7 @@ pub struct SlotSnapshotRecord {
 
 #[derive(Debug, Clone)]
 pub struct InferenceRequestRecord {
+    pub cached_tokens: Option<u64>,
     pub task_id: u32,
     pub slot_id: u32,
     pub prompt_tokens: Option<u64>,
@@ -563,6 +565,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             http_status INTEGER,
             error_text TEXT,
             prompt_tokens INTEGER,
+            cached_tokens INTEGER,
             prompt_time_ms REAL,
             prompt_tps REAL,
             generated_tokens INTEGER,
@@ -647,6 +650,10 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     // tables on every initialization, just like the core telemetry tables.
     super::gufo_requests::init(&tx).map_err(|e| e.to_string())?;
     super::prefill::init_schema(&tx).map_err(|e| format!("无法初始化 Gufo 遥测表: {e}"))?;
+    if !table_columns(&tx, "inference_requests")?.iter().any(|c| c == "cached_tokens") {
+        tx.execute("ALTER TABLE inference_requests ADD COLUMN cached_tokens INTEGER", [])
+            .map_err(|e|format!("Failed to add request cache counts: {e}"))?;
+    }
     if stored_version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("无法写入遥测 schema 版本: {e}"))?;
@@ -1283,13 +1290,14 @@ fn insert_inference_request(
         "INSERT INTO inference_requests
             (session_id, task_id, slot_id, completed_at, source, prompt_tokens, prompt_time_ms, prompt_tps,
              generated_tokens, generation_time_ms, generation_tps, total_tokens, total_time_ms,
-             spec_accept_rate, spec_accepted, spec_generated, spec_gen_time_ms)
-         VALUES (?1, ?2, ?3, ?4, 'log', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             spec_accept_rate, spec_accepted, spec_generated, spec_gen_time_ms, cached_tokens)
+         VALUES (?1, ?2, ?3, ?4, 'log', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(session_id, task_id) DO UPDATE SET
              slot_id = excluded.slot_id,
              completed_at = inference_requests.completed_at,
              source = excluded.source,
              prompt_tokens = excluded.prompt_tokens,
+             cached_tokens = excluded.cached_tokens,
              prompt_time_ms = excluded.prompt_time_ms,
              prompt_tps = excluded.prompt_tps,
              generated_tokens = excluded.generated_tokens,
@@ -1318,6 +1326,7 @@ fn insert_inference_request(
             record.spec_accepted.map(|v| v as i64),
             record.spec_generated.map(|v| v as i64),
             record.spec_gen_time_ms,
+            record.cached_tokens.map(|v|v as i64),
         ],
     )
     .map_err(|e| format!("无法写入推理请求遥测: {}", e))?;
@@ -3157,7 +3166,7 @@ fn inference_requests_for_session(
             "SELECT session_id, task_id, slot_id, completed_at, source, api_format, model, target_instance_id, http_status, error_text,
                     prompt_tokens, prompt_time_ms, prompt_tps,
                     generated_tokens, generation_time_ms, generation_tps, total_tokens, total_time_ms,
-                    spec_accept_rate, spec_accepted, spec_generated, spec_gen_time_ms
+                    spec_accept_rate, spec_accepted, spec_generated, spec_gen_time_ms, cached_tokens
              FROM inference_requests
              WHERE session_id = ?1
              ORDER BY completed_at DESC
@@ -3167,6 +3176,7 @@ fn inference_requests_for_session(
     let rows = stmt
         .query_map(params![session_id, limit], |row| {
             Ok(InferenceRequestSummary {
+                cached_tokens: row.get::<_, Option<i64>>(22)?.map(|n|n as u64),
                 session_id: row.get(0)?,
                 task_id: row.get(1)?,
                 slot_id: row.get(2)?,
@@ -3791,6 +3801,7 @@ mod tests {
         let mut record = InferenceRequestRecord {
             task_id: 7,
             slot_id: 0,
+            cached_tokens: None,
             prompt_tokens: Some(10),
             prompt_time_ms: None,
             prompt_tps: None,
@@ -4008,6 +4019,7 @@ mod tests {
                 "analysis-speculative",
                 task_id as i64 * 1_000,
                 &InferenceRequestRecord {
+                    cached_tokens: None,
                     task_id,
                     slot_id: 0,
                     prompt_tokens: None,

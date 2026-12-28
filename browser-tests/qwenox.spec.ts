@@ -1,0 +1,30 @@
+import { test, expect } from '@playwright/test'
+for (const lang of ['zh-CN','en-US']) {
+  test('Qwenox profile, estimates and paired command '+lang,async({page})=>{
+    await page.addInitScript(locale=>{
+      localStorage.setItem('lang',locale);localStorage.setItem('lastTab','instances')
+    },lang)
+    await page.setViewportSize({width:lang==='zh-CN'?1280:1024,height:lang==='zh-CN'?800:720})
+    await page.goto('/?scenario=qwenox')
+    await page.getByRole('button',{name:/配置参数|configure/i}).last().click()
+    const panel=page.getByTestId('qwenox-config-page')
+    await expect(panel).toBeVisible()
+    await expect(panel.getByText(/68.04.*95.00/)).toBeVisible()
+    await expect(panel.locator('input[type=password]')).toHaveValue('example-local-api')
+    await expect(panel.getByText('example-local-api')).toHaveCount(0)
+    expect(await panel.evaluate(p=>p.scrollWidth-p.clientWidth)).toBeLessThanOrEqual(1)
+    await panel.getByLabel(/并发槽位|Concurrent slots/).fill('2')
+    await expect(panel.getByText(/超过显存预算|Over budget/)).toBeVisible()
+    await panel.getByRole('combobox',{name:/启动预设|Launch profile/}).selectOption('Qwen4 · HGN')
+    await expect(panel.getByText(/65,536 tokens/)).toBeVisible()
+    await expect(panel.getByRole('textbox',{name:/词表目录|Tokenizer folder/})).toHaveValue('D:\\Models\\tokenizer')
+    await panel.getByRole('button',{name:/预览命令|Preview commands/}).click()
+    await expect(panel.locator('pre')).toHaveCount(2)
+    await expect(panel.locator('pre').last()).toContainText('qwenox-api-35b-win.exe')
+    await expect(panel.locator('pre').first()).not.toContainText('example-local-api')
+    await panel.getByRole('button',{name:/校验并保存|Validate and save/}).click()
+    await expect(panel.getByText(/设置已保存|Settings saved/)).toBeVisible()
+    const validation=await page.evaluate(()=>window.__TAURI_BROWSER_TEST__.calls.filter(c=>c.command==='generate_server_command').pop()?.payload)
+    expect(validation).toMatchObject({config:{engine_kind:'qwenox',ctx_size:32768,parallel:2,qwenox:{api_model:'new-35b'}}})
+  })
+}

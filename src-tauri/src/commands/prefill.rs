@@ -61,7 +61,7 @@ impl CounterSample {
         let tokens = self.totals.prompt.checked_sub(previous.totals.prompt)?;
         let seconds = match self.kind {
             EngineKind::FastFlowLm => return None,
-            EngineKind::Gufo => wall.as_secs_f64(),
+            EngineKind::Gufo | EngineKind::Qwenox => wall.as_secs_f64(),
             EngineKind::LlamaCpp => self.totals.seconds? - previous.totals.seconds?,
         };
         if seconds < 0.0 || (tokens > 0 && seconds == 0.0) {
@@ -93,7 +93,7 @@ impl PrefillCounters {
         let basis = match kind {
             EngineKind::LlamaCpp => CounterBasis::EngineTime,
             EngineKind::FastFlowLm => return,
-            EngineKind::Gufo => CounterBasis::WallTime,
+            EngineKind::Gufo | EngineKind::Qwenox => CounterBasis::WallTime,
         };
         if self
             .intervals
@@ -105,7 +105,7 @@ impl PrefillCounters {
         }
         let current = counters
             .filter(|v| {
-                kind == EngineKind::Gufo || v.seconds.is_some_and(|n| n.is_finite() && n >= 0.0)
+                matches!(kind, EngineKind::Gufo | EngineKind::Qwenox) || v.seconds.is_some_and(|n| n.is_finite() && n >= 0.0)
             })
             .map(|totals| CounterSample {
                 kind,
@@ -252,9 +252,9 @@ pub fn insert_gufo(
 
 // Log rows contain engine work. A routed HTTP observation of the same request
 // can have a duration but cannot contribute a second Prefill measurement.
-const EVENT_QUERY: &str = "SELECT completed_at AS ts, '#' || task_id AS request, prompt_tokens AS n,
+const EVENT_QUERY: &str = "SELECT completed_at AS ts, '#' || task_id AS request, prompt_tokens - COALESCE(cached_tokens,0) AS n,
     prompt_time_ms AS ms, prompt_tps AS rate FROM inference_requests
-    WHERE session_id=?1 AND completed_at>?2 AND completed_at<=?3 AND source='log' AND prompt_tokens>0
+    WHERE session_id=?1 AND completed_at>?2 AND completed_at<=?3 AND source='log' AND prompt_tokens>COALESCE(cached_tokens,0)
       AND (prompt_time_ms>0 OR prompt_tps>0)
     UNION ALL SELECT completed_at, 'r' || request_id, tokens, measured_ms, rate
     FROM gufo_prefill_requests WHERE session_id=?1 AND completed_at>?2 AND completed_at<=?3";
@@ -454,12 +454,27 @@ mod tests {
         .is_none());
     }
 
+    #[test]
+    fn qwenox_cached_input_is_not_new_prefill_work() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO inference_requests VALUES
+                ('s',1,99000,'log',133882,293,477.82,133742),
+                ('s',2,99100,'log',133882,1,NULL,133882);"
+        ).unwrap();
+        let window = request_window(&conn,"s",100000).unwrap();
+        assert_eq!(window.points.len(),1);
+        let point=window.latest.unwrap();
+        assert_eq!(point.tokens,140);
+        assert_eq!(point.elapsed_ms,293.0);
+    }
+
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE run_sessions(id TEXT PRIMARY KEY);
             INSERT INTO run_sessions VALUES ('s'),('other');
             CREATE TABLE inference_requests(session_id TEXT, task_id INTEGER, completed_at INTEGER, source TEXT,
-                prompt_tokens INTEGER,prompt_time_ms REAL,prompt_tps REAL);
+                prompt_tokens INTEGER,prompt_time_ms REAL,prompt_tps REAL,cached_tokens INTEGER);
             CREATE INDEX idx_request_prefill_test ON inference_requests(session_id,completed_at);").unwrap();
         init_schema(&conn).unwrap();
         conn
@@ -506,12 +521,12 @@ mod tests {
             (1835, -14_327, 159, 1430.94),
         ] {
             conn.execute(
-                "INSERT INTO inference_requests VALUES ('s',?1,?2,'log',?3,?4,NULL)",
+                "INSERT INTO inference_requests(session_id,task_id,completed_at,source,prompt_tokens,prompt_time_ms,prompt_tps) VALUES ('s',?1,?2,'log',?3,?4,NULL)",
                 params![id, end + offset, n, ms],
             )
             .unwrap();
         }
-        conn.execute_batch("INSERT INTO inference_requests VALUES ('s',1,900000,'proxy',999,1,999),
+        conn.execute_batch("INSERT INTO inference_requests(session_id,task_id,completed_at,source,prompt_tokens,prompt_time_ms,prompt_tps) VALUES ('s',1,900000,'proxy',999,1,999),
             ('other',2,900000,'log',999,1,999),('s',3,700000,'log',1,1,1000),('s',4,1000001,'log',1,1,1000);").unwrap();
         let window = request_window(&conn, "s", end).unwrap();
         assert_eq!(window.points.len(), 3);
@@ -522,7 +537,7 @@ mod tests {
         assert!((n as f64 * 1000.0 / ms - 151.38176618).abs() < 1.0e-6);
         for id in 0..360 {
             conn.execute(
-                "INSERT INTO inference_requests VALUES ('s',?1,?2,'log',10,10,NULL)",
+                "INSERT INTO inference_requests(session_id,task_id,completed_at,source,prompt_tokens,prompt_time_ms,prompt_tps) VALUES ('s',?1,?2,'log',10,10,NULL)",
                 params![10_000 + id, 950_000 + id * 3],
             )
             .unwrap();

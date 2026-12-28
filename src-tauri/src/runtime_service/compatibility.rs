@@ -6,7 +6,11 @@ pub const BACKGROUND_DETACH_CAPABILITY: &str = "background_detach_v1";
 pub const RUNTIME_ERROR_ACK_CAPABILITY: &str = "runtime_error_ack_v1";
 pub const CONFIG_SYNC_ACK_CAPABILITY: &str = "config_sync_ack_v1";
 pub const FLM_ENGINE_CAPABILITY: &str = "fastflowlm_engine_v1";
+// A same-version v1 host does not publish live inference frames or completed
+// Qwenox requests. The installer and desktop must select the new host image.
+pub const QWENOX_ENGINE_CAPABILITY: &str = "qwenox_engine_v2";
 pub const GUFO_ENGINE_CAPABILITY: &str = "gufo_engine_v6";
+pub const EXIT_PROGRESS_CAPABILITY: &str = "checkpoint_exit_progress_v1";
 pub const KV_CHECKPOINT_CAPABILITY: &str = "kv_checkpoint_v5_unverified_reuse";
 pub const ROUTER_USAGE_CAPABILITY: &str = "router_usage_v6";
 pub const ROUTER_LISTENER_CAPABILITY: &str = "router_listener_no_inherit_v2_authorized_replay";
@@ -16,10 +20,12 @@ pub const REQUIRED: &[&str] = &[
     CONFIG_SYNC_ACK_CAPABILITY,
     RUNTIME_ERROR_ACK_CAPABILITY,
     KV_CHECKPOINT_CAPABILITY,
+    EXIT_PROGRESS_CAPABILITY,
     ROUTER_USAGE_CAPABILITY,
     ROUTER_LISTENER_CAPABILITY,
     GUFO_ENGINE_CAPABILITY,
     FLM_ENGINE_CAPABILITY,
+    QWENOX_ENGINE_CAPABILITY,
 ];
 
 pub fn installer_epoch() -> String {

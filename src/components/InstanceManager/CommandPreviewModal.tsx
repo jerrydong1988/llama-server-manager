@@ -78,7 +78,7 @@ export function CommandPreviewModal({ command, shell, copied, onCopy, onStart, o
                 <dl id={`command-parameters-${group.id}`} hidden={collapsedGroups.has(group.id)} className="divide-y divide-ui-line">
                   {group.rows.map(row => (
                     <div key={row.index} data-command-parameter className={`grid min-w-0 gap-x-3 gap-y-0.5 px-3 py-1 ${group.id === 'model' ? 'sm:grid-cols-[8rem_minmax(0,1fr)]' : 'grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]'}`}>
-                      <dt className="min-w-0 font-mono text-xs font-medium leading-5 text-ui-info [overflow-wrap:anywhere]">{row.flag ?? labels.arguments}</dt>
+                      <dt className="min-w-0 font-mono text-xs font-medium leading-5 text-ui-info [overflow-wrap:anywhere]">{row.flag === '--lsm-qwenox-api' ? 'Qwenox API' : row.flag ?? labels.arguments}</dt>
                       <dd className="min-w-0 space-y-1 font-mono text-xs leading-5 text-ui-ink">
                         {row.values.length ? row.values.map((value, index) => <span key={index} className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{value === '' ? '""' : value}</span>) : <span className="text-ui-muted">—</span>}
                       </dd>
@@ -93,7 +93,7 @@ export function CommandPreviewModal({ command, shell, copied, onCopy, onStart, o
               <ChevronRight className="h-4 w-4 shrink-0 transition-transform group-open:rotate-90" />{labels.fullCommand}
             </summary>
             <div className="border-t border-ui-line p-3">
-              <p className="mb-2 text-xs text-ui-muted">{shell === 'powershell' ? 'PowerShell 7.3+' : 'POSIX shell (sh / bash / zsh)'}</p>
+              <p className="mb-2 text-xs text-ui-muted">{command.includes('--lsm-qwenox-api') ? 'Qwenox · '+labels.arguments : shell === 'powershell' ? 'PowerShell 7.3+' : 'POSIX shell (sh / bash / zsh)'}</p>
               <pre className="whitespace-pre-wrap rounded-lg bg-ui-inset p-3 text-xs leading-6 text-ui-ink [overflow-wrap:anywhere]">{exportShellCommand(preview.maskedCommand, shell)}</pre>
             </div>
           </details>

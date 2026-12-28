@@ -70,7 +70,7 @@ function InstanceCard({ instance, selected, now, choose }: {
       <strong>{rate}</strong>
     </span>
     <span className="service-engine">
-      <span>{engine === 'gufo' ? 'Gufo' : engine === 'fastflowlm' ? 'FastFlowLM' : 'llama.cpp'}</span>
+      <span>{engine === 'gufo' ? 'Gufo' : engine === 'fastflowlm' ? 'FastFlowLM' : engine === 'qwenox' ? 'Qwenox' : 'llama.cpp'}</span>
       {values.length > 0 && <MiniSparkline values={values} tone="cyan" />}
     </span>
   </button>

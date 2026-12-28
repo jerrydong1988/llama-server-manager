@@ -457,6 +457,7 @@ pub struct InstanceConfig {
     pub engine_kind: crate::gufo::EngineKind,
     pub gufo: crate::gufo::GufoConfig,
     pub fastflowlm: crate::fastflowlm::FastFlowConfig,
+    pub qwenox: crate::qwenox::QwenoxConfig,
     /// Managed mode builds argv from structured fields. Manual mode launches
     /// the selected executable with the exact argv supplied by the user.
     #[serde(default = "default_launch_mode")]
@@ -1008,6 +1009,7 @@ impl Default for InstanceConfig {
             engine_kind: Default::default(),
             gufo: Default::default(),
             fastflowlm: Default::default(),
+            qwenox: Default::default(),
             model_path: String::new(),
             model_extra_files: Vec::new(),
             hip_no_pinned: false,

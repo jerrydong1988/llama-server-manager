@@ -1,3 +1,4 @@
+use crate::exit_progress::{self, Stage};
 use crate::model_artifacts::{resolve_engine_runtime_artifacts, resolve_model_artifacts};
 use crate::models::{
     InstanceConfig, KV_CHECKPOINT_MINIMUM_PROMPT_TOKENS_MAX,
@@ -779,10 +780,14 @@ fn sha256_bytes(contents: &[u8]) -> String {
 }
 
 fn sha256_file(path: &Path) -> StoreResult<String> {
-    validate_regular_file(path)?;
+    let total = validate_regular_file(path)?.len();
+    let mut done = 0;
+    exit_progress::bytes(0, total);
     let file = File::open(path).map_err(|_| CheckpointStoreError::io("file open failed"))?;
     let mut reader = BufReader::with_capacity(1024 * 1024, file);
-    let mut hasher = Sha256::new();
+    // Match existing SHA-256 manifests. Use the accelerated streaming backend
+    // already shipped with the TLS stack for multi-GiB payloads.
+    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let read = reader
@@ -792,10 +797,15 @@ fn sha256_file(path: &Path) -> StoreResult<String> {
             break;
         }
         hasher.update(&buffer[..read]);
+        done += read as u64;
+        exit_progress::bytes(done, total);
     }
-    let digest = hasher.finalize();
+    if done != total {
+        return Err(CheckpointStoreError::io("file size changed during verification"));
+    }
+    let digest = hasher.finish();
     let mut encoded = String::with_capacity(64);
-    for byte in digest {
+    for byte in digest.as_ref() {
         use std::fmt::Write as _;
         let _ = write!(encoded, "{byte:02x}");
     }
@@ -2178,6 +2188,20 @@ impl CheckpointStore {
         storage_limit_bytes: u64,
         inject: impl Fn(StoreFaultPoint) -> StoreResult<()>,
     ) -> StoreResult<CommittedGeneration> {
+        self.commit_payloads(manifest, scratch_payloads, storage_limit_bytes, false, inject)
+    }
+
+    // A save has already hashed each scratch file, including retained slots.
+    // External manifests still require a preflight. In both cases, the moved
+    // and synced file must independently match before the manifest is visible.
+    fn commit_payloads(
+        &self,
+        manifest: &CheckpointManifestV1,
+        scratch_payloads: &[PathBuf],
+        storage_limit_bytes: u64,
+        scratch_verified: bool,
+        inject: impl Fn(StoreFaultPoint) -> StoreResult<()>,
+    ) -> StoreResult<CommittedGeneration> {
         manifest.validate(&manifest.instance_id, &manifest.fingerprint.digest)?;
         if scratch_payloads.len() != manifest.slots.len() {
             return Err(CheckpointStoreError::manifest(
@@ -2191,7 +2215,7 @@ impl CheckpointStore {
                 fs::canonicalize(source)
                     .map_err(|_| CheckpointStoreError::io("payload resolution failed"))?,
             ) || validate_regular_file(source)?.len() != slot.bytes
-                || sha256_file(source)? != slot.sha256
+                || (!scratch_verified && sha256_file(source)? != slot.sha256)
             {
                 return Err(CheckpointStoreError::new(
                     CheckpointReasonCode::ChecksumMismatch,
@@ -2224,6 +2248,7 @@ impl CheckpointStore {
         let mut renamed = false;
         let result = (|| {
             for (slot, source) in manifest.slots.iter().zip(scratch_payloads) {
+                exit_progress::stage(Stage::Syncing);
                 let destination = pending.join(&slot.filename);
                 fs::rename(source, &destination)
                     .map_err(|_| CheckpointStoreError::io("generation payload move failed"))?;
@@ -2236,6 +2261,7 @@ impl CheckpointStore {
                     .map_err(|_| CheckpointStoreError::io("generation payload sync failed"))?;
                 protect_file(&destination)?;
                 inject(StoreFaultPoint::AfterPayloadSync)?;
+                exit_progress::file(Stage::Verifying, slot.id, slot.bytes);
                 if validate_regular_file(&destination)?.len() != slot.bytes
                     || sha256_file(&destination)? != slot.sha256
                 {
@@ -2245,6 +2271,7 @@ impl CheckpointStore {
                     ));
                 }
             }
+            exit_progress::stage(Stage::Publishing);
             crate::persistence::atomic_write(&pending.join("manifest.json"), &manifest_bytes, None)
                 .map_err(|_| CheckpointStoreError::io("manifest persistence failed"))?;
             inject(StoreFaultPoint::AfterManifestWrite)?;
@@ -2577,11 +2604,67 @@ impl CheckpointStore {
         Ok(())
     }
 
+    /// A controlled stop must respect the quota, but need not audit history.
+    /// Count regular files below generation directories without opening slot data.
+    /// If the inventory is uncertain, use the existing full pruning path.
+    fn within_quota(&self, instance_id: &str, limit: u64) -> StoreResult<bool> {
+        let root = self.instance_root(instance_id)?;
+        validate_directory(&root)?;
+        let mut bytes = 0_u64;
+        for entry in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .follow_root_links(false)
+            .max_depth(4)
+        {
+            let Ok(entry) = entry else { return Ok(false) };
+            if entry.file_type().is_symlink()
+                || (entry.file_type().is_dir() && validate_directory(entry.path()).is_err())
+            {
+                return Ok(false);
+            }
+            if entry.depth() == 4 {
+                let Ok(metadata) = validate_regular_file(entry.path()) else { return Ok(false) };
+                bytes = bytes.saturating_add(metadata.len());
+                if bytes > limit {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn maintain_after_commit(
+        &self,
+        manifest: &CheckpointManifestV1,
+        limit: u64,
+        stopping: bool,
+    ) -> StoreResult<()> {
+        let id = &manifest.instance_id;
+        if stopping && self.within_quota(id, limit)? {
+            return Ok(());
+        }
+        // Idle saves still perform regular maintenance. Under quota pressure
+        // validate eviction candidates, never rehash or evict the just-synced set.
+        let protected = [(manifest.fingerprint.digest.clone(), manifest.generation_id.clone())];
+        self.prune_inner(id, limit, &protected, Some(manifest))?;
+        Ok(())
+    }
+
     pub fn prune_instance(
         &self,
         instance_id: &str,
         storage_limit_bytes: u64,
         protected: &[(String, String)],
+    ) -> StoreResult<PruneResult> {
+        self.prune_inner(instance_id, storage_limit_bytes, protected, None)
+    }
+
+    fn prune_inner(
+        &self,
+        instance_id: &str,
+        storage_limit_bytes: u64,
+        protected: &[(String, String)],
+        committed: Option<&CheckpointManifestV1>,
     ) -> StoreResult<PruneResult> {
         self.ensure_root()?;
         let instance_root = self.instance_root(instance_id)?;
@@ -2615,7 +2698,10 @@ impl CheckpointStore {
             if validate_directory(&fingerprint_root).is_err() {
                 continue;
             }
-            fingerprint_ids.push(fingerprint.clone());
+            // The current pointer was atomically published just before this scan.
+            if committed.is_none_or(|m| m.fingerprint.digest != fingerprint) {
+                fingerprint_ids.push(fingerprint.clone());
+            }
             let generations_root = fingerprint_root.join("generations");
             if validate_directory(&generations_root).is_err() {
                 continue;
@@ -2628,6 +2714,15 @@ impl CheckpointStore {
             for entry in entries.flatten() {
                 let generation_id = entry.file_name().to_string_lossy().to_string();
                 if !validate_uuid(&generation_id) {
+                    continue;
+                }
+                if let Some(current) = committed.filter(|m|
+                    m.fingerprint.digest == fingerprint && m.generation_id == generation_id
+                ) {
+                    let key = format!("{fingerprint}/{generation_id}");
+                    let size = validate_regular_file(&entry.path().join("manifest.json"))?.len();
+                    valid_keys.insert(key.clone());
+                    generations.push((u64::MAX, key, current.payload_bytes().saturating_add(size), entry.path()));
                     continue;
                 }
                 let loaded = match self.load_generation(
@@ -4334,6 +4429,7 @@ impl CheckpointCoordinator {
         let mut scratch_paths = Vec::new();
         let operation = (|| {
             let previous = if config.preserve_longer {
+                exit_progress::stage(Stage::CheckingPrevious);
                 self.store.load_latest(instance_id, &fingerprint.digest)?
             } else {
                 None
@@ -4359,6 +4455,7 @@ impl CheckpointCoordinator {
                     .file_name()
                     .and_then(|v| v.to_str())
                     .unwrap_or_default();
+                exit_progress::writing(id, &path);
                 let saved = backend.save_slot(id, filename)?;
                 if saved.id_slot != id || saved.filename != filename || saved.n_written == 0 {
                     return Err(CheckpointStoreError::new(
@@ -4366,6 +4463,7 @@ impl CheckpointCoordinator {
                         "slot save response did not match the request",
                     ));
                 }
+                exit_progress::file(Stage::Hashing, id, saved.n_written);
                 let digest =
                     self.store
                         .verify_scratch_payload(instance_id, &path, saved.n_written)?;
@@ -4374,6 +4472,14 @@ impl CheckpointCoordinator {
                     .and_then(|g| g.manifest.slots.iter().find(|s| s.id == id));
                 if let Some(older) = older.filter(|old| old.prompt_tokens > saved.n_saved) {
                     self.store.remove_scratch_payload(instance_id, &path)?;
+                    // A single retained slot cannot be part of a mixed generation.
+                    // Its existing file was verified by load_latest. Don't copy it
+                    // to scratch just to delete it when no slots were updated.
+                    if count == 1 {
+                        manifests.push(older.clone());
+                        continue;
+                    }
+                    exit_progress::file(Stage::CheckingPrevious, id, older.bytes);
                     let retained = self.store.copy_slot_to_scratch(
                         instance_id,
                         expected_pid,
@@ -4423,17 +4529,11 @@ impl CheckpointCoordinator {
             }
             let storage_limit_bytes =
                 u64::from(config.storage_limit_gib).saturating_mul(1024 * 1024 * 1024);
-            self.store.commit_slots_with_fault(
-                &manifest,
-                &payloads,
-                storage_limit_bytes,
-                |_| Ok(()),
-            )?;
-            self.store.prune_instance(
-                instance_id,
-                storage_limit_bytes,
-                &[(fingerprint.digest.clone(), manifest.generation_id.clone())],
-            )?;
+            self.store.commit_payloads(&manifest, &payloads, storage_limit_bytes, true, |_| Ok(()))?;
+            exit_progress::stage(Stage::Storage);
+            let stopping = self.entries.lock().unwrap().get(instance_id)
+                .is_some_and(|entry| entry.stop_requested);
+            self.store.maintain_after_commit(&manifest, storage_limit_bytes, stopping)?;
             Ok(manifest)
         })();
         let mut cleanup = Ok(());
@@ -6918,6 +7018,64 @@ mod tests {
             error.reason_code,
             CheckpointReasonCode::InsufficientDiskSpace
         );
+    }
+
+    #[test]
+    fn accelerated_hash_matches_existing_manifest_for_partial_blocks() {
+        let sandbox = TestSandbox::new("compat-hash");
+        let store = sandbox.store();
+        let data = vec![0x94; 1024 * 1024 + 183];
+        let file = write_scratch_payload(&store, "instance-1", 71, &data);
+        assert_eq!(sha256_file(&file).unwrap(), sha256_bytes(&data));
+    }
+
+    #[test]
+    fn saved_digest_cannot_publish_a_modified_payload_after_move() {
+        let sandbox = TestSandbox::new("verified-save");
+        let store = sandbox.store();
+        let fp = test_fingerprint(&eligible_config());
+        let old = write_scratch_payload(&store, "instance-1", 44, b"old");
+        let previous = manifest_for_payload("instance-1", &fp, &old, 100);
+        store.commit_generation(&previous, &old, 4096).unwrap();
+        let path = write_scratch_payload(&store, "instance-1", 45, b"new");
+        let manifest = manifest_for_payload("instance-1", &fp, &path, 200);
+        let (_, root) = store.ensure_generation_roots("instance-1", &fp.digest).unwrap();
+        let result = store.commit_payloads(&manifest, &[path], 4096, true, |point| {
+            if point == StoreFaultPoint::AfterPayloadSync {
+                let moved = root.join(format!(".pending-{}", manifest.generation_id)).join("slot-0.bin");
+                fs::write(moved, b"bad").unwrap();
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().reason_code, CheckpointReasonCode::ChecksumMismatch);
+        let restored = store.load_latest("instance-1", &fp.digest).unwrap().unwrap();
+        assert_eq!(restored.manifest.generation_id, previous.generation_id);
+    }
+
+    #[test]
+    fn stop_defers_history_without_bypassing_quota_or_restore_checks() {
+        let sandbox = TestSandbox::new("stop-budget");
+        let store = sandbox.store();
+        let fp = test_fingerprint(&eligible_config());
+        let previous = write_scratch_payload(&store, "instance-1", 41, &[1; 2048]);
+        let first = manifest_for_payload("instance-1", &fp, &previous, 200);
+        store.commit_generation(&first, &previous, 8192).unwrap();
+        let older = store.load_latest("instance-1", &fp.digest).unwrap().unwrap();
+        fs::write(older.payload_path(), [2; 2048]).unwrap();
+        let next = write_scratch_payload(&store, "instance-1", 42, &[3; 2048]);
+        let saved = manifest_for_payload("instance-1", &fp, &next, 300);
+        store.commit_generation(&saved, &next, 8192).unwrap();
+        assert!(store.within_quota("instance-1", 8192).unwrap());
+        store.maintain_after_commit(&saved, 8192, true).unwrap();
+        assert!(older.payload_path().exists(), "in-quota stop must leave history alone");
+        assert!(!store.within_quota("instance-1", 4096).unwrap());
+        store.maintain_after_commit(&saved, 4096, true).unwrap();
+        assert!(!older.payload_path().exists());
+        assert!(store.within_quota("instance-1", 4096).unwrap());
+        let latest = store.load_latest("instance-1", &fp.digest).unwrap().unwrap();
+        assert_eq!(latest.manifest.generation_id, saved.generation_id);
+        fs::write(latest.payload_path(), [9; 2048]).unwrap();
+        assert!(store.load_latest("instance-1", &fp.digest).is_err());
     }
 
     #[test]

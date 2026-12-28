@@ -109,6 +109,15 @@ impl LaunchPlan {
             };
             crate::engine_options::check_flags(&self.config, caps)?;
         }
+        if crate::qwenox::enabled(&self.config) {
+            match evidence {
+                EngineCapabilityResolution::Available(c) if c.status=="detected" && c.version_status=="detected" => {
+                    self.capabilities=Some(c);
+                    return Ok(self)
+                }
+                _=>return Err(AppError::new("QWENOX_PROBE_REQUIRED","请先重新探测 Qwenox / Probe Qwenox first",false)),
+            }
+        }
         if crate::fastflowlm::is_flm(&self.config) {
             let caps=match evidence {
                 EngineCapabilityResolution::Available(c) if c.status=="detected" && c.version_status=="detected"=>c,
