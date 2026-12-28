@@ -59,6 +59,7 @@ async function check(){
  assert.equal(new Set([ap,ep,rp]).size,3)
  const config={...profile,engine_kind:'qwenox',engine_id:engine.id,host:'127.0.0.1',port:ap,alias:'local-'+i,api_key:secret,name}
  Object.assign(config.qwenox,{engine_port:ep,token_cache:false,disk_cache_gib:0,allow_over_budget:true})
+ if(args.chunk)config.qwenox.prefill_chunk=Number(args.chunk)
  if(args.small==='yes'){config.ctx_size=32768;config.qwenox.kv_pool_tokens=config.ctx_size*config.parallel}
  await mutate('instances.create',{id,config,revision:(await status()).revision})
  const estimate=await mcp.tool('qwenox.estimate',{id})
@@ -104,6 +105,91 @@ async function check(){
  const rejected=await denied.json()
  assert(!denied.ok && rejected.error?.code==='token_quota_unmetered','strict token quota must fail closed: '+denied.status+' '+rejected.error?.code)
  record('quota',{i,status:denied.status,code:rejected.error.code})
+ if(args.metrics==='yes'){
+   const sid=h.running.telemetry_session_id
+   assert(sid,'missing telemetry session')
+   const text='This is one row of a long text used for a monitoring test. '.repeat(Number(args.repeat||200))
+   const long={...body,messages:[{role:'user',content:text+'\nWrite the integers from 1 to 500, in order, separated by commas.'}],max_tokens:Number(args.output||320),stream:true,stream_options:{include_usage:true}}
+   // Also poll the same lightweight stream as a visible performance panel.
+   // This uses the ephemeral test host only, never the default data directory.
+   const runtime=require('./test-runtime-service.cjs')
+   const testData=path.join(args.root,'data')
+   const control=await runtime.readToken(testData)
+   const endpoint=runtime.runtimeEndpoint(testData,control)
+   const readings=[],pulses=[]
+   let finished=false
+   const reply=(async()=>{
+     const response=await request(rp,'/v1/chat/completions',routeKey,long)
+     const body=await response.text()
+     assert.equal(response.status,200)
+     assert(body.includes('[DONE]'))
+     const usage=body.split(/\r?\n/).filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)).usage).find(Boolean)
+     assert(usage?.completion_tokens>128)
+     return usage
+   })().finally(()=>{finished=true})
+   while(!finished){
+     const view=await runtime.request(endpoint,control,{command:'live_rates'},'qx-pulse-'+crypto.randomUUID())
+     assert.equal(view.reply?.result,'live_rates')
+     const pulse=view.reply.payload.find(r=>r.instanceId===id&&r.sessionId===sid)
+     const task=pulse?.inference?.tasks?.[0]
+     if(task){
+       const rate=task[task.phase]
+       if(rate?.value>0&&rate.sampledAt!==pulses.at(-1)?.ts){
+         pulses.push({ts:rate.sampledAt,phase:task.phase,rate:rate.value,requestAverage:task.decodeAverage})
+       }
+     }
+     const st=await mcp.tool('runtime.status',{})
+     const f=st.monitoring?.[id]
+     if(f && f.sessionId===sid && !readings.some(row=>row.ts===f.ts)){
+       const task=f.inference?.tasks?.[0]
+       readings.push({ts:f.ts,phase:task?.phase,active:f.activeRequests,
+         decode:f.inference?.decode?.value,prefill:f.inference?.prefill?.value,
+         requestAverage:task?.decodeAverage,request:task?.taskId,processed:task?.processedTokens,
+         generated:task?.generatedTokens,interval:f.inference?.instancePrefill?.at(-1)?.rate})
+     }
+     if(!finished)await sleep(300)
+   }
+   const usage=await reply
+   await sleep(1550)
+   const frames=await mcp.tool('monitoring.series',{id,range_ms:180000})
+   const summary=await mcp.tool('telemetry.requests',{id:sid,limit:20})
+   const completed=summary.map(({task_id,source,prompt_tokens,cached_tokens,generated_tokens,prompt_tps,generation_tps,total_time_ms})=>
+     ({task_id,source,prompt_tokens,cached_tokens,generated_tokens,prompt_tps,generation_tps,total_time_ms}))
+   record('duringGeneration',{i,readings,pulses,completed,history:frames.length})
+   assert(pulses.some(p=>p.phase==='prefill'&&p.rate>0),'no live panel prefill')
+   assert(pulses.some(p=>p.phase==='decode'&&p.rate>0&&p.requestAverage>0),'no live panel decode or average')
+   assert(readings.some(s=>s.phase==='prefill'&&s.prefill>0),'no live prefill')
+   assert(readings.some(s=>s.phase==='decode'&&s.decode>0),'no live decode')
+   assert(readings.some(s=>s.phase==='decode'&&s.requestAverage>0),'no request average')
+   assert(readings.some(s=>s.phase==='prefill'&&s.interval>0),'missing instance prefill interval')
+   assert(frames.some(f=>f.inference?.decode?.value>0)&&frames.some(f=>f.inference?.prefill?.value>0),'missing chart history')
+   const measured=completed.filter(x=>x.source==='log' && x.prompt_tokens===usage.prompt_tokens && x.generated_tokens===usage.completion_tokens)
+   assert.equal(measured.length,1,'missing/duplicate completion')
+   assert(measured[0].prompt_tps>0&&measured[0].generation_tps>0)
+   assert(!completed.some(x=>x.source==='proxy'&&!x.generated_tokens),'duplicate proxy placeholder')
+   if(args.reuse==='yes'){
+     const reuse=await request(rp,'/v1/chat/completions',routeKey,{...long,stream:false,max_tokens:12,stream_options:undefined})
+     const value=await reuse.json()
+     assert.equal(reuse.status,200)
+     const cached=value.usage?.prompt_tokens_details?.cached_tokens
+     assert(cached>0,'expected a repeated prefix')
+     await sleep(1400)
+     const latest=(await mcp.tool('telemetry.requests',{id:sid,limit:20}))[0]
+     assert.equal(latest.prompt_tokens,value.usage.prompt_tokens)
+     assert.equal(latest.cached_tokens,cached)
+     const work=latest.prompt_tokens-cached
+     if(work>0&&latest.prompt_time_ms>0)assert(Math.abs(latest.prompt_tps-work*1000/latest.prompt_time_ms)<0.01)
+     record('cacheAccounting',{prompt:latest.prompt_tokens,cached,work,rate:latest.prompt_tps})
+   }
+   const direct=await request(ap,'/v1/chat/completions',secret,{...body,model:config.qwenox.api_model})
+   assert.equal(direct.status,200)
+   await direct.json()
+   await sleep(1400)
+   const after=await mcp.tool('telemetry.requests',{id:sid,limit:20})
+   record('direct',{i,rows:after.length,input:after[0]?.prompt_tokens,output:after[0]?.generated_tokens})
+   assert.equal(after.length,completed.length+(args.reuse==='yes'?2:1))
+   assert(after[0]?.generated_tokens>0 && after[0]?.prompt_tokens>0)
+ }
  const response=await request(rp,'/v1/chat/completions',routeKey,body)
  const j=await response.json()
  if(!response.ok)throw new Error('router '+response.status+' '+String(j.error?.message).slice(0,200))

@@ -393,6 +393,7 @@ impl ProxyDataSource for TauriProxyDataSource {
 }
 
 struct ProxyTelemetryGuard {
+    qwenox_generation: bool,
     session_id: Option<String>,
     task_id: u32,
     model: Option<String>,
@@ -449,6 +450,11 @@ impl ProxyTelemetryGuard {
         self.recorded = true;
         self.runtime
             .record_completed(self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        // The Qwenox API emits a complete per-generation REQ end record.
+        // Preserve transport failures and the independent router usage ledger.
+        if self.qwenox_generation && (200..300).contains(&self.http_status) && error_text.is_none() {
+            return;
+        }
         let _ = record_proxy_telemetry(
             self.session_id.as_deref(),
             &ProxyTelemetryRecord {
@@ -3713,6 +3719,7 @@ async fn proxy_upstream(
 
     let http_status = status.as_u16();
     let mut telemetry_guard = ProxyTelemetryGuard {
+        qwenox_generation: target.qwenox.is_some() && matches!(uri.path(), "/v1/chat/completions"|"/v1/completions"|"/v1/messages"|"/v1/responses"),
         session_id: target.telemetry_session_id.clone(),
         task_id: proxy_task_id,
         model: requested_model,

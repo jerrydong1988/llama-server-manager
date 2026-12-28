@@ -204,6 +204,7 @@ fn deduplicated_vector_rate_events<'a>(
 
 struct InstanceMonitoringState {
     inference: InferenceTracker,
+    qwenox_slot_ids: std::collections::BTreeMap<u64,u32>,
     // Display-only observations never enter the timeline or SQLite.
     live: super::live_rates::LiveMeter,
     prefill_counters: super::prefill::PrefillCounters,
@@ -225,6 +226,7 @@ impl InstanceMonitoringState {
     fn new(instance_id: &str, session_id: Option<&str>, workload: ModelWorkload, now: i64) -> Self {
         Self {
             inference: InferenceTracker::default(),
+            qwenox_slot_ids: Default::default(),
             live: Default::default(),
             prefill_counters: Default::default(),
             instance_id: instance_id.to_string(),
@@ -258,6 +260,7 @@ impl InstanceMonitoringState {
         self.registered_at = now.max(self.registered_at.saturating_add(1));
         self.system = None;
         self.inference = InferenceTracker::default();
+        self.qwenox_slot_ids.clear();
         self.live = Default::default();
         self.prefill_counters = Default::default();
         self.llama = None;
@@ -562,6 +565,28 @@ pub(crate) fn observe_inference_log(
         state.live.tracker.log(slot, task, observation.clone(), now);
         state.inference.log(slot, task, observation, now);
     });
+}
+
+pub(crate) fn observe_qwenox_slots(
+    id: &str, session: Option<&str>, slots: &[SlotObservation], sampled_at: i64, live_only: bool,
+) {
+    with_inference_state(id, session, |state| {
+        for slot in slots {
+            if let Some(task) = slot.task {
+                state.qwenox_slot_ids.insert(task, slot.slot);
+            }
+        }
+        while state.qwenox_slot_ids.len() > 64 { state.qwenox_slot_ids.pop_first(); }
+        state.live.tracker.qwenox_slots(slots, sampled_at);
+        if !live_only { state.inference.qwenox_slots(slots, sampled_at); }
+    });
+}
+
+pub(crate) fn qwenox_task_slot(id: &str, session: Option<&str>, task: u32) -> Option<u32> {
+    let shared = MONITORING.lock().ok()?.get(id)?.clone();
+    let state = shared.lock().ok()?;
+    if state.session_id.as_deref() != session { return None; }
+    state.qwenox_slot_ids.get(&u64::from(task)).copied()
 }
 
 pub(crate) fn observe_inference_slots(

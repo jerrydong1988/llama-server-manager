@@ -17,6 +17,8 @@ export function getMonitorWorkspaceCopy(lang: string) {
     previousInput: zh ? '上次预填充' : 'Last prefill',
     requestInput: zh ? '本次预填充平均' : 'Request prefill avg',
     processedInput: zh ? '已处理输入' : 'Input processed',
+    cachedInput: zh ? '缓存命中' : 'Cached tokens',
+    prefillWork: zh ? '实际预填充' : 'Prefilled tokens',
     uncachedInput: zh ? '待预填充输入' : 'Input to prefill',
     estimatedInput: zh ? '≈ 按实际处理量和阶段计时估算，最终值以引擎的完成计时为准' : '≈ Estimated from processed tokens and phase timing. Final values use engine timings.',
     observedOutput: zh ? '≈ 按路由收到的逐 Token 记录和到达间隔估算' : '≈ Estimated from token records and arrival times at the router',

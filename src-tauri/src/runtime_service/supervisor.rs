@@ -467,6 +467,7 @@ impl RuntimeSupervisor {
                 KV_CHECKPOINT_CAPABILITY.to_string(),
                 ROUTER_USAGE_CAPABILITY.to_string(),
                 ROUTER_LISTENER_CAPABILITY.to_string(),
+                "qwenox_engine_v1".to_string(),
                 super::compatibility::QWENOX_ENGINE_CAPABILITY.to_string(),
                 super::compatibility::FLM_ENGINE_CAPABILITY.to_string(),
                 "gufo_engine_v2".to_string(),
@@ -915,6 +916,9 @@ impl RuntimeSupervisor {
                         sample.system.clone(),
                         sample.llama.clone(),
                     );
+                    if let Some(slots) = sample.qwenox_slots.as_deref() {
+                        crate::commands::monitoring::observe_qwenox_slots(&instance_id,telemetry_session_id.as_deref(),slots,sample.metrics_ts,false);
+                    }
                     crate::commands::monitoring::observe_prefill_counters(
                         &instance_id, telemetry_session_id.as_deref(), config.engine_kind,
                         sample.metrics_clock, sample.metrics_ts, sample.prefill_counters,
@@ -967,7 +971,7 @@ impl RuntimeSupervisor {
                         &instance_id,
                         telemetry_session_id.as_deref(),
                         workload,
-                        config.engine_kind,
+                        &config,
                         iteration_started,
                         || {
                             supervisor

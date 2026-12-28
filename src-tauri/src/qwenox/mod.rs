@@ -16,6 +16,7 @@ mod installation;
 pub use installation::{discover, fingerprint, Installation};
 #[cfg(windows)]
 pub(crate) mod process;
+pub(crate) mod throughput;
 pub mod status;
 pub const SEPARATOR: &str = "--lsm-qwenox-api";
 pub fn enabled(c: &InstanceConfig) -> bool {

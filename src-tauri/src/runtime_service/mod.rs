@@ -1191,6 +1191,7 @@ mod tests {
 
         let mut old_engine = status.clone();
         old_engine.capabilities.retain(|cap|cap!=compatibility::QWENOX_ENGINE_CAPABILITY);
+        old_engine.capabilities.push("qwenox_engine_v1".into());
         assert!(!has_required_runtime_capabilities(&old_engine));
         let mut old_router = status.clone();
         old_router

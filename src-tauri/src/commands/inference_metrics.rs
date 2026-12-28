@@ -308,7 +308,7 @@ impl Task {
             decode_engine: Signal::default(),
         }
     }
-    fn snapshot(&self, now: i64, live: bool) -> InferenceTask {
+    fn snapshot(&self, now: i64, live: bool, qwenox: bool) -> InferenceTask {
         let fresh = now >= self.observed && now - self.observed <= FRESH_MS;
         let phase = if fresh { self.phase } else { "unknown" };
         let slot_fresh = self.slot_sample.is_some_and(|ts| now >= ts && now - ts <= FRESH_MS);
@@ -360,7 +360,7 @@ impl Task {
         let mut prefill_average = if live && phase == "decode" { None } else { self.prefill_average };
         let mut prefill_estimated = false;
         let mut estimated = false;
-        if live && slot_fresh {
+        if (live || qwenox) && slot_fresh {
             prefill_average = self.slot_prefill_average.or(prefill_average);
             if phase == "decode" && prefill_average.is_none() {
                 if let (Some(ms), Some(tokens)) = (self.prompt_duration_estimate, self.processed) {
@@ -369,6 +369,10 @@ impl Task {
                         prefill_estimated = true;
                     }
                 }
+            }
+            if qwenox && phase == "decode" && prefill_average.is_none() {
+                prefill_average = self.prefill_slots.observed_average();
+                prefill_estimated = prefill_average.is_some();
             }
             if let Some((tokens, exact)) = self.slot_average {
                 generated = Some(tokens);
@@ -418,6 +422,7 @@ impl Task {
 
 #[derive(Default)]
 pub struct InferenceTracker {
+    qwenox: bool,
     tasks: HashMap<(u32, u64), Task>,
     finished: HashMap<(u32, u64), i64>,
     slots_at: Option<i64>,
@@ -522,6 +527,11 @@ impl InferenceTracker {
             }
             LogObservation::Finish => unreachable!(),
         }
+    }
+
+    pub fn qwenox_slots(&mut self, slots: &[SlotObservation], sampled_at: i64) {
+        self.qwenox = true;
+        self.slots(slots, sampled_at);
     }
 
     pub fn slots(&mut self, slots: &[SlotObservation], sampled_at: i64) {
@@ -667,7 +677,7 @@ impl InferenceTracker {
         };
         let mut tasks: Vec<_> = self.tasks.values()
             .filter(|task| !live || (0..=FRESH_MS).contains(&(now - task.observed)))
-            .map(|task| task.snapshot(now, live)).collect();
+            .map(|task| task.snapshot(now, live, self.qwenox)).collect();
         tasks.sort_by_key(|task| (task.slot_id, task.task_id));
         if expected == Some(0) {
             tasks.clear();

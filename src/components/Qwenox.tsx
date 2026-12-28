@@ -65,7 +65,7 @@ export function QwenoxSource({catalog,value,model,change}:{
 
 export interface QxLive {
   engine_pid:number; api_pid:number; engine_port:number; api_port:number
-  live?:{session:string; sample_ms:number; output_tokens_total:number; prefill_completed_tokens_total:number}
+  live?:{session:string; sample_ms:number; output_tokens_total:number; prefill_completed_tokens_total:number; observed_prefill_tokens_total?:number}
   totals?:{requests:number;cache_hit_rate:number|null}
   kv:{pool_tokens:number;used_tokens:number;slots:Array<{slot:number;busy:boolean;stage:string;tokens:number}>}
 }
@@ -83,8 +83,10 @@ export function QwenoxLive({id}:{id:string}){
         if(!active)return
         const live=data.live
         const seconds=live&&prior?(live.sample_ms-prior.sample_ms)/1000:0
-        if(live&&prior&&prior.session===live.session&&seconds>0&&seconds<6&&live.output_tokens_total>=prior.output_tokens_total&&live.prefill_completed_tokens_total>=prior.prefill_completed_tokens_total)
-          setRates([(live.prefill_completed_tokens_total-prior.prefill_completed_tokens_total)/seconds,(live.output_tokens_total-prior.output_tokens_total)/seconds])
+        const input = live?.observed_prefill_tokens_total ?? live?.prefill_completed_tokens_total
+        const previous = prior?.observed_prefill_tokens_total ?? prior?.prefill_completed_tokens_total
+        if(live&&prior&&prior.session===live.session&&seconds>0&&seconds<6&&live.output_tokens_total>=prior.output_tokens_total&&input!=null&&previous!=null&&input>=previous)
+          setRates([(input-previous)/seconds,(live.output_tokens_total-prior.output_tokens_total)/seconds])
         else setRates(undefined)
         prior=live
         setStatus(data)

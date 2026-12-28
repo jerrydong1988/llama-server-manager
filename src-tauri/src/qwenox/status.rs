@@ -80,10 +80,28 @@ struct Counts {
     prompt: u64,
     generated: u64,
 }
-fn measure(
+// Keep independent baselines per API lifetime. Other readers must not reset the
+// canonical sampling clock or project a cached prefix as newly processed tokens.
+fn observed_prompt(c: &InstanceConfig, live: &Value, kv: &Value) -> Option<u64> {
+    use std::sync::{LazyLock, Mutex};
+    type Trackers = BTreeMap<(String, u32, String), super::throughput::Prefill>;
+    static PROGRESS: LazyLock<Mutex<Trackers>> = LazyLock::new(Default::default);
+    let key = (
+        c.id.clone(),
+        c.qwenox.api_pid,
+        live["session"].as_str()?.to_owned(),
+    );
+    let mut trackers = PROGRESS.lock().ok()?;
+    if trackers.len() > 512 {
+        trackers.clear()
+    }
+    trackers.entry(key).or_default().observe(kv, live)
+}
+pub(crate) fn measure(
     c: &InstanceConfig,
     live: &Value,
     h: &Value,
+    kv: &Value,
 ) -> Option<crate::commands::telemetry::LlamaMetricSample> {
     use std::sync::{LazyLock, Mutex};
     static LAST: LazyLock<Mutex<BTreeMap<String, Counts>>> =
@@ -91,7 +109,7 @@ fn measure(
     let now = Counts {
         session: live["session"].to_string(),
         ms: live["sample_ms"].as_f64()?,
-        prompt: live["prefill_completed_tokens_total"].as_u64()?,
+        prompt: observed_prompt(c, live, kv)?,
         generated: live["output_tokens_total"].as_u64()?,
     };
     let mut last = LAST.lock().ok()?;
@@ -143,7 +161,8 @@ pub fn sample(
 ) -> Option<crate::commands::telemetry::LlamaMetricSample> {
     let h = get(client, c, "/health")?;
     let live = get(client, c, "/metrics/live")?;
-    measure(c, &live, &h)
+    let kv = get(client, c, "/kv")?;
+    measure(c, &live, &h, &kv)
 }
 pub async fn snapshot(c: InstanceConfig) -> Result<Value, String> {
     if !enabled(&c) {
@@ -152,7 +171,10 @@ pub async fn snapshot(c: InstanceConfig) -> Result<Value, String> {
     tokio::task::spawn_blocking(move||{
  let client=Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
  let kv=ready(&client,&c).ok_or("Qwenox is not ready")?;
- let live=get(&client,&c,"/metrics/live");
+ let mut live=get(&client,&c,"/metrics/live");
+ if let Some(v)=live.as_mut(){
+    v["observed_prefill_tokens_total"]=json!(observed_prompt(&c,v,&kv));
+ }
  let totals=get(&client,&c,"/reqstat/summary");
  Ok(json!({"engine_pid":c.qwenox.engine_pid,"api_pid":c.qwenox.api_pid,"engine_port":internal_port(&c),"api_port":c.port,"model":model(&c),"kv":kv,"live":live,"totals":totals}))
  }).await.map_err(|e|e.to_string())?

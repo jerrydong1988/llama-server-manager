@@ -506,6 +506,7 @@ export interface TelemetrySessionSummary {
 }
 
 export interface InferenceRequestSummary {
+  cached_tokens?: number | null
   session_id: string
   task_id: number
   slot_id: number

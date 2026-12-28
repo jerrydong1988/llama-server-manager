@@ -3610,6 +3610,7 @@ struct MonitorLoopConfig {
 
 pub(crate) struct InstanceMonitorSample {
     pub prefill_counters: Option<super::prefill::CounterTotals>,
+    pub qwenox_slots: Option<Vec<super::inference_metrics::SlotObservation>>,
     pub metrics_clock: std::time::Instant,
     pub metrics_ts: i64,
     pub system: SystemMetrics,
@@ -3691,17 +3692,18 @@ pub(crate) fn wait_with_inference_sampling(
     instance_id: &str,
     session_id: Option<&str>,
     workload: ModelWorkload,
-    engine_kind: crate::gufo::EngineKind,
+    config: &InstanceConfig,
     iteration_started: std::time::Instant,
     owns_process: impl Fn() -> bool,
 ) {
+    let engine_kind=config.engine_kind;
     let interval = std::time::Duration::from_secs(5);
     if workload != ModelWorkload::Inference {
         std::thread::sleep(interval.saturating_sub(iteration_started.elapsed()));
         return;
     }
     if engine_kind == crate::gufo::EngineKind::Qwenox {
-        std::thread::sleep(std::time::Duration::from_secs(1).saturating_sub(iteration_started.elapsed()));
+        crate::qwenox::throughput::between(client,config,session_id,iteration_started,owns_process);
         return
     }
     if engine_kind == crate::gufo::EngineKind::FastFlowLm {
@@ -3845,19 +3847,33 @@ pub(crate) fn collect_instance_monitor_sample(
     };
 
     if crate::qwenox::enabled(config) {
-        let sample=crate::qwenox::status::sample(client,config);
-        let slots=crate::qwenox::status::get(client,config,"/kv").map(|kv|{
-            crate::qwenox::status::slots(&kv).iter().map(|v| crate::commands::telemetry::SlotSnapshotRecord{
-                slot_id:v["id"].as_u64().unwrap_or(0) as u32,is_processing:v["is_processing"]==true,
-                n_ctx:config.ctx_size,n_past:v["n_past"].as_u64().map(|n|n as u32),
-                task_id:None,cached_tokens:None,processed_tokens:None
+        use crate::qwenox::{status,throughput};
+        let metrics_ts = crate::commands::telemetry::current_time_ms();
+        let health=status::get(client,config,"/health");
+        let kv=status::get(client,config,"/kv");
+        let live=status::get(client,config,"/metrics/live");
+        let pair=kv.as_ref().zip(live.as_ref());
+        let qwenox_slots=pair.and_then(|(kv,live)|throughput::observations(kv,live));
+        let sample=pair.zip(health.as_ref()).and_then(|((kv,live),health)|status::measure(config,live,health,kv));
+        let slots=kv.as_ref().map(|kv|{
+            status::slots(kv).iter().map(|v| {
+                let slot_id = v["id"].as_u64().unwrap_or(0) as u32;
+                let observation=qwenox_slots.as_ref().and_then(|all|all.iter().find(|s|s.slot==slot_id));
+                crate::commands::telemetry::SlotSnapshotRecord {
+                    slot_id,is_processing:v["is_processing"]==true,
+                    n_ctx:config.ctx_size,n_past:v["n_past"].as_u64().map(|n|n as u32),
+                    task_id:observation.and_then(|s|s.task),
+                    cached_tokens:observation.and_then(|s|s.cached),
+                    processed_tokens:observation.and_then(|s|s.processed)
+                }
             }).collect()
         });
         return InstanceMonitorSample {
             prefill_counters:sample.as_ref().map(|v|super::prefill::CounterTotals{prompt:v.prompt_tokens,generated:v.gen_tokens,seconds:None}),
-            metrics_clock:std::time::Instant::now(),metrics_ts:crate::commands::telemetry::current_time_ms(),system,llama:sample,slots
+            metrics_clock:std::time::Instant::now(),metrics_ts,system,llama:sample,slots,qwenox_slots
         }
     }
+
     let body = fetch_engine_metrics(client, endpoint_base, api_key, std::time::Duration::from_secs(2));
     let metrics_clock = std::time::Instant::now();
     let metrics_ts = crate::commands::telemetry::current_time_ms();
@@ -3903,7 +3919,7 @@ pub(crate) fn collect_instance_monitor_sample(
         });
 
     InstanceMonitorSample {
-        prefill_counters: counters, metrics_clock, metrics_ts,
+        prefill_counters: counters, metrics_clock, metrics_ts, qwenox_slots:None,
         system,
         llama,
         slots,
@@ -4090,6 +4106,9 @@ fn monitor_loop(
             sample.system.clone(),
             sample.llama.clone(),
         );
+        if let Some(slots) = sample.qwenox_slots.as_deref() {
+            crate::commands::monitoring::observe_qwenox_slots(instance_id,telemetry_session_id.as_deref(),slots,sample.metrics_ts,false);
+        }
         crate::commands::monitoring::observe_prefill_counters(
             instance_id, telemetry_session_id.as_deref(), launch_config.engine_kind,
             sample.metrics_clock, sample.metrics_ts, sample.prefill_counters,
@@ -4123,7 +4142,7 @@ fn monitor_loop(
             instance_id,
             telemetry_session_id.as_deref(),
             workload,
-            launch_config.engine_kind,
+            &launch_config,
             iteration_started,
             is_my_instance,
         );
@@ -5423,7 +5442,9 @@ fn reconnect_instance_logs(
 use std::collections::HashMap;
 
 /// Performance profile for one inference task.
-#[derive(Clone, serde::Serialize)]
+mod qwenox_requests;
+
+#[derive(Clone, Default, serde::Serialize)]
 struct TaskPerfState {
     slot_id: u32,
     task_id: u32,
@@ -5435,6 +5456,8 @@ struct TaskPerfState {
     /// Historical (generated tokens, tg) samples used for speed curves.
     history: Vec<(u64, f64)>,
     // Final summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_tokens: Option<u64>,
     prompt_tokens: Option<u64>,
     prompt_time_ms: Option<f64>,
     prompt_tps: Option<f64>,
@@ -5572,6 +5595,7 @@ fn persist_completed_task(
         task_id: task.task_id,
         slot_id: task.slot_id,
         prompt_tokens: task.prompt_tokens,
+        cached_tokens: task.cached_tokens,
         prompt_time_ms: task.prompt_time_ms,
         prompt_tps: task.prompt_tps,
         generated_tokens: task.gen_tokens,
@@ -5594,6 +5618,9 @@ fn parse_perf_line(
     tasks: &mut HashMap<u32, TaskPerfState>,
     last_completed: &mut Option<TaskPerfState>,
 ) -> bool {
+    if parser.engine == crate::gufo::EngineKind::Qwenox {
+        return qwenox_requests::parse(line,tasks,last_completed);
+    }
     let Some((slot_id, task_id)) = parser.extract_ids(line) else {
         return false;
     };
@@ -5621,6 +5648,7 @@ fn parse_perf_line(
                 tg: 0.0,
                 tg_3s: None,
                 history: Vec::new(),
+                cached_tokens: None,
                 prompt_tokens: None,
                 prompt_time_ms: None,
                 prompt_tps: None,
@@ -5907,6 +5935,13 @@ impl RuntimePerfTracker {
             &mut self.last_completed,
         ) {
             return;
+        }
+        if self.parser.engine == crate::gufo::EngineKind::Qwenox {
+            if let Some(task) = self.last_completed.as_mut() {
+                if let Some(slot) = super::monitoring::qwenox_task_slot(
+                    &self.instance_id, self.telemetry_session_id.as_deref(), task.task_id
+                ) { task.slot_id=slot; }
+            }
         }
         if let Some(task) = self.last_completed.as_ref() {
             if self.last_recorded_task_id != Some(task.task_id) {
@@ -7732,7 +7767,7 @@ mod perf_parser_tests {
             id,
             session,
             ModelWorkload::Inference,
-            crate::gufo::EngineKind::Gufo,
+            &InstanceConfig{engine_kind:crate::gufo::EngineKind::Gufo,..Default::default()},
             start,
             || count.load(Ordering::SeqCst) < 3,
         );
