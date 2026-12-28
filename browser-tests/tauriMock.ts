@@ -28,6 +28,7 @@ let pendingCheckpointValidation: { id: string; reject: (error: Error) => void } 
 const LAYOUT_STRESS = new URLSearchParams(window.location.search).get('layout') === 'stress'
 const LAYOUT_LONG_NAME = `Qwen${'LongCustomName'.repeat(12)}`
 const IS_DOCS_SCENARIO = BROWSER_SCENARIO === 'docs-screenshots'
+const QWENOX_DOCS = IS_DOCS_SCENARIO && new URLSearchParams(location.search).get('engine') === 'qwenox'
 const HAS_MONITORING_DATA = BROWSER_SCENARIO === 'monitoring' || IS_DOCS_SCENARIO
 const HAS_PROXY_DATA = [
   'background-runtime-active',
@@ -292,7 +293,7 @@ const instanceConfig: InstanceConfig = {
   explicit_overrides: ['temp', 'top_k', 'kv_unified', 'kv_unified_mode', 'models_autoload', 'image_min_tokens'],
 }
 
-if (BROWSER_SCENARIO === 'qwenox') {
+if (BROWSER_SCENARIO === 'qwenox' || QWENOX_DOCS) {
   engine.kind='qwenox'
   engine.name='Qwenox'
   engine.backend='HIP'
@@ -312,6 +313,12 @@ if (BROWSER_SCENARIO === 'qwenox') {
 if (BROWSER_SCENARIO === 'flm') {
   engine.kind='fastflowlm'
   engine.name='FastFlowLM'
+  if (new URLSearchParams(location.search).has('guide')) {
+    engine.backend = 'NPU'
+    instanceConfig.name = 'Llama 3.2 · 1B'
+    instanceConfig.alias = 'llama3.2:1b'
+    instanceConfig.port = 52626
+  }
   engine.exe='C:\\browser-test\\engine\\flm.exe'
   instanceConfig.engine_kind='fastflowlm'
   instanceConfig.ctx_size=2048
@@ -420,7 +427,39 @@ if (IS_DOCS_SCENARIO) {
     },
   }
   state.instance_order = [INSTANCE_ID, STOPPED_INSTANCE_ID, EMBEDDING_INSTANCE_ID]
+  if (QWENOX_DOCS) {
+    state.instances = { [INSTANCE_ID]: clone(instanceConfig) }
+    state.instance_order = [INSTANCE_ID]
+  }
   state.last_tab = 'dashboard'
+}
+// The published overview illustrates the four engine families in one local workspace.
+if (IS_DOCS_SCENARIO && new URLSearchParams(location.search).has('engineGallery')) {
+  engine.name = 'llama.cpp · CUDA'
+  const examples = [
+    ['gufo', 'Gufo', 'Vulkan', 'gufo.exe', 'Qwen3.8 Flash-Next', 18082],
+    ['qwenox', 'Qwenox', 'HIP', 'qwenox-engine-win.exe', 'Qwen4-35B-A3B', 18871],
+    ['fastflowlm', 'FastFlowLM', 'NPU', 'flm.exe', 'Llama 3.2 · 1B', 52626],
+  ] as const
+  for (const [kind, name, backend, binary, label, port] of examples) {
+    const id = 'docs-' + kind
+    const dir = DOCS_ENGINE_ROOT + '\\' + name
+    engines.push({ id, kind, name, dir, exe: dir + '\\' + binary, backend, version: '' })
+    const item = defaultInstanceConfig()
+    item.id = id
+    item.engine_id = id
+    item.engine_kind = kind
+    item.name = label
+    item.port = port
+    item.alias = id
+    if (kind === 'fastflowlm') item.fastflowlm.primary_tag = 'llama3.2:1b'
+    else item.model_path = DOCS_MODEL_ROOT + '\\' + label + '-Q4_K_M.gguf'
+    if (kind === 'qwenox') item.qwenox.api_model = label
+    state.instances[id] = item
+  }
+  delete state.instances[STOPPED_INSTANCE_ID]
+  delete state.instances[EMBEDDING_INSTANCE_ID]
+  state.instance_order = Object.keys(state.instances)
 }
 if (BROWSER_SCENARIO === 'guide-empty' || BROWSER_SCENARIO === 'guide-no-instances') {
   state.instances = {}
@@ -964,6 +1003,13 @@ const systemMetrics: SystemMetrics = {
   gpu_name: IS_DOCS_SCENARIO ? 'NVIDIA GeForce RTX 5080' : 'Browser Test GPU',
 }
 
+if (QWENOX_DOCS) {
+  Object.assign(systemMetrics, {
+    gpu_name: 'AMD Radeon 8060S', gpu_vendor: 'AMD', gpu_percent: 86, gpu_power_w: 96,
+    vram_used_mb: 70400, vram_total_mb: 98304, system_memory_total_mb: 32768, system_memory_used_mb: 18320,
+  })
+}
+
 const prefillDemo = new URLSearchParams(location.search).get('prefill')
 const monitoringNow = Date.now()
 const monitoringSessionId = 'browser-monitoring-session'
@@ -994,14 +1040,14 @@ const monitoringFrame: MonitoringFrame = {
     system_cpu_percent: IS_DOCS_SCENARIO ? 31 : 99,
     gpu_percent: IS_DOCS_SCENARIO ? 68 : 98,
     system_memory_used_mb: IS_DOCS_SCENARIO ? 27 * 1024 : 31 * 1024,
-    vram_used_mb: IS_DOCS_SCENARIO ? 9_420 : 31 * 1024,
+    vram_used_mb: QWENOX_DOCS ? systemMetrics.vram_used_mb : IS_DOCS_SCENARIO ? 9_420 : 31 * 1024,
   },
 }
 const monitoringSessions = [
   {
     id: monitoringSessionId,
     instance_id: INSTANCE_ID,
-    instance_name: IS_DOCS_SCENARIO ? 'Qwen3 8B Chat' : 'Browser Parameter Regression',
+    instance_name: QWENOX_DOCS ? instanceConfig.name : IS_DOCS_SCENARIO ? 'Qwen3 8B Chat' : 'Browser Parameter Regression',
     model_name: IS_DOCS_SCENARIO ? 'Qwen3 8B Chat · Q4_K_M' : 'Qwen Browser Test Q8_0.gguf',
     model_path: IS_DOCS_SCENARIO ? DOCS_CHAT_MODEL_PATH : MODEL_PATH,
     config_hash: 'browser-active-config',
@@ -1553,13 +1599,14 @@ mockIPC((command, payload) => {
         requests: prefillDemo === 'replay' && args.sessionId === monitoringSessionId
           ? replayRequests(monitoringNow,monitoringSessionId)
           : HAS_MONITORING_DATA && args.sessionId === monitoringSessionId ? Array.from({length: 5}, (_,i) => ({
+          ...(QWENOX_DOCS ? { cached_tokens: 1536 + i * 64, slot_id: 0 } : {}),
           task_id: 784-i, completed_at: monitoringNow - (i+1)*18000, source:'log', prompt_tokens: 1800+i*64, generated_tokens: 192+i,
           prompt_tps: 510+i*5, generation_tps: 25+i/10, total_time_ms: 8200+i*150, http_status: 200,
         })) : [],
         vector_activity: vectorDemo && args.sessionId === monitoringSessionId ? [
           {id:42,source:'log',completed_at:monitoringNow-5000,duration_ms:2000,item_count:24,input_tokens:48,http_status:null,error_text:null}
         ] : [],
-        context_usage: HAS_MONITORING_DATA && args.sessionId === monitoringSessionId ? {ts:monitoringNow, used:8960, capacity:32768} : null,
+        context_usage: HAS_MONITORING_DATA && args.sessionId === monitoringSessionId ? {ts:monitoringNow, used:8960, capacity:QWENOX_DOCS ? instanceConfig.ctx_size : 32768} : null,
         analysis: clone(emptyMonitoringAnalysis),
         diagnostics: [],
       }

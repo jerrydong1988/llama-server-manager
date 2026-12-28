@@ -2,11 +2,24 @@
 
 > Windows、macOS、Linux 已验证 | Verified on Windows, macOS, and Linux
 
-Llama Server Manager 是面向 llama.cpp、Windows Gufo 与 FastFlowLM 的桌面管理器，覆盖模型下载与扫描、引擎管理、实例配置与启停、集群 Worker、统一 API 路由、用量统计、性能遥测、后台任务和存储维护。
+Llama Server Manager 是一款本地大模型管理器。你可以通过图形界面配置 llama.cpp 的 llama-server，管理多个推理实例，统一接入 OpenAI 和 Anthropic 兼容 API，并查看每次请求的速度与缓存命中量。
 
-Llama Server Manager is a desktop manager for llama.cpp, Windows Gufo and FastFlowLM, covering models, engines, instance lifecycle, cluster workers, unified API routing, usage accounting, telemetry, background tasks, and storage maintenance.
+Llama Server Manager is a desktop GUI for llama.cpp and a multi-engine manager for local LLMs. Configure llama-server, manage instances, route OpenAI- and Anthropic-compatible requests, and monitor inference speed and cache reuse.
 
 [官方网站 / Website](https://docs.cnzone.net/) | [使用文档 / Documentation](https://docs.cnzone.net/docs) | [下载中心 / Download](https://download.cnzone.net/) | [版本说明 / Release Notes](https://docs.cnzone.net/release-notes) | [GitHub Releases](https://github.com/jerrydong1988/llama-server-manager/releases/latest)
+
+## 四种原生引擎 / Four native engines
+
+| 引擎 / Engine | 适用平台 / Platform | 主要功能 / Highlights |
+|---|---|---|
+| [llama.cpp](GUIDE.md#参数配置-parameter-configuration) | Windows、macOS、Linux | GGUF 模型、启动参数与 KV 检查点 / GGUF models, server options and KV checkpoints |
+| [Gufo](GUIDE.md#gufo-实例-gufo-instances) | Windows | MTP、DFlash2、请求明细和引擎对比 / Speculative decoding, request diagnostics and engine comparison |
+| [FastFlowLM](GUIDE.md#fastflowlm-实例-fastflowlm-instances) | Windows x64 | 按模型选择 NPU 或 GPU，配置聊天、嵌入与语音服务 / NPU or GPU selection, chat, embeddings and speech |
+| [Qwenox](GUIDE.md#qwenox-实例-qwenox-instances) | Windows x64 · AMD gfx1151 | GGUF / HGN、预设导入、显存估算、引擎与 API 成对启停 / Presets, VRAM estimates and paired engine/API lifecycle |
+
+安装包提供管理器。请另行安装要使用的引擎和匹配的模型，具体功能取决于引擎版本、模型和硬件。
+
+Install your chosen engine and compatible models separately. Available features depend on the engine version, model and hardware.
 
 ## 安装与更新 / Install and Update
 
@@ -27,24 +40,24 @@ Use the [Download Center](https://download.cnzone.net/) for the recommended plat
 ## 快速开始 / Quick Start
 
 1. 在“模型仓库”添加本地 GGUF 目录，或从“下载管理”获取模型。
-2. 在“引擎管理”扫描包含 `llama-server` 的目录；Windows 也可登记兼容的 Gufo 或 FastFlowLM 引擎，创建实例时明确选择引擎类型。
+2. 在“引擎管理”扫描包含 `llama-server` 的目录。Windows 也可登记兼容的 Gufo、FastFlowLM 或 Qwenox 安装目录。
 3. 在“实例管理”创建实例，选择模型、引擎和可用端口。
-4. 在“参数配置”检查所选引擎的模型、上下文和服务参数，然后保存；llama.cpp 与 Gufo 使用各自的配置页。
+4. 在“参数配置”检查所选引擎的模型、上下文和服务参数，然后保存。
 5. 启动实例，通过“性能监控”和“服务器日志”确认运行状态。
 
 1. Add a local GGUF directory or download a model.
-2. Scan `llama-server` builds, or register a compatible Gufo engine on Windows; select the engine type when creating an instance.
+2. Scan `llama-server` builds, or register a compatible Gufo, FastFlowLM, or Qwenox installation on Windows.
 3. Create an instance with a model, engine, and free port.
-4. Review the selected engine's model, context, and service options in its llama.cpp or Gufo configuration page, then save.
+4. Review the selected engine's model, context, and service options on its configuration page, then save.
 5. Start the instance and verify it in Performance and Logs.
 
 ![首次运行设置顺序 / First-run setup sequence](public/docs/guide/flow-01-first-run.png)
 
 ## 界面预览 / Interface Preview
 
-截图采用隔离演示数据。常规工作区展示 v2.9.60 界面，Gufo 配置示例展示 v2.9.61 的 Flash-Next 长上下文选项。使用顶栏的主题按钮切换明暗外观。侧栏“实例管理”和“下载管理”分别显示正在运行的实例数和正在传输的文件数。
+以下截图来自 v3.2.0，使用隔离的演示数据。速度、缓存和显存读数仅用于说明界面。
 
-The screenshots use isolated demonstration data. The general workspaces show v2.9.60, and the Gufo example shows the Flash-Next context controls introduced in v2.9.61. Switch between light and dark themes in the header. The sidebar shows running instances beside Instances and active file transfers beside Downloads.
+These screenshots show v3.2.0 with isolated sample data. Throughput, cache and memory readings illustrate the interface.
 
 ### 系统总览 / Dashboard
 
@@ -66,9 +79,9 @@ Browse scanned GGUF models, shards and projectors in the repository tree. The sa
 
 ### 实例配置 / Instance Configuration
 
-实例名称下的“运行中”标签标记正在运行的服务，整行底色标记当前操作对象。从参数配置点击“返回实例列表”，可回到该实例及其原有筛选位置。
+在“状态”列查看实例是否运行，整行底色标记当前操作对象。从参数配置点击“返回实例列表”，可回到该实例及其原有筛选位置。
 
-The Running label beneath an instance name identifies an active service. The row highlight identifies the selected instance. Back to instances restores that selection and the applicable filters after configuration.
+The Status column shows which services are running. The row highlight identifies the selected instance. Back to instances restores that selection and the applicable filters after configuration.
 
 ![实例列表中的运行状态与当前选择 / Instance status and selection](public/docs/guide/05-instance-manager.png)
 
@@ -77,6 +90,22 @@ The Running label beneath an instance name identifies an active service. The row
 Choose model, engine, and port per llama.cpp instance, tune structured options with search, presets, and validation, and negotiate runtime capabilities against the selected `llama-server --help`. The current stable upstream v1.2.0 baseline tracks 270 parameter entries.
 
 ![参数配置 / Parameter Configuration](public/docs/guide/06-configuration.png)
+
+### Qwenox 实例 / Qwenox Instances
+
+在 Windows x64 上，将包含 runtime.json 的 Qwenox 安装根目录添加到引擎管理。导入启动预设后，核对模型附件、上下文、槽位和显存预算。管理器会同时管理推理进程与本地 API。
+
+On Windows x64, register the Qwenox root containing runtime.json. Import a profile, check model attachments, context, slots and VRAM, then start the engine and local API together.
+
+![Qwenox 预设、上下文和显存估算 / Qwenox profiles, context and VRAM estimates](public/docs/guide/17-qwenox-configuration.png)
+
+### FastFlowLM 实例 / FastFlowLM Instances
+
+选择已安装的 FastFlowLM 主模型及运行后端。可按需为嵌入、语音识别等任务指定独立的模型。
+
+Select an installed FastFlowLM model and backend. Assign companion models for tasks such as embeddings and speech recognition.
+
+![FastFlowLM 主模型与伴生模型 / FastFlowLM primary and companion models](public/docs/guide/20-fastflowlm-configuration.png)
 
 ### Gufo 实例 / Gufo Instances
 
@@ -112,7 +141,21 @@ Inspect resources, history, and diagnostics with workload-aware metrics: separat
 
 ![性能监控 / Performance Monitoring](public/docs/guide/09-performance.png)
 
+展开 Qwenox 的最近请求，查看缓存命中量和实际预填充量。下图的 1,800 个输入 Token 中有 1,536 个命中缓存，预填充速度按新处理的 264 个 Token 计算。
+
+Expand a recent Qwenox request to inspect cache hits. Here, 1,536 of 1,800 input tokens were cached. Prefill speed uses the remaining 264 tokens.
+
+![Qwenox 实时吞吐与缓存明细 / Qwenox throughput and cache details](public/docs/guide/18-qwenox-monitoring.png)
+
 ![监控大屏的五分钟吞吐与本机 GPU 读数 / Fleet throughput and host GPU readings on the monitoring wall](public/docs/guide/10-monitoring-wall.png)
+
+### llama.cpp 退出进度 / llama.cpp shutdown progress
+
+启用 KV 自动保存后，从托盘停止服务时可以查看写入和校验进度。百分比对应当前校验步骤。
+
+When KV auto-save is enabled, stopping services from the tray shows write and verification progress. The percentage tracks the current verification step.
+
+![停止服务时校验 KV 缓存 / Verifying a KV checkpoint during shutdown](public/docs/guide/19-checkpoint-exit.png)
 
 ## 功能地图 / Feature Map
 
@@ -167,11 +210,11 @@ Inspect resources, history, and diagnostics with workload-aware metrics: separat
 运行已构建安装包不需要安装 Rust 或 Node.js。你需要：
 
 - Windows 10/11、macOS 13+（Apple Silicon），或满足当前 DEB 安装包依赖的 Linux x64 / ARM64 系统。
-- 与硬件和驱动匹配的 `llama-server`，或 Windows 上兼容的 Gufo 安装目录。
+- 与硬件和驱动匹配的 `llama-server`，或 Windows 上兼容的 Gufo、FastFlowLM 或 Qwenox 安装目录。
 - 至少一个 GGUF 模型，或可访问 ModelScope / HuggingFace 的网络。
 - 足够容纳模型、上下文和 KV 缓存的内存或显存。
 
-Built packages do not require Rust or Node.js. You need a supported OS, a compatible `llama-server` or Windows Gufo installation, a GGUF model or repository access, and enough memory for the model and KV cache.
+Built packages do not require Rust or Node.js. You need a supported OS, a compatible `llama-server` or a supported Windows engine, a compatible model or repository access, and enough memory for the model and KV cache.
 
 ## 从源码构建 / Build from Source
 
@@ -228,6 +271,7 @@ xattr -cr /Applications/LlamaServerManager.app
 - [llama.cpp 参数兼容机制 / llama.cpp Compatibility Policy](docs/LLAMA_CPP_COMPATIBILITY.md)
 - [KV / Prefill Cache Checkpoint](docs/KV_CACHE_CHECKPOINT.md)
 - [检查点本机验证 / Local Checkpoint Qualification](docs/CHECKPOINT_ADMISSION_POLICY.md)
+- [Qwenox 使用说明 / Qwenox User Guide](GUIDE.md#qwenox-实例-qwenox-instances)
 - [Gufo 使用说明 / Gufo User Guide](GUIDE.md#gufo-实例-gufo-instances)
 - [生产级模型路由器 / Production Model Router](docs/ROUTER_API_COMPATIBILITY.md)
 - [Anthropic API 与 Claude Code 配置 / Anthropic API and Claude Code](docs/ANTHROPIC_API_COMPATIBILITY.md)

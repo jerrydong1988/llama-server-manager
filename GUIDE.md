@@ -1,10 +1,10 @@
 # Llama Server Manager 使用说明 / User Guide
 
-> v3.1.0 · Windows / macOS / Linux
+> v3.2.0 · Windows / macOS / Linux
 
-本说明介绍 llama.cpp、Windows Gufo 与 FastFlowLM 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
+本说明介绍 llama.cpp 以及 Windows 上的 Gufo、FastFlowLM 和 Qwenox 的模型、引擎、实例、路由、监控、后台任务和存储维护。应用内“使用说明”随安装包离线提供本文件和图片；更新应用后才会获得新版内置手册。截图使用隔离的演示数据。
 
-This guide covers llama.cpp, Windows Gufo and FastFlowLM, including models, engines, instances, routing, monitoring, background tasks, and storage maintenance. The in-app Guide ships this file and its images offline; updating the app updates the bundled manual. Screenshots use isolated demonstration data.
+This guide covers llama.cpp and, on Windows, Gufo, FastFlowLM, and Qwenox, including models, engines, instances, routing, monitoring, background tasks, and storage maintenance. The in-app Guide ships this file and its images offline; updating the app updates the bundled manual. Screenshots use isolated demonstration data.
 
 在线最新版本请访问[文档主站](https://docs.cnzone.net/docs)，正式安装包请从[下载中心](https://download.cnzone.net/)获取。
 
@@ -20,19 +20,21 @@ Visit the [documentation site](https://docs.cnzone.net/docs) for the latest onli
 4. [下载管理 / Download Manager](#下载管理-download-manager)
 5. [引擎管理 / Engine Management](#引擎管理-engine-management)
 6. [实例管理 / Instance Management](#实例管理-instance-management)
-7. [Gufo 实例 / Gufo Instances](#gufo-实例-gufo-instances)
-8. [参数配置 / Parameter Configuration](#参数配置-parameter-configuration)
-9. [集群管理 / Cluster Management](#集群管理-cluster-management)
-10. [实例路由 / Instance Routing](#实例路由-instance-routing)
-11. [路由使用统计 / Router Usage Statistics](#路由使用统计-router-usage-statistics)
-12. [性能监控 / Performance Monitoring](#性能监控-performance-monitoring)
-13. [监控大屏 / Monitoring Wall](#监控大屏-monitoring-wall)
-14. [服务器日志 / Server Logs](#服务器日志-server-logs)
-15. [后台任务 / Background Tasks](#后台任务-background-tasks)
-16. [存储维护 / Storage Maintenance](#存储维护-storage-maintenance)
-17. [CLI 与 MCP / CLI and MCP](#cli-与-mcp-cli-and-mcp)
-18. [常见问题 / FAQ](#常见问题-faq)
-19. [帮助与反馈 / Guide and Support](#帮助与反馈-guide-and-support)
+7. [Qwenox 实例 / Qwenox Instances](#qwenox-实例-qwenox-instances)
+8. [FastFlowLM 实例 / FastFlowLM instances](#fastflowlm-实例-fastflowlm-instances)
+9. [Gufo 实例 / Gufo Instances](#gufo-实例-gufo-instances)
+10. [参数配置 / Parameter Configuration](#参数配置-parameter-configuration)
+11. [集群管理 / Cluster Management](#集群管理-cluster-management)
+12. [实例路由 / Instance Routing](#实例路由-instance-routing)
+13. [路由使用统计 / Router Usage Statistics](#路由使用统计-router-usage-statistics)
+14. [性能监控 / Performance Monitoring](#性能监控-performance-monitoring)
+15. [监控大屏 / Monitoring Wall](#监控大屏-monitoring-wall)
+16. [服务器日志 / Server Logs](#服务器日志-server-logs)
+17. [后台任务 / Background Tasks](#后台任务-background-tasks)
+18. [存储维护 / Storage Maintenance](#存储维护-storage-maintenance)
+19. [CLI 与 MCP / CLI and MCP](#cli-与-mcp-cli-and-mcp)
+20. [常见问题 / FAQ](#常见问题-faq)
+21. [帮助与反馈 / Guide and Support](#帮助与反馈-guide-and-support)
 
 ---
 
@@ -338,6 +340,8 @@ On Windows x64, use a versioned Qwenox installation for AMD gfx1151. The MSI ins
 5. Validate, save and start. The router waits for both processes, the expected model and a live KV response. Check the process pair, throughput and KV slots in instance details. Stop before switching profiles. Each installation supports one active instance with multiple slots.
 6. Keep Qwenox snapshots and token caches separate from llama.cpp checkpoints. Hard token quotas require a supported exact counter. CLI and MCP expose `qwenox.profiles` by engine ID and `qwenox.estimate` and `qwenox.status` by instance ID.
 
+![Qwenox 配置与显存估算 / Qwenox configuration and VRAM estimate](public/docs/guide/17-qwenox-configuration.png)
+
 ## FastFlowLM 实例 / FastFlowLM instances
 
 Windows x64 可直接使用独立安装的 FastFlowLM。已验证的接口基线是 FastFlowLM-GUI 1.0.17.3 配套的 flm.exe 1.0.17。其他发行版可能缺少槽位、下载进度和退出事件接口。管理器不会安装或卸载独立程序。
@@ -349,6 +353,8 @@ Windows x64 可直接使用独立安装的 FastFlowLM。已验证的接口基线
 5. 只有经过统一路由的调用才纳入网关的权限和使用统计。当前 FLM 不支持管理器依赖的精确 Token 预检端点，因此硬预算 Key 不可用于这些路由。不要向不可信客户端直接开放服务。停止实例后再更新引擎；重新探测并确认实例健康。降级前先移除新增 FLM 实例及其路由，或在管理器和后台服务退出后恢复升级前备份，不要让多个版本同时写同一配置。
 
 On Windows x64, add and probe a trusted FastFlowLM directory. Choose the CLI engine before selecting an installed tag. Use a separate loopback port from the standalone GUI. The shared catalog is for browsing; downloads and mutations use a Manager-owned store. Local packages need an authorized parent root and a model family. Define one explicit public alias per role. Chat, ASR, embedding and decision bindings can share a process. Use a rerank primary for reranking. Auto routing requires an explicit list of installed chat tags. Hard token quotas fail closed without an exact counter. Stop managed services before updating binaries. Back up settings before upgrading or downgrading.
+
+![FastFlowLM 后端和伴生模型 / FastFlowLM backend and companion models](public/docs/guide/20-fastflowlm-configuration.png)
 
 ## Gufo 实例 / Gufo Instances
 
@@ -481,6 +487,12 @@ Search returns to the full form. Enter moves forward, Shift+Enter moves back and
 - Custom arguments are appended as entered and should be checked against the current `llama-server --help`.
 
 ### KV / Prefill 缓存检查点 / Cache Checkpoint
+
+从托盘选择「停止实例与路由并退出」后，管理器会先等待活动请求结束。启用自动保存的实例在写入时显示当前文件大小，校验时显示当前步骤的字节数和百分比。计算校验值和复核落盘文件是两个独立步骤，进度会分别计数。请等窗口自动关闭。选择「启用后台并退出」则会验证后台接管并保留服务。
+
+When you choose to stop instances and routing from the tray, the manager first waits for active requests. With automatic saving enabled, the dialog shows the current file size during writing. Computing the checksum and verifying the saved file each have their own byte count and percentage. Wait for the window to close. Choosing to enable background mode and exit instead verifies the handoff and keeps services running.
+
+![校验正在保存的 KV 缓存 / Verifying saved KV cache](public/docs/guide/19-checkpoint-exit.png)
 
 实验性 KV / Prefill Cache Checkpoint 默认关闭，适用于获得资格的本机 llama.cpp 文本生成实例。它保存已获资格的 slot 集合，而非全部 Cache RAM 历史前缀。相同模型、引擎、配置和环境下重启时，先完整恢复并验证各 slot，再开放管理器代理路由。Gufo 使用自身缓存。
 
@@ -725,6 +737,10 @@ Select Prefill speed in Live overview. **By request** plots completed engine wor
 
 **实时预填充**只计算新处理的输入 Token，排除缓存复用。分批提交时，短窗口内可能出现零值和峰值。从「预填充速度」进入「任务实时」可核对连续采样。进入解码后优先显示引擎给出的本次预填充均速。llama.cpp 直连时，可用任务起点、引擎时间戳和累计解码计时推算预填充均速。估算值带 ≈，计时不足时先显示已处理的 Token 数。Gufo 等待首个有效解码区间，避免首个 Token 的极短计时放大均速。
 
+**Qwenox** 按请求关联槽位进度和 API 输出计数。展开「最近请求」中的完成时间，可查看缓存命中和实际预填充量。预填充速度只计新处理的输入。请求过短时，实时曲线可能没有足够的采样点，请查看完成记录。
+
+![Qwenox 请求均速、缓存命中与实际预填充 / Qwenox average rate, cache hits and prefilled tokens](public/docs/guide/18-qwenox-monitoring.png)
+
 **FastFlowLM NPU 和 GPU** 在 Windows 托管的固定单模型聊天实例上，支持输出时间戳的引擎可在流式生成期间显示实时解码速度和本次请求平均速度。直连和路由都可使用，无需开启 `logprobs`。管理器仅为这类实例的子进程请求时间戳，随读随算，不把它们写进服务器日志。空输出和部分特殊 Token 不产生时间戳，因此估算带 ≈。自动选模、多模型、非流式或未提供时间戳的版本可能只显示阶段和完成计时。
 
 根据预填充开始到生成开始的时间，管理器对至少一秒且有明确计数的输入估算 Prefill，累加同一提示的追加批次并排除已有前缀。短提示仅显示已处理的输入量。支持的路由响应若已包含连续的逐 Token 概率记录，仍可据此估算。管理器不会自行开启该参数。请求完成后以引擎最终计时为准。
@@ -740,6 +756,8 @@ Select Prefill speed in Live overview. **By request** plots completed engine wor
 In Hardware & diagnostics, inference details plot task Prefill as bars and Decode as a line. Isolated observations appear as points. The two series share a timeline with the request activity strip. The wall’s main chart shows five minutes of fleet throughput beside the host GPU readings.
 
 **Live decode** measures recent output. **Request avg** covers the current request’s decode phase, excluding queue and prefill time. Concurrent requests have separate averages. After completion the label changes to **Last request avg**. **Live prefill** excludes cached tokens. Batched work can cause brief peaks and zeros. Direct llama.cpp connections can use task timestamps and cumulative decode timings to estimate the completed prefill phase. While timing is unavailable, the display can show the processed input count. Gufo waits for a meaningful decode interval after the first token. Rates use two decimal places in tok/s. The ≈ symbol marks estimates.
+
+**Qwenox** matches slot progress with API output counts for each request. Select a completion time under Recent requests to see cached and newly processed input tokens. Prefill speed counts only newly processed tokens. Short requests may finish between samples, so check the completed record for timings.
 
 **FastFlowLM NPU and GPU** can show live and average decode speed for direct and routed streaming chat without `logprobs`. On Windows, the manager requests output timestamps from supported fixed single-model chat child processes and consumes them in memory before server log storage. Silent special tokens can affect these estimates, marked ≈. Automatic model selection, multiple models, non-streaming requests and builds without timestamps may only report phases and final rates.
 
