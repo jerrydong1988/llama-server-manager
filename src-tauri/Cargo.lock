@@ -2182,6 +2182,7 @@ dependencies = [
  "multer",
  "regex-lite",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

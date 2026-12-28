@@ -276,6 +276,31 @@ pub async fn heartbeat() -> Result<RuntimeServiceStatus, String> {
     }
 }
 
+/// Observe the existing shutdown on a separate authenticated connection. A
+/// missed progress packet must never retry, cancel or postpone the shutdown.
+pub async fn shutdown_with_progress(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    let watch = async {
+        let mut previous = None;
+        loop {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let Ok(RuntimeReply::ExitProgress(Some(progress))) =
+                call_unchecked(RuntimeCommand::ExitProgress).await
+            else {
+                continue;
+            };
+            if previous.as_ref() != Some(&progress) {
+                let _ = app.emit("runtime-exit-progress", &progress);
+                previous = Some(progress);
+            }
+        }
+    };
+    tokio::select! {
+        result = shutdown(true) => result,
+        _ = watch => unreachable!(),
+    }
+}
+
 pub async fn shutdown(stop_instances: bool) -> Result<(), String> {
     APP_SHUTTING_DOWN.store(true, Ordering::Release);
     // Finish any startup already in flight before stopping its daemon. The app
@@ -1134,6 +1159,7 @@ mod tests {
                 CONFIG_SYNC_ACK_CAPABILITY.into(),
                 RUNTIME_ERROR_ACK_CAPABILITY.into(),
                 KV_CHECKPOINT_CAPABILITY.into(),
+                compatibility::EXIT_PROGRESS_CAPABILITY.into(),
                 ROUTER_USAGE_CAPABILITY.into(),
                 ROUTER_LISTENER_CAPABILITY.into(),
                 GUFO_ENGINE_CAPABILITY.into(),
@@ -1189,6 +1215,9 @@ mod tests {
             .is_some_and(|value| value.is_empty()));
         assert!(has_required_runtime_capabilities(&status));
 
+        let mut old_checkpoint = status.clone();
+        old_checkpoint.capabilities.retain(|cap| cap != compatibility::EXIT_PROGRESS_CAPABILITY);
+        assert!(!has_required_runtime_capabilities(&old_checkpoint));
         let mut old_engine = status.clone();
         old_engine.capabilities.retain(|cap|cap!=compatibility::QWENOX_ENGINE_CAPABILITY);
         old_engine.capabilities.push("qwenox_engine_v1".into());

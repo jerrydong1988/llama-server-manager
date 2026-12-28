@@ -465,6 +465,7 @@ impl RuntimeSupervisor {
                 CONFIG_SYNC_ACK_CAPABILITY.to_string(),
                 RUNTIME_ERROR_ACK_CAPABILITY.to_string(),
                 KV_CHECKPOINT_CAPABILITY.to_string(),
+                super::compatibility::EXIT_PROGRESS_CAPABILITY.to_string(),
                 ROUTER_USAGE_CAPABILITY.to_string(),
                 ROUTER_LISTENER_CAPABILITY.to_string(),
                 "qwenox_engine_v1".to_string(),
@@ -1566,6 +1567,7 @@ impl RuntimeSupervisor {
             self.cleanup_checkpoint_after_exit(instance_id, running.pid);
             None
         };
+        crate::exit_progress::stage(crate::exit_progress::Stage::Stopping);
         if running_instance_matches_live_process(&running) && !terminate_running_instance(&running)
         {
             self.stop_intents.lock().unwrap().remove(instance_id);
@@ -1618,7 +1620,8 @@ impl RuntimeSupervisor {
         let _lifecycle = self.instance_lifecycle.lock().unwrap();
         let running = self.state.lock().unwrap().running.clone();
         let mut failures = Vec::new();
-        for instance_id in running.keys() {
+        for (index, instance_id) in running.keys().enumerate() {
+            let _progress = crate::exit_progress::begin(instance_id, index + 1, running.len());
             if let Err(error) =
                 self.stop_instance_locked(instance_id, preserve_desired, telemetry_reason)
             {
@@ -2060,6 +2063,7 @@ impl RuntimeSupervisor {
         }
         match command {
             RuntimeCommand::Ping => Ok(RuntimeReply::Pong),
+            RuntimeCommand::ExitProgress => Ok(RuntimeReply::ExitProgress(crate::exit_progress::snapshot())),
             RuntimeCommand::LiveRates => {
                 let running: Vec<_> = self.state.lock().unwrap().running.iter()
                     .map(|(id, run)| (id.clone(), run.pid)).collect();

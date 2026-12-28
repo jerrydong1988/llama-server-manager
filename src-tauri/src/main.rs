@@ -8,6 +8,7 @@ mod commands;
 #[cfg(test)]
 mod dependency_regressions;
 mod error;
+mod exit_progress;
 mod engine_process;
 mod engine_options;
 mod engine_selection;
@@ -336,7 +337,8 @@ fn hide_window(app: tauri::AppHandle) {
 #[tauri::command]
 async fn quit_app(app: tauri::AppHandle) -> crate::error::AppResult<()> {
     crate::commands::proxy::shutdown_proxy_for_app(&app).await?;
-    crate::runtime_service::shutdown(true).await?;
+    crate::runtime_service::shutdown_with_progress(&app).await?;
+    let _ = app.emit("runtime-exit-progress", serde_json::json!({"stage": "finishing"}));
     tokio::task::spawn_blocking(move || finalize_app_exit(&app, false))
         .await
         .map_err(|error| format!("application exit task failed: {error}"))?;

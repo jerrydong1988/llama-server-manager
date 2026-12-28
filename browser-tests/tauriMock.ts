@@ -1827,7 +1827,9 @@ mockIPC((command, payload) => {
         throw new Error('Browser test background handoff failed')
       }
       return null
-    case 'quit_app': return null
+    case 'quit_app':
+      if (BROWSER_SCENARIO === 'stop-exit-error') throw new Error('Stop failed')
+      return null
     case 'stop_background_runtime':
       proxyConfig.enabled = false
       proxyConfig.runtime_service_enabled = false

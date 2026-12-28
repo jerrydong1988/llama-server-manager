@@ -83,6 +83,7 @@ pub enum RuntimeCommand {
     },
     GetStatus,
     LiveRates,
+    ExitProgress,
     SyncConfig {
         revision: u64,
         proxy_config: ProxyConfig,
@@ -141,6 +142,7 @@ pub enum RuntimeReply {
     CheckpointStatus(crate::checkpoint::CheckpointStatus),
     ProxyStatus(ProxyStatus),
     LiveRates(Vec<crate::commands::live_rates::LiveView>),
+    ExitProgress(Option<crate::exit_progress::Progress>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
