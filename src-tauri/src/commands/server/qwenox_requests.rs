@@ -21,9 +21,11 @@ fn duration(values: &str, name: &str) -> Option<f64> {
         .filter(|n| n.is_finite() && *n >= 0.0)
 }
 fn speed(n: u64, ms: f64) -> Option<f64> {
-    (n > 0 && ms > 0.)
-        .then(|| 1000. * n as f64 / ms)
-        .filter(|v| v.is_finite())
+    if n == 0 || ms <= 0.0 || !ms.is_finite() {
+        return None;
+    }
+    let rate = 1000.0 * n as f64 / ms;
+    rate.is_finite().then_some(rate)
 }
 
 /// No request IDs, text or arguments from the user payload are retained.
@@ -114,6 +116,16 @@ pub(super) fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_requires_work_and_a_finite_positive_interval() {
+        assert_eq!(speed(0, 100.0), None);
+        for ms in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MIN_POSITIVE] {
+            assert_eq!(speed(1, ms), None);
+        }
+        assert_eq!(speed(3, 12.5), Some(240.0));
+    }
+
     #[test]
     fn concurrent_summaries_count_only_uncached_work() {
         let mut tasks = HashMap::new();
