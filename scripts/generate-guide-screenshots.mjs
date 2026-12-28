@@ -22,7 +22,7 @@ const pageShots = [
   { id: 'downloads', file: '03-download-manager.png', target: '[data-guide="download-source"]' },
   { id: 'engine', file: '04-engine-manager.png', target: '[data-guide="engine-scan"]' },
   { id: 'instances', file: '05-instance-manager.png', target: '[data-guide="instance-create"]' },
-  { id: 'config', file: '06-configuration.png', target: '[data-guide="config-save"]' },
+  { id: 'config', file: '06-configuration.png', target: '[data-guide="config-save"]', scenario: 'docs-screenshots' },
   { id: 'cluster', file: '07-cluster-manager.png', target: '[data-guide="cluster-scan"]' },
   { id: 'proxy', file: '08-instance-routing.png', target: '[data-guide="proxy-overview"]' },
   { id: 'perf', file: '09-performance.png', target: '[data-guide="perf-select"]' },
@@ -33,6 +33,11 @@ const pageShots = [
   { id: 'storage', file: '14-storage-maintenance.png', target: '[data-storage-group="private-scratch"]', scenario: 'storage-maintenance' },
   { id: 'proxy', file: '15-routing-api-keys.png', target: '[role="tabpanel"][aria-labelledby="router-tab-keys"]', scenario: 'docs-screenshots', detail: 'keys' },
   { id: 'instances', file: '16-model-picker.png', target: 'dialog.model-picker-dialog[open]', scenario: 'docs-screenshots', detail: 'picker' },
+  { id: 'config', file: '17-qwenox-configuration.png', target: '[data-testid="qwenox-config-page"]', scenario: 'qwenox' },
+  { id: 'perf', file: '18-qwenox-monitoring.png', target: '[data-guide="perf-select"]', scenario: 'docs-screenshots&engine=qwenox' },
+  { id: 'proxy', file: '19-checkpoint-exit.png', target: '[data-guide="proxy-overview"]', scenario: 'docs-screenshots', detail: 'exit',
+    clip: { x: 400, y: 250, width: 800, height: 500 } },
+  { id: 'config', file: '20-fastflowlm-configuration.png', target: '[data-testid="fastflowlm-config-page"]', scenario: 'flm&guide' },
 ]
 
 const flows = [
@@ -252,7 +257,7 @@ function flowMarkup(flow, images) {
 
 async function validatePng(filePath, expectedWidth, expectedHeight) {
   const bytes = await readFile(filePath)
-  if (bytes.length < 150_000) throw new Error(`${path.basename(filePath)} is unexpectedly small (${bytes.length} bytes)`)
+  if (bytes.length < (expectedWidth < 3200 ? 40_000 : 150_000)) throw new Error(`${path.basename(filePath)} is unexpectedly small (${bytes.length} bytes)`)
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
   if (width !== expectedWidth || height !== expectedHeight) {
@@ -300,7 +305,7 @@ try {
   const sampleTime = new Date()
   sampleTime.setUTCHours(2, 30, 0, 0)
   await page.clock.setFixedTime(sampleTime)
-  await page.goto(appUrl, { waitUntil: 'domcontentloaded' })
+  await page.goto(appUrl + '&engineGallery', { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.documentElement.dataset.tauriBrowserTest === '__LLAMA_MANAGER_BROWSER_TEST_BACKEND__')
   await page.locator('[data-guide="dashboard"]').waitFor({ state: 'visible' })
   await seedLogs(page)
@@ -308,11 +313,12 @@ try {
   for (const shot of pageShots) {
     if (shot.scenario) {
       await page.goto(shot.scenario === 'docs-screenshots' ? appUrl : `${baseUrl}/?scenario=${shot.scenario}`, { waitUntil: 'domcontentloaded' })
-      await page.locator('[data-nav-id="instances"]').click()
+      if (shot.id !== 'perf') await page.locator('[data-nav-id="instances"]').click()
     }
     if (shot.id === 'config') {
       const configureButton = page.getByRole('button', { name: '配置参数', exact: true })
       await configureButton.first().waitFor({ state: 'visible' })
+      if (shot.scenario === 'docs-screenshots') await seedLogs(page)
       if (shot.scenario === 'gufo') {
         await page.evaluate(async () => {
           const { useAppStore } = await import('/src/store.ts')
@@ -328,6 +334,10 @@ try {
         throw new Error(`expected one configuration shortcut for ${shot.file}, found ${await configureButton.count()}`)
       }
       await configureButton.click()
+      if (shot.scenario === 'qwenox') {
+        await page.getByTestId('qwenox-config-page').getByText(/68[.]04.*95[.]00/).waitFor()
+        if (await page.getByText('example-local-api', { exact: true }).count()) throw new Error('Unexpected sample credential')
+      }
     } else {
       const navigation = page.locator(`[data-nav-id="${shot.id}"]`)
       if (await navigation.getAttribute('aria-current') !== 'page') await navigation.click()
@@ -338,9 +348,24 @@ try {
       await page.getByRole('combobox', { name: '推测解码', exact: true }).selectOption('mtp')
       await page.getByLabel('匹配的 MTP 模型', { exact: true }).fill('C:\\Models\\Qwen3.8-Flash-Next-MTP-Q4_0.gguf')
     }
+    if (shot.scenario === 'flm&guide') {
+      const panel = page.getByTestId('fastflowlm-config-page')
+      await panel.locator('select[id$="-embed"]').selectOption('embed-gemma2:740m')
+      await panel.locator('select[id$="-asr"]').selectOption('whisper-v3:turbo')
+    }
     if (shot.detail) {
       if (await page.locator('html').evaluate(el => el.classList.contains('dark'))) {
         await page.getByRole('button', { name: '切换到明亮模式' }).click()
+      }
+      if (shot.detail === 'exit') {
+        await page.evaluate(() => window.__TAURI_BROWSER_TEST__.emitEvent('proxy-exit-confirmation-requested', {}))
+        await page.getByRole('button', { name: '停止实例与路由并退出' }).click()
+        await page.getByRole('dialog', { name: '正在停止服务并退出' }).waitFor()
+        await page.evaluate(() => window.__TAURI_BROWSER_TEST__.emitEvent('runtime-exit-progress', {
+          stage: 'verifying', instanceId: 'browser-test-instance', index: 1, count: 1,
+          slot: 0, bytes: 3543348019, total: 7036504380,
+        }))
+        await page.getByRole('progressbar', { name: '正在校验已写入的 KV 缓存' }).waitFor()
       }
       if (shot.detail === 'keys') await openExampleKey(page)
       if (shot.detail === 'picker') await openExampleModelTree(page)
@@ -362,11 +387,15 @@ try {
     if (shot.id === 'perf') {
       await page.locator('.live-plot [data-trace="speed"] .trace-drawing').waitFor()
       await page.locator('.monitor-records tbody tr').first().waitFor()
+      if (shot.scenario?.includes('engine=qwenox')) {
+        await page.locator('.monitor-records tbody tr').first().getByRole('button').click()
+        await page.locator('.monitor-record-detail').filter({ hasText: '实际预填充 264' }).waitFor()
+      }
     }
     if (shot.id === 'bigscreen') await page.locator('[data-wall-rate="live"]').waitFor()
     await waitForStableLayout(page)
     await assertCaptureState(page, shot.id)
-    await page.screenshot({ path: path.join(outputDir, shot.file), animations: 'disabled' })
+    await page.screenshot({ path: path.join(outputDir, shot.file), animations: 'disabled', clip: shot.clip })
     process.stdout.write(`captured ${shot.file}\n`)
   }
   await context.close()
@@ -395,7 +424,8 @@ try {
 
   const validation = []
   for (const shot of pageShots) {
-    validation.push({ file: shot.file, bytes: await validatePng(path.join(outputDir, shot.file), 3200, 2000) })
+    const { width, height } = shot.clip ?? { width: 1600, height: 1000 }
+    validation.push({ file: shot.file, bytes: await validatePng(path.join(outputDir, shot.file), width * 2, height * 2) })
   }
   for (const flow of flows) {
     validation.push({ file: flow.file, bytes: await validatePng(path.join(outputDir, flow.file), 3840, 2400) })
