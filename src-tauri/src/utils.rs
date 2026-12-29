@@ -846,6 +846,12 @@ fn unbracket_host(host: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
+pub(crate) fn is_loopback_bind_host(host: &str) -> bool {
+    let host = unbracket_host(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
 pub fn format_host_port(host: &str, port: u16) -> String {
     let normalized = unbracket_host(host);
     if normalized.contains(':') {
@@ -1726,6 +1732,16 @@ mod tests {
             "imatrix"
         );
         assert_eq!(classify_gguf_file(&path("model-Q4_K_M.gguf")), "model");
+    }
+
+    #[test]
+    fn loopback_auth_policy_accepts_only_explicit_local_addresses() {
+        for host in [" LOCALHOST ", "[::1]", "127.3.2.1", "::1"] {
+            assert!(is_loopback_bind_host(host), "{host}");
+        }
+        for host in ["0.0.0.0", "::", "localhost.", "::ffff:127.0.0.1", "192.168.1.2", ""] {
+            assert!(!is_loopback_bind_host(host), "{host}");
+        }
     }
 
     #[test]

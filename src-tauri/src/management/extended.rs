@@ -210,7 +210,22 @@ pub(super) async fn dispatch(
             crate::hide_window(app.clone());
             Ok(json!({"hidden":true}))
         }
-        "runtime.status" => value(crate::runtime_service::runtime_status().await?),
+        "runtime.status" => {
+            use tauri::Emitter;
+            let status = crate::runtime_service::runtime_status().await?;
+            for (id, frame) in &status.monitoring {
+                let Some(run) = status.running.get(id) else { continue };
+                if frame.instance_id != *id || frame.session_id != run.telemetry_session_id {
+                    continue;
+                }
+                let owned = state.runtime_managed_instances.lock().unwrap()
+                    .get(id).is_some_and(|process| process.matches(run));
+                if owned && monitoring::record_status_frame(frame) {
+                    let _ = app.emit("monitoring-frame", frame);
+                }
+            }
+            value(status)
+        }
         "runtime.clear_error" => {
             crate::runtime_service::clear_last_error().await?;
             Ok(json!({"cleared":true}))

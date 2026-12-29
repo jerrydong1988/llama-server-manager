@@ -3,6 +3,7 @@ mod directory;
 #[path = "download_ownership.rs"]
 mod ownership;
 use crate::models::{AppState, DownloadArtifactState, MsFileEntry, PersistedQueueEntry};
+use crate::artifact_maintenance::metadata_is_link_like;
 #[cfg(test)]
 use crate::path_utils::paths_equal;
 use crate::path_utils::{path_identity_key, path_is_within};
@@ -530,20 +531,6 @@ fn build_download_paths(save_dir: &Path, file_name: &str) -> (PathBuf, PathBuf, 
     let temp_path = save_dir.join(format!("{}.part", file_name));
     let metadata_path = save_dir.join(format!("{}.part.json", file_name));
     (final_path, temp_path, metadata_path)
-}
-
-fn metadata_is_link_like(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        metadata.file_type().is_symlink()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }
 
 fn validate_download_file_candidate(path: &Path) -> Result<(), String> {

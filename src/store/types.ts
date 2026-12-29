@@ -329,12 +329,12 @@ export interface MsFileEntry {
   path: string
   size: number
   file_type: string
-  task_id?: string
-  run_id?: string
-  downloaded?: number
-  version?: number
-  status?: string
-  error?: string
+  task_id?: string | null
+  run_id?: string | null
+  downloaded?: number | null
+  version?: number | null
+  status?: string | null
+  error?: string | null
 }
 
 export interface WorkerDevice {
@@ -411,6 +411,18 @@ export interface PersistedQueueEntry {
   save_dir: string
   added_at: number
   status: string
+  retries?: number
+  max_retries?: number
+  last_error?: string | null
+}
+
+export interface UsageHealth {
+  pendingRecords: number
+  lastCommitAt: number | null
+  writeDelayMs: number | null
+  interruptedSessions: number
+  lastInterruptionAt: number | null
+  currentWriteError?: string | null
 }
 
 export interface DownloadManagerSnapshot {

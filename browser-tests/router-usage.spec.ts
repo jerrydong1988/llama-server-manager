@@ -107,3 +107,14 @@ test('usage layout supports a narrow dark viewport', async ({ page }, testInfo) 
   await page.screenshot({ path: testInfo.outputPath('usage-dark-details.png') })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
+
+for (const writer of ['active', 'recovered']) {
+  test('usage distinguishes writer history from current failure ' + writer, async ({ page }) => {
+    await page.goto('/?scenario=proxy-routing&writer=' + writer)
+    await page.getByRole('tab', { name: '使用统计' }).click()
+    const panel = page.getByTestId('router-usage-panel')
+    await expect(panel).toContainText('最近一次写入错误')
+    await expect(panel).toContainText('database busy')
+    await expect(panel.getByText(/当前用量写入异常/)).toHaveCount(writer === 'active' ? 1 : 0)
+  })
+}

@@ -806,7 +806,7 @@ impl RuntimeSupervisor {
             .spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 let client = reqwest::blocking::Client::new();
-                let mut process_system = sysinfo::System::new_all();
+                let mut process_system = crate::commands::server::new_process_sampler();
                 let started = std::time::Instant::now();
                 let initial_uptime = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -917,27 +917,9 @@ impl RuntimeSupervisor {
                         break;
                     }
 
-                    crate::commands::monitoring::update_metrics(
-                        &instance_id,
-                        telemetry_session_id.as_deref(),
-                        workload,
-                        sample.system.clone(),
-                        sample.llama.clone(),
-                    );
-                    if let Some(slots) = sample.qwenox_slots.as_deref() {
-                        crate::commands::monitoring::observe_qwenox_slots(&instance_id,telemetry_session_id.as_deref(),slots,sample.metrics_ts,false);
-                    }
-                    crate::commands::monitoring::observe_prefill_counters(
-                        &instance_id, telemetry_session_id.as_deref(), config.engine_kind,
-                        sample.metrics_clock, sample.metrics_ts, sample.prefill_counters,
-                    );
-                    let _ = crate::commands::telemetry::record_metric_sample(
-                        telemetry_session_id.as_deref(),
-                        &instance_id,
-                        &sample.system,
-                        sample.llama.as_ref(),
-                    );
-                    if let Some(slots) = sample.slots {
+                    if let Some(slots) = sample.publish(
+                        &instance_id, telemetry_session_id.as_deref(), workload, &config,
+                    ) {
                         let completed = supervisor.perf_trackers.lock().unwrap().get(&instance_id)
                             .and_then(|tracker| tracker.lock().unwrap().completed_checkpoint_task());
                         if let Some(task) = completed {
@@ -957,17 +939,8 @@ impl RuntimeSupervisor {
                                 slot,
                             );
                         }
-                        crate::commands::monitoring::update_slots(
-                            &instance_id,
-                            telemetry_session_id.as_deref(),
-                            workload,
-                            slots.len() as u64,
-                            slots.iter().filter(|slot| slot.is_processing).count() as u64,
-                        );
-                        let _ = crate::commands::telemetry::record_slot_snapshots(
-                            telemetry_session_id.as_deref(),
-                            &instance_id,
-                            &slots,
+                        crate::commands::server::publish_slots(
+                            &instance_id, telemetry_session_id.as_deref(), workload, &slots,
                         );
                     }
                     let _ = crate::commands::monitoring::capture_frame(&instance_id);
