@@ -158,9 +158,8 @@ fn parse_gguf_with_layout<R: Read + Seek>(
         .map_err(|_| "GGUF metadata entry count is invalid".to_string())?;
     let mut budget = GgufParseBudget::default();
     let mut architecture: Option<String> = None;
-    let mut context_length: Option<u32> = None;
+    let mut dimensions = std::collections::HashMap::new();
     let mut file_type: Option<u32> = None;
-    let mut mtp_layers: Option<u32> = None;
     let mut shape = std::collections::BTreeMap::<String,u32>::new();
     let mut has_swa: Option<bool> = None;
     let mut general_type: Option<String> = None;
@@ -241,8 +240,24 @@ fn parse_gguf_with_layout<R: Read + Seek>(
             9 if key_lower == "general.tags" => {
                 tags = read_gguf_string_array(file, &mut budget)?;
             }
-            4 => {
-                let value = read_u32(file)?;
+            4 | 5 | 10 | 11 => {
+                let raw = match value_type {
+                    4 => i128::from(read_u32(file)?),
+                    5 => i128::from(read_i32(file)?),
+                    10 => i128::from(read_u64(file)?),
+                    _ => i128::from(read_i64(file)?),
+                };
+                if is_swa_key {
+                    has_swa = Some(raw > 0);
+                }
+                let Ok(value) = u32::try_from(raw) else { continue };
+                let (prefix, field) = key_lower.rsplit_once('.').unwrap_or(("", &key_lower));
+                if value > 0 && !prefix.contains('.')
+                    && matches!(field, "context_length" | "nextn_predict_layers")
+                {
+                    dimensions.insert(key_lower.clone(), value);
+                }
+                if value_type != 4 { continue; }
                 // Keep only the unsigned architecture dimensions, never tensor data.
                 if ["block_count", "embedding_length", "attention.head_count", "attention.head_count_kv",
                     "attention.key_length", "attention.value_length", "full_attention_interval"]
@@ -252,51 +267,6 @@ fn parse_gguf_with_layout<R: Read + Seek>(
                 if key == "general.file_type" {
                     file_type = Some(value);
                 }
-                if key_lower.contains("context_length") {
-                    context_length = Some(value);
-                }
-                if key_lower.contains("nextn_predict_layers") && value > 0 {
-                    mtp_layers = Some(value);
-                }
-                if is_swa_key {
-                    has_swa = Some(value > 0);
-                }
-            }
-            5 => {
-                let value = read_i32(file)?;
-                if key_lower.contains("context_length") && value > 0 {
-                    context_length = Some(value as u32);
-                }
-                if key_lower.contains("nextn_predict_layers") && value > 0 {
-                    mtp_layers = Some(value as u32);
-                }
-                if is_swa_key {
-                    has_swa = Some(value > 0);
-                }
-            }
-            10 => {
-                let value = read_u64(file)?;
-                if key_lower.contains("context_length") {
-                    context_length = Some(value as u32);
-                }
-                if key_lower.contains("nextn_predict_layers") && value > 0 {
-                    mtp_layers = Some(value as u32);
-                }
-                if is_swa_key {
-                    has_swa = Some(value > 0);
-                }
-            }
-            11 => {
-                let value = read_i64(file)?;
-                if key_lower.contains("context_length") && value > 0 {
-                    context_length = Some(value as u32);
-                }
-                if key_lower.contains("nextn_predict_layers") && value > 0 {
-                    mtp_layers = Some(value as u32);
-                }
-                if is_swa_key {
-                    has_swa = Some(value > 0);
-                }
             }
             _ => skip_gguf_value(file, value_type, &mut budget)?,
         }
@@ -305,6 +275,25 @@ fn parse_gguf_with_layout<R: Read + Seek>(
     if full_layout || layout.tensor_count == 1 {
         layout.read_tensors(file, &mut budget)?;
     }
+    // Architecture can follow the dimensions in the metadata table.
+    let dimension = |field: &str| {
+        if let Some(arch) = &architecture {
+            if let Some(value) = dimensions.get(&format!("{}.{field}", arch.to_ascii_lowercase())) {
+                return Some(*value);
+            }
+        }
+        if let Some(value) = dimensions.get(field) {
+            return Some(*value);
+        }
+        // Older files may omit the architecture. Never guess among conflicting keys.
+        if architecture.is_some() { return None; }
+        let suffix = format!(".{field}");
+        let mut candidates = dimensions.iter().filter(|(key, _)| key.ends_with(&suffix));
+        let (_, value) = candidates.next()?;
+        candidates.next().is_none().then_some(*value)
+    };
+    let context_length = dimension("context_length");
+    let mtp_layers = dimension("nextn_predict_layers");
     let dims = |key:&str| shape.get(&format!("{}.{key}",architecture.as_deref()?.to_ascii_lowercase())).copied().filter(|x|*x>0);
     let embedded_mtp_tensor = if full_layout {
         match (dims("block_count"),mtp_layers) {
@@ -1031,6 +1020,8 @@ mod tests {
         String(&'a str),
         Bool(bool),
         U32(u32),
+        U64(u64),
+        I64(i64),
         Strings(&'a [&'a str]),
     }
 
@@ -1060,6 +1051,14 @@ mod tests {
                     bytes.extend_from_slice(&4_u32.to_le_bytes());
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
+                TestMetadataValue::U64(value) => {
+                    bytes.extend_from_slice(&10_u32.to_le_bytes());
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                TestMetadataValue::I64(value) => {
+                    bytes.extend_from_slice(&11_u32.to_le_bytes());
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
                 TestMetadataValue::Strings(values) => {
                     bytes.extend_from_slice(&9_u32.to_le_bytes());
                     bytes.extend_from_slice(&8_u32.to_le_bytes());
@@ -1071,6 +1070,34 @@ mod tests {
             }
         }
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn dimensions_ignore_overflow_extensions_and_metadata_order() {
+        use TestMetadataValue::*;
+        let path = std::env::temp_dir().join(format!("dims-{}.gguf", uuid::Uuid::new_v4()));
+        let mut entries = [
+            ("llama.context_length", U64(131072)),
+            ("llama.nextn_predict_layers", I64(2)),
+            ("general.architecture", String("llama")),
+            ("vision.context_length", U32(256)),
+            ("llama.rope.original_context_length", U32(4096)),
+            ("context_length", U32(1024)),
+        ];
+        for _ in 0..2 {
+            write_test_gguf(&path, &entries);
+            let model = parse_gguf_metadata(&path).unwrap();
+            assert_eq!(model.context_length, Some(131072));
+            assert_eq!(model.capabilities.mtp_layers, Some(2));
+            entries.reverse();
+        }
+        write_test_gguf(&path, &[
+            ("llama.context_length", U64(1 << 32)),
+            ("llama.nextn_predict_layers", I64((1 << 32) + 1)),
+        ]);
+        let model = parse_gguf_metadata(&path).unwrap();
+        assert_eq!((model.context_length, model.capabilities.mtp_layers), (None, None));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -120,6 +120,90 @@ async function main() {
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'preserve')
   assert.ok(!fs.readdirSync(path.dirname(sentinel)).some(name => name.startsWith(path.basename(cancelRemote)) && name.includes('.part')))
   record('cancel-cleans-owned-partials-only')
+  // Keep one large transfer in the only available slot. A paused waiter
+  // must acknowledge control before that transfer finishes and claim no file.
+  const waitingDir = path.join(downloadDir, 'slot-stop')
+  fs.mkdirSync(waitingDir)
+  const pair = await client.mutate('downloads.add', { source, repo, files: [remote, cancelRemote], directory: waitingDir })
+  const members = state => state.queue.find(entry => entry.id === pair.download_id)?.files || []
+  const waiting = await until('active and waiting siblings', state =>
+    members(state).some(f => f.status === 'active' && f.downloaded > 0) &&
+    members(state).some(f => f.status === 'queued'))
+  const waiter = members(waiting).find(f => f.status === 'queued')
+  await mcp.mutate('downloads.pause', { id: pair.download_id, file: waiter.path })
+  const pausedWaiter = await until('pause waiting sibling before slot release', state =>
+    members(state).some(f => f.task_id === waiter.task_id && f.status === 'paused'), 10000)
+  assert.ok(members(pausedWaiter).some(f => f.status === 'active'))
+  assert.equal(fs.existsSync(path.join(waitingDir, repo, waiter.path + '.part')), false)
+  await client.mutate('downloads.cancel_all')
+  await until('detach waiting batch', state => state.active_count === 0 && !members(state).length)
+  record('pause-blocked-sibling-without-starting-a-transfer')
+
+  // A foreign file introduced AFTER claim forces the real retryable final-rename
+  // path. Unlike a pre-existing file this leaves the worker in batch backoff.
+  const conflictDir = path.join(downloadDir, 'cancel-backoff')
+  fs.mkdirSync(conflictDir)
+  const conflictFile = path.join(conflictDir, repo, remote)
+  await client.mutate('downloads.settings', { concurrency: 1, bytes_per_second: 524288 })
+  const backoff = await mcp.mutate('downloads.add', { source, repo, files: [remote], directory: conflictDir })
+  const backoffId = backoff.files[0].task_id
+  const find = (s, id) => files(s).find(file => file.task_id === id)
+  await until('claim before final destination conflict', s => find(s, backoffId)?.downloaded > 0)
+  fs.writeFileSync(conflictFile, 'foreign-during-transfer', { flag: 'wx' })
+  await mcp.mutate('downloads.settings', { concurrency: 1, bytes_per_second: 0 })
+  const failed = await until('retryable publication failure', s =>
+    find(s, backoffId)?.status === 'error' && s.active_count > 0)
+  assert.match(find(failed, backoffId).error, /Failed to finalize download/)
+  await client.mutate('downloads.cancel_all')
+  await sleep(2600)
+  const afterStop = await snapshot()
+  assert.equal(afterStop.active_count, 0)
+  assert.equal(find(afterStop, backoffId)?.status, 'error')
+  assert.ok(afterStop.queue.some(entry => entry.id === backoff.download_id && entry.retries === 0))
+  assert.equal(fs.readFileSync(conflictFile, 'utf8'), 'foreign-during-transfer')
+  record('cancel-all-during-real-backoff-preserves-error-without-retrying')
+
+  // Cancel a live batch with completed, paused and transferring files.
+  const mixedDir = path.join(downloadDir, 'mixed-cancel')
+  fs.mkdirSync(mixedDir)
+  await client.mutate('downloads.settings', { concurrency: 3, bytes_per_second: 1048576 })
+  const mixed = await mcp.mutate('downloads.add', { source, repo, files: [tiny, remote, cancelRemote], directory: mixedDir })
+  const [doneId, pauseId, liveId] = mixed.files.map(f => f.task_id)
+  await until('mixed transfers', s => find(s, pauseId)?.downloaded > 0 && find(s, liveId)?.status === 'active')
+  await client.mutate('downloads.pause', { id: mixed.download_id, file: remote })
+  const beforeStop = await until('mixed terminal, paused and active files', s =>
+    find(s, doneId)?.status === 'completed' && find(s, pauseId)?.status === 'paused' &&
+    find(s, liveId)?.status === 'active')
+  const completedPath = path.join(mixedDir, repo, tiny)
+  const digest = () => crypto.createHash('sha256').update(fs.readFileSync(completedPath)).digest('hex')
+  const original = digest()
+  await mcp.mutate('downloads.cancel_all')
+  const cancelled = await until('mixed batch settled', s => s.active_count === 0)
+  assert.equal(find(cancelled, doneId)?.status, 'completed')
+  assert.equal(find(cancelled, pauseId), undefined)
+  assert.equal(find(cancelled, liveId), undefined)
+  assert.equal(digest(), original)
+  record('cancel-all-keeps-finished-file-and-removes-paused-sibling', { sha256: original })
+
+  // Model a process interruption between terminal persistence and inflight
+  // cleanup. Only write a new fixture inside this stopped test host's data.
+  const old = beforeStop.queue.find(entry => entry.id === mixed.download_id)
+  assert.ok(old)
+  await mcp.close(); mcp = null
+  await client.mutate('service.stop'); await sleep(3000)
+  const stale = { ...old, status: 'active', files: old.files.map(file => ({ ...file, status: 'active' })) }
+  fs.writeFileSync(path.join(data, 'configs', 'downloads_inflight.json'),
+    JSON.stringify({ queue: [stale] }), { flag: 'wx' })
+  await client.call('service.start')
+  mcp = await client.mcp()
+  const recovered = await snapshot()
+  assert.equal(find(recovered, doneId)?.status, 'completed')
+  assert.equal(find(recovered, backoffId)?.status, 'error')
+  assert.equal(find(recovered, pauseId), undefined)
+  assert.equal(find(recovered, liveId), undefined)
+  assert.equal(digest(), original)
+  assert.equal(recovered.active_count, 0)
+  record('stale-equal-attempt-inflight-cannot-revive-cancelled-files')
   // Actual multi-file GGUF: every shard is protected by an instance naming shard one.
   await mcp.mutate('downloads.settings', { concurrency: 3, bytes_per_second: 0 })
   const shards = [1, 2, 3].map(i => `tinyllamas/split/stories15M-q8_0-0000${i}-of-00003.gguf`)

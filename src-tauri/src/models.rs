@@ -1229,7 +1229,7 @@ pub struct RunningInstance {
     pub launch_config: Option<InstanceConfig>,
 }
 
-/// Desktop-only identity. A PID can be reused between two supervisor heartbeats.
+/// Runtime process identity. A PID can be reused between two supervisor heartbeats.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceProcess {
     pub pid: u32,

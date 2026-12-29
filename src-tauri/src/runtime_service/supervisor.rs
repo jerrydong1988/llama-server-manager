@@ -779,7 +779,8 @@ impl RuntimeSupervisor {
         config: crate::models::InstanceConfig,
     ) -> Result<(), String> {
         let instance_id = running.instance_id.clone();
-        let expected_pid = running.pid;
+        let process = running.process();
+        let expected_pid = process.pid;
         let telemetry_session_id = running.telemetry_session_id.clone();
         let workload = ModelWorkload::from_storage(&running.workload);
         let endpoint_host = if matches!(config.host.as_str(), "0.0.0.0" | "::") {
@@ -828,12 +829,18 @@ impl RuntimeSupervisor {
                         .unwrap()
                         .running
                         .get(&instance_id)
-                        .is_some_and(|current| current.pid == expected_pid);
+                        .is_some_and(|current| process.matches(current));
                     if !is_current || !running_instance_matches_live_process(&running) {
                         break;
                     }
 
                     let ready = crate::commands::server::probe_config_readiness(&client, &endpoint_base, &api_key, &config);
+                    // A readiness request may outlive its instance.
+                    if supervisor.state.lock().unwrap().running.get(&instance_id)
+                        .is_none_or(|current| !process.matches(current))
+                    {
+                        break;
+                    }
                     let health_transition = advance_health_state(
                         ready,
                         started.elapsed() >= crate::gufo::startup_grace(&config),
@@ -852,7 +859,7 @@ impl RuntimeSupervisor {
                         .restore_restart_required(&instance_id, expected_pid)
                     {
                         if let Err(error) =
-                            supervisor.recover_checkpoint_process(&instance_id, expected_pid)
+                            supervisor.recover_checkpoint_process(&instance_id, &process)
                         {
                             *supervisor.last_error.lock().unwrap() = Some(error);
                         }
@@ -865,7 +872,7 @@ impl RuntimeSupervisor {
                         .lock()
                         .unwrap()
                         .running
-                        .get(&instance_id).is_none_or(|current| current.pid != expected_pid)
+                        .get(&instance_id).is_none_or(|current| !process.matches(current))
                     {
                         break;
                     }
@@ -905,7 +912,7 @@ impl RuntimeSupervisor {
                         .lock()
                         .unwrap()
                         .running
-                        .get(&instance_id).is_none_or(|current| current.pid != expected_pid)
+                        .get(&instance_id).is_none_or(|current| !process.matches(current))
                     {
                         break;
                     }
@@ -920,7 +927,7 @@ impl RuntimeSupervisor {
                         }
                         let running = supervisor.state.lock().unwrap().running.get(&instance_id).cloned();
                         let router = supervisor.proxy_router_runtime.lock().unwrap().clone();
-                        if let Some(running) = running.filter(|run| run.pid == expected_pid) {
+                        if let Some(running) = running.filter(|run| process.matches(run)) {
                             crate::checkpoint_idle::poll(&supervisor.checkpoint_coordinator, &running, &slots, || {
                                 router.as_ref().map(|r| r.target_snapshot(&instance_id).active_requests).unwrap_or(0)
                             });
@@ -954,7 +961,7 @@ impl RuntimeSupervisor {
                                 .unwrap()
                                 .running
                                 .get(&instance_id)
-                                .is_some_and(|current| current.pid == expected_pid)
+                                .is_some_and(|current| process.matches(current))
                         },
                     );
                 }
@@ -974,14 +981,15 @@ impl RuntimeSupervisor {
     fn recover_checkpoint_process(
         self: &Arc<Self>,
         instance_id: &str,
-        expected_pid: u32,
+        process: &crate::models::InstanceProcess,
     ) -> Result<(), String> {
+        let expected_pid = process.pid;
         let _lifecycle = self.instance_lifecycle.lock().unwrap();
         let spec = {
             let state = self.state.lock().unwrap();
             if state
                 .running
-                .get(instance_id).is_none_or(|running| running.pid != expected_pid)
+                .get(instance_id).is_none_or(|running| !process.matches(running))
                 || !self
                     .checkpoint_coordinator
                     .restore_restart_required(instance_id, expected_pid)
@@ -2853,6 +2861,18 @@ mod tests {
                 .unwrap_err()
                 .contains("实例清单不一致")
         );
+    }
+
+    #[test]
+    fn monitor_identity_rejects_reused_pid_and_replaced_binary() {
+        let mut current = detach_instance(42);
+        let owner = current.process();
+        assert!(owner.matches(&current));
+        current.start_time += 1;
+        assert!(!owner.matches(&current));
+        current.start_time -= 1;
+        current.executable_path.push_str(".other");
+        assert!(!owner.matches(&current));
     }
 
     #[test]

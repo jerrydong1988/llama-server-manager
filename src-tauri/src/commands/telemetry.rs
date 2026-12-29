@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, LazyLock, Mutex};
+use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VECTOR_SCHEMA_VERSION: i64 = 9;
@@ -39,7 +39,16 @@ static TELEMETRY_DROPPED_WRITES: AtomicU64 = AtomicU64::new(0);
 static TELEMETRY_LAST_WRITE_ERROR: LazyLock<Mutex<Option<(i64, String)>>> =
     LazyLock::new(|| Mutex::new(None));
 static TELEMETRY_SCHEMA_LOCK: Mutex<()> = Mutex::new(());
-static TELEMETRY_WRITER: Mutex<Option<mpsc::SyncSender<TelemetryWrite>>> = Mutex::new(None);
+type WriterSender = Arc<mpsc::SyncSender<TelemetryWrite>>;
+
+#[derive(Default)]
+struct WriterSlot {
+    sender: Option<WriterSender>,
+    failures: u32,
+    retry_at: Option<std::time::Instant>,
+}
+
+static TELEMETRY_WRITER: LazyLock<Mutex<WriterSlot>> = LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetryOverview {
@@ -896,23 +905,63 @@ pub fn finish_run_session(
     Ok(())
 }
 
-fn telemetry_writer() -> Result<mpsc::SyncSender<TelemetryWrite>, String> {
-    let mut writer = TELEMETRY_WRITER.lock().unwrap();
-    if let Some(sender) = writer.as_ref() {
-        return Ok(sender.clone());
+impl WriterSlot {
+    fn get_or_start(
+        &mut self,
+        now: std::time::Instant,
+        start: impl FnOnce() -> Result<WriterSender, String>,
+    ) -> Result<WriterSender, String> {
+        if let Some(sender) = &self.sender {
+            return Ok(sender.clone());
+        }
+        if self.retry_at.is_some_and(|deadline| now < deadline) {
+            return Err("Telemetry database unavailable, retry pending".into());
+        }
+        match start() {
+            Ok(sender) => {
+                self.sender = Some(sender.clone());
+                self.failures = 0;
+                self.retry_at = None;
+                Ok(sender)
+            }
+            Err(error) => {
+                let delay = Duration::from_secs(1 << self.failures.min(5));
+                self.failures = self.failures.saturating_add(1);
+                self.retry_at = Some(std::time::Instant::now().max(now) + delay);
+                Err(error)
+            }
+        }
     }
-    initialize_telemetry_storage()?;
+
+    fn disconnect(&mut self, old: &WriterSender) {
+        if self.sender.as_ref().is_some_and(|current| Arc::ptr_eq(current, old)) {
+            self.sender = None;
+        }
+    }
+}
+
+fn start_writer(conn: Connection) -> Result<WriterSender, String> {
     let (sender, receiver) = mpsc::sync_channel(TELEMETRY_WRITE_QUEUE_CAPACITY);
     std::thread::Builder::new()
         .name("telemetry-writer".to_string())
-        .spawn(move || telemetry_writer_loop(receiver))
+        .spawn(move || telemetry_writer_loop(receiver, conn))
         .map_err(|e| format!("failed to start telemetry writer: {e}"))?;
-    *writer = Some(sender.clone());
-    Ok(sender)
+    Ok(Arc::new(sender))
 }
 
-fn reset_telemetry_writer() {
-    *TELEMETRY_WRITER.lock().unwrap() = None;
+fn telemetry_writer() -> Result<WriterSender, String> {
+    let mut slot = TELEMETRY_WRITER.lock().unwrap();
+    // Publish a sender only after opening the database. This also keeps a
+    // failed startup from accepting a batch that no thread will consume.
+    slot.get_or_start(std::time::Instant::now(), || {
+        open_connection().and_then(start_writer).inspect_err(|error| {
+            *TELEMETRY_LAST_WRITE_ERROR.lock().unwrap() = Some((now_ms(), error.clone()));
+        })
+    })
+}
+
+fn reset_telemetry_writer(old: &WriterSender) {
+    TELEMETRY_WRITER.lock().unwrap().disconnect(old);
 }
 
 fn enqueue_telemetry(write: TelemetryWrite) -> Result<(), String> {
@@ -920,7 +969,7 @@ fn enqueue_telemetry(write: TelemetryWrite) -> Result<(), String> {
     match writer.try_send(write) {
         Ok(()) => Ok(()),
         Err(mpsc::TrySendError::Disconnected(pending)) => {
-            reset_telemetry_writer();
+            reset_telemetry_writer(&writer);
             match telemetry_writer()?.try_send(pending) {
                 Ok(()) => Ok(()),
                 Err(mpsc::TrySendError::Full(_)) => {
@@ -962,7 +1011,7 @@ pub(crate) fn flush_telemetry_writer() -> Result<(), String> {
                 return Err("timed out while queueing telemetry flush".to_string());
             }
             Err(mpsc::TrySendError::Disconnected(pending)) => {
-                reset_telemetry_writer();
+                reset_telemetry_writer(&writer);
                 flush = pending;
                 if std::time::Instant::now() >= deadline {
                     return Err("telemetry writer is unavailable".to_string());
@@ -975,14 +1024,7 @@ pub(crate) fn flush_telemetry_writer() -> Result<(), String> {
         .map_err(|_| "timed out while flushing telemetry writes".to_string())?
 }
 
-fn telemetry_writer_loop(receiver: mpsc::Receiver<TelemetryWrite>) {
-    let mut conn = match open_connection() {
-        Ok(conn) => conn,
-        Err(error) => {
-            eprintln!("Telemetry writer failed to open database: {error}");
-            return;
-        }
-    };
+fn telemetry_writer_loop(receiver: mpsc::Receiver<TelemetryWrite>, mut conn: Connection) {
     let mut pending_control = None;
     let mut last_write_error: Option<String> = None;
     loop {
@@ -3305,6 +3347,31 @@ fn sample_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TelemetrySampleS
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn writer_startup_backs_off_and_recovers_without_displacing_a_new_writer() {
+        let mut slot = WriterSlot::default();
+        let now = std::time::Instant::now();
+        let bad = || Connection::open(std::env::temp_dir()).map_err(|e| e.to_string()).and_then(start_writer);
+        assert!(slot.get_or_start(now, bad).is_err());
+        for _ in 0..100 {
+            assert!(slot.get_or_start(now, || panic!("early restart")).is_err());
+        }
+        let second = slot.retry_at.unwrap();
+        assert!(slot.get_or_start(second, bad).is_err());
+        let next = slot.retry_at.unwrap();
+        assert!(next >= second + Duration::from_secs(2));
+        let open = || start_writer(Connection::open_in_memory().unwrap());
+        let old = slot.get_or_start(next, open).unwrap();
+        assert_eq!(slot.failures, 0);
+        slot.disconnect(&old);
+        let current = slot.get_or_start(next, open).unwrap();
+        slot.disconnect(&old);
+        assert!(Arc::ptr_eq(&current, &slot.get_or_start(next, || panic!()).unwrap()));
+        let (tx, rx) = mpsc::channel();
+        current.send(TelemetryWrite::Flush(tx)).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+    }
+
     #[test]
     fn historical_command_credentials_are_redacted_once_without_losing_arguments() {
         let conn = Connection::open_in_memory().unwrap();
