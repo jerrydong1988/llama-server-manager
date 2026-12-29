@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Download, RefreshCw, Trash2 } from 'lucide-react'
+import type { UsageHealth } from '../store/types'
 import { invokeApp } from '../lib/ipc'
 import { useI18n } from '../i18n'
 import { getRouterUsageLabels } from '../i18n/routerUsage'
@@ -26,7 +27,8 @@ type Report = {
   summary: Summary; keys: Group[]; models: Group[]; instances: Group[]; days: Group[]; endpoints: Group[]
   recent: UsageRecord[]; recentTruncated: boolean; droppedRecords: number; writeErrors: number; lastWriteError: string | null
   updatedAt: number; detailDays: number; summaryDays: number
-  storage?: { pendingRecords: number; lastCommitAt: number | null; writeDelayMs: number | null; interruptedSessions: number; lastInterruptionAt: number | null }
+  lastWriteErrorAt?: number | null
+  storage?: UsageHealth
 }
 type Grouping = 'keys' | 'models' | 'instances' | 'endpoints'
 const cell = 'whitespace-nowrap px-3 py-3 text-left align-top'
@@ -167,9 +169,14 @@ export default function ProxyUsagePanel() {
     </Surface>
     <ManagementPanel revision={revision} />
     {error ? <Surface className="p-4 text-sm text-red-700 dark:text-red-300" role="alert">{error}</Surface> : null}
+    {report?.storage?.currentWriteError ? <Surface className="break-words p-4 text-sm text-red-700 dark:text-red-300" role="alert">
+      {d.currentWriteError} · {report.storage.currentWriteError}
+    </Surface> : null}
     {report && (report.droppedRecords || report.writeErrors || report.lastWriteError) ? <Surface className="p-4 text-sm text-amber-700 dark:text-amber-300" role="status">
       {l.storageWarning} {l.dropped}: {number(report.droppedRecords)} · {l.errors}: {number(report.writeErrors)}
-      {report.lastWriteError ? <p className="mt-2 break-words">{report.lastWriteError}</p> : null}
+      {report.lastWriteError ? <p className="mt-2 break-words">
+        {d.lastWriteError}{report.lastWriteErrorAt ? ` · ${time(report.lastWriteErrorAt)}` : ''} · {report.lastWriteError}
+      </p> : null}
     </Surface> : null}
     {!report && loading ? <p role="status" className="text-sm text-ui-muted">{l.loading}</p> : null}
     {summary ? <>

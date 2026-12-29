@@ -793,6 +793,24 @@ pub(crate) fn capture_frame(instance_id: &str) -> Option<MonitoringFrame> {
     sample_frame(instance_id, current_time_ms())
 }
 
+/// A status read can observe a whole phase between two three-second
+/// heartbeats. Retain its canonical frame, but never let a delayed read
+/// establish a session, replace a session or take over a GUI-owned timeline.
+pub(crate) fn record_status_frame(frame: &MonitoringFrame) -> bool {
+    let Some(session) = &frame.session_id else { return false };
+    let Some(shared) = MONITORING.lock().unwrap().get(&frame.instance_id).cloned() else {
+        return false;
+    };
+    let mut state = shared.lock().unwrap();
+    if state.frame_loop_owner.is_some() || state.session_id.as_ref() != Some(session)
+        || state.timeline.back().is_some_and(|latest| latest.ts >= frame.ts)
+    {
+        return false;
+    }
+    state.push_frame(frame.clone());
+    true
+}
+
 pub(crate) fn ingest_external_frame(frame: MonitoringFrame) -> bool {
     let workload = ModelWorkload::from_storage(&frame.workload);
     let shared = {
@@ -975,6 +993,28 @@ mod tests {
             requests_deferred: 0,
             busy_slots_per_decode: Some(0.0),
         }
+    }
+
+    #[test]
+    fn observed_status_fills_heartbeat_gaps_without_replacing_sessions() {
+        let id = "runtime-status-gap";
+        with_state(id, Some("current"), ModelWorkload::Inference, |_| {});
+        let mut frame = capture_frame(id).unwrap();
+        assert!(!record_status_frame(&frame));
+        frame.ts += 1000;
+        assert!(record_status_frame(&frame));
+        assert!(!record_status_frame(&frame));
+        frame.ts += 1000;
+        frame.session_id = Some("old".into());
+        assert!(!record_status_frame(&frame));
+        frame.session_id = None;
+        assert!(!record_status_frame(&frame));
+        frame.session_id = Some("current".into());
+        assert!(ingest_external_frame(frame.clone()));
+        assert_eq!(get_monitoring_series(Some(id.into()), None).len(), 3);
+        remove_instance(id);
+        frame.ts += 1000;
+        assert!(!record_status_frame(&frame));
     }
 
     #[test]

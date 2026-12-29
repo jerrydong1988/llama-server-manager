@@ -181,6 +181,7 @@ pub(crate) struct UsageReport {
     pub dropped_records: u64,
     pub write_errors: u64,
     pub last_write_error: Option<String>,
+    pub last_write_error_at: Option<i64>,
     pub updated_at: i64,
     pub detail_days: i64,
     pub summary_days: i64,
@@ -341,20 +342,37 @@ fn write_batch(conn: &mut Connection, records: &[Box<UsageRecord>]) -> Result<()
     tx.commit().map_err(|e| e.to_string())
 }
 
+fn last_writer_error(conn: &Connection) -> Result<(Option<String>, Option<i64>), String> {
+    if super::usage_health::has_faults_table(conn)? {
+        let latest = conn.query_row(
+            "SELECT message,occurred FROM usage_writer_faults ORDER BY occurred DESC LIMIT 1",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|e| e.to_string())?;
+        if let Some(pair) = latest { return Ok(pair); }
+    }
+    // A legacy heartbeat timestamp is not an error timestamp.
+    let legacy = conn.query_row(
+        "SELECT last_error FROM usage_writers WHERE last_error IS NOT NULL ORDER BY updated DESC LIMIT 1",
+        [], |r| r.get(0),
+    ).optional().map_err(|e| e.to_string())?;
+    Ok((legacy, None))
+}
+
 fn health(conn: &Connection, error: Option<&str>) -> Result<(), String> {
     conn.execute("INSERT INTO usage_writers VALUES (?1,?2,?3,?4,?5)
-        ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,dropped=excluded.dropped,errors=excluded.errors,last_error=excluded.last_error",
+        ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,dropped=excluded.dropped,errors=excluded.errors,last_error=COALESCE(excluded.last_error,usage_writers.last_error)",
         params![&*WRITER_ID, super::telemetry::current_time_ms(), DROPPED.load(Ordering::Relaxed).min(i64::MAX as u64) as i64, WRITE_ERRORS.load(Ordering::Relaxed).min(i64::MAX as u64) as i64, error]).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn writer_loop(receiver: mpsc::Receiver<Write>, path: std::path::PathBuf) {
     let mut conn = None;
-    let mut last_error: Option<String> = None;
+    let mut fault = super::usage_health::WriterFault::default();
     let mut last_prune = 0;
     let mut next_quota_prune = std::time::Instant::now();
     let mut session = None;
     loop {
+        let mut last_error: Option<String> = None;
         let first = receiver.recv_timeout(Duration::from_secs(2));
         let mut records = Vec::new();
         let mut flushes = Vec::new();
@@ -446,9 +464,6 @@ fn writer_loop(receiver: mpsc::Receiver<Write>, path: std::path::PathBuf) {
                 }
                 last_prune = now;
             }
-            if let Err(e) = health(c, last_error.as_deref()) {
-                last_error = Some(e);
-            }
             if let Some(session) = &session {
                 let completed = records.iter().map(|r| r.completed_at).min();
                 let committed = result.is_ok() && completed.is_some();
@@ -467,6 +482,17 @@ fn writer_loop(receiver: mpsc::Receiver<Write>, path: std::path::PathBuf) {
                     last_error = Some(e);
                 }
             }
+            if let Err(e) = health(c, last_error.as_deref()) {
+                last_error = Some(e);
+            }
+            fault.observe(last_error, result.is_ok() && !records.is_empty(), now);
+            if let Some(session) = &session {
+                if let Err(error) = fault.persist(c, session) {
+                    eprintln!("Failed to persist usage writer diagnostics: {error}");
+                }
+            }
+        } else {
+            fault.observe(last_error, false, super::telemetry::current_time_ms());
         }
         for flush in flushes {
             let _ = flush.send(result.clone());
@@ -663,7 +689,7 @@ fn query(conn: &Connection, q: &UsageQuery) -> Result<UsageReport, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
-    let error: Option<String> = conn.query_row("SELECT last_error FROM usage_writers WHERE last_error IS NOT NULL ORDER BY updated DESC LIMIT 1", [], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    let (error, last_write_error_at) = last_writer_error(conn)?;
     let [keys, models, instances, days, endpoints] = groups.map(|m| m.into_values().collect());
     Ok(UsageReport {
         summary: total,
@@ -677,6 +703,7 @@ fn query(conn: &Connection, q: &UsageQuery) -> Result<UsageReport, String> {
         dropped_records: dropped.max(0) as u64,
         write_errors: errors.max(0) as u64,
         last_write_error: error,
+        last_write_error_at,
         updated_at: super::telemetry::current_time_ms(),
         detail_days: DETAIL_DAYS,
         summary_days: SUMMARY_DAYS,
@@ -752,6 +779,39 @@ pub(crate) static TEST_RECORDS: Mutex<Vec<UsageRecord>> = Mutex::new(Vec::new())
 mod tests {
     use super::*;
     use crate::commands::usage_protocol::TokenUsage;
+    #[test]
+    fn recovered_writer_keeps_history_and_does_not_hide_other_live_faults() {
+        use super::super::usage_health::{inspect, WriterFault, WriterSession};
+        let path = std::env::temp_dir().join(format!("usage-health-{}.db", uuid::Uuid::new_v4()));
+        let conn = Connection::open_in_memory().unwrap();
+        schema(&conn).unwrap();
+        health(&conn, Some("legacy")).unwrap();
+        assert_eq!(last_writer_error(&conn).unwrap(), (Some("legacy".into()), None));
+        let a = WriterSession::start(&path).unwrap();
+        let b = WriterSession::start(&path).unwrap();
+        let mut fault_a = WriterFault::default();
+        let mut fault_b = WriterFault::default();
+        for (session, fault, at, message) in [
+            (&a, &mut fault_a, 100, "locked"), (&b, &mut fault_b, 200, "busy")
+        ] {
+            session.update(&conn, 1, None, None, false).unwrap();
+            fault.observe(Some(message.into()), false, at);
+            fault.persist(&conn, session).unwrap();
+        }
+        let current = || inspect(&conn, &path).unwrap().current_write_error;
+        fault_b.observe(None, false, 300);
+        fault_b.persist(&conn, &b).unwrap();
+        assert_eq!(current().as_deref(), Some("busy"));
+        fault_b.observe(None, true, 400);
+        fault_b.persist(&conn, &b).unwrap();
+        assert_eq!(current().as_deref(), Some("locked"));
+        drop(a);
+        assert_eq!(current(), None);
+        assert_eq!(last_writer_error(&conn).unwrap(), (Some("busy".into()), Some(200)));
+        drop(b);
+        std::fs::remove_dir(path.with_extension("writers")).unwrap();
+    }
+
     #[test]
     fn initialized_read_connection_does_not_wait_for_writer() {
         let dir = std::env::temp_dir().join(format!("usage-read-lock-{}", uuid::Uuid::new_v4()));
@@ -927,6 +987,44 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(path.with_extension("writers")).unwrap();
+    }
+
+    #[test]
+    fn live_writer_recovers_only_after_real_commit() {
+        let dir = std::env::temp_dir().join(format!("usage-recovery-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("usage.db");
+        let conn = open_path(&path).unwrap();
+        conn.execute_batch("CREATE TRIGGER reject_write BEFORE INSERT ON usage_events
+            BEGIN SELECT RAISE(ABORT,'forced writer failure'); END;").unwrap();
+        let (tx, rx) = mpsc::sync_channel(8);
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || writer_loop(rx, worker_path));
+        let flush = || {
+            let (sender, receiver) = mpsc::channel();
+            tx.send(Write::Flush(sender)).unwrap();
+            let _ = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        };
+        let send = || {
+            let mut record = request();
+            record.completed_at = super::super::telemetry::current_time_ms();
+            tx.send(Write::Record(Box::new(record))).unwrap();
+            flush();
+        };
+        send();
+        flush();
+        let storage = || super::super::usage_health::inspect(&conn, &path).unwrap();
+        assert!(storage().current_write_error.unwrap().contains("forced writer failure"));
+        let history = last_writer_error(&conn).unwrap();
+        assert!(history.1.is_some());
+        conn.execute_batch("DROP TRIGGER reject_write").unwrap();
+        send();
+        assert!(storage().current_write_error.is_none());
+        assert!(storage().last_commit_at.is_some());
+        assert_eq!(last_writer_error(&conn).unwrap(), history);
+        drop(tx);
+        worker.join().unwrap();
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

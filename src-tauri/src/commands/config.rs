@@ -177,44 +177,38 @@ fn persist_global_config_unlocked(
     }
     let json =
         serde_json::to_string_pretty(&persisted_value).map_err(|e| format!("序列化失败: {}", e))?;
-    if std::fs::read_to_string(&path).is_ok_and(|current| current == json) {
-        let backup = config_dir.join("instances.json.bak");
-        if !backup.exists() {
-            if let Ok(contents) = std::fs::read(&path) {
-                crate::persistence::atomic_write(&backup, &contents, None)?;
-            }
+    // Validate and snapshot exactly the same primary bytes, even when both
+    // engines are enabled in one save. Never replace an unreadable primary.
+    let prior = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("读取配置失败: {error}")),
+    };
+    let backup_path = config_dir.join("instances.json.bak");
+    if prior.as_deref() == Some(json.as_bytes()) {
+        if !backup_path.exists() {
+            crate::persistence::atomic_write(&backup_path, json.as_bytes(), None)?;
         }
         return Ok(false);
     }
-    let primary_is_valid = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|contents| serde_json::from_str::<GlobalConfig>(&contents).ok())
-        .is_some();
-    let backup_path = config_dir.join("instances.json.bak");
-    if primary_is_valid && global.instances.values().any(crate::qwenox::enabled) {
-        let snapshot=config_dir.join("instances.pre-qwenox.json");
-        if !snapshot.exists() {
-            let prior=std::fs::read(&path).map_err(|e|e.to_string())?;
-            let old:GlobalConfig=serde_json::from_slice(&prior).map_err(|e|e.to_string())?;
-            if !old.instances.values().any(crate::qwenox::enabled) {
-                crate::persistence::atomic_write(&snapshot,&prior,None)?;
+    let previous = prior.as_deref().and_then(|bytes| serde_json::from_slice::<GlobalConfig>(bytes).ok());
+    if let (Some(old), Some(bytes)) = (&previous, &prior) {
+        let snapshot = |name: &str, enabled: fn(&InstanceConfig) -> bool| -> Result<(), String> {
+            if global.instances.values().any(enabled) && !old.instances.values().any(enabled) {
+                let path = config_dir.join(name);
+                if !path.exists() {
+                    crate::persistence::atomic_write(&path, bytes, None)?;
+                }
             }
-        }
-    }
-    if primary_is_valid && global.instances.values().any(crate::fastflowlm::is_flm) {
-        let snapshot = config_dir.join("instances.pre-fastflowlm.json");
-        if !snapshot.exists() {
-            let prior = std::fs::read(&path).map_err(|err|err.to_string())?;
-            let old:GlobalConfig=serde_json::from_slice(&prior).map_err(|err|err.to_string())?;
-            if !old.instances.values().any(crate::fastflowlm::is_flm) {
-                crate::persistence::atomic_write(&snapshot,&prior,None)?;
-            }
-        }
+            Ok(())
+        };
+        snapshot("instances.pre-qwenox.json", crate::qwenox::enabled)?;
+        snapshot("instances.pre-fastflowlm.json", crate::fastflowlm::is_flm)?;
     }
     crate::persistence::atomic_write(
         &path,
         json.as_bytes(),
-        primary_is_valid.then_some(backup_path.as_path()),
+        previous.is_some().then_some(backup_path.as_path()),
     )
     .map_err(|error| format!("保存失败: {error}"))?;
     Ok(true)
@@ -922,6 +916,27 @@ mod tests {
             download_low_priority_throttle: false,
             proxy_config: ProxyConfig::default(),
         }
+    }
+
+    #[test]
+    fn first_engine_snapshots_share_the_original_bytes_across_saves() {
+        let dir = temp_config_dir("engine-snapshot");
+        let mut config = sample_config();
+        let prior = serde_json::to_vec(&config).unwrap();
+        std::fs::write(dir.join("instances.json"), &prior).unwrap();
+        for engine_kind in [crate::gufo::EngineKind::Qwenox, crate::gufo::EngineKind::FastFlowLm] {
+            config.instances.insert(format!("{engine_kind:?}"), InstanceConfig {
+                engine_kind, ..Default::default()
+            });
+        }
+        assert!(persist_global_config_unlocked(&dir, &config).unwrap());
+        assert_eq!(std::fs::read(dir.join("instances.json.bak")).unwrap(), prior);
+        config.dark_mode = !config.dark_mode;
+        assert!(persist_global_config_unlocked(&dir, &config).unwrap());
+        for engine in ["fastflowlm", "qwenox"] {
+            assert_eq!(std::fs::read(dir.join(format!("instances.pre-{engine}.json"))).unwrap(), prior);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -83,4 +83,5 @@ export const useAppStore = create<AppState>((set, get) => ({
   ...createMonitoringSlice(set),
 }))
 
-registerGlobalStoreListeners(useAppStore, _startupTimings)
+const disposeListeners = registerGlobalStoreListeners(useAppStore, _startupTimings)
+if (import.meta.hot) import.meta.hot.dispose(disposeListeners)

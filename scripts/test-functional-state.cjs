@@ -5,11 +5,14 @@ const Module = require('node:module')
 const ts = require('typescript')
 const root = path.resolve(__dirname, '..')
 const handlers = new Map()
+let listenFailure = false, retries = 0, removed = 0
 let invokeHook = async command => command === 'get_monitoring_series' ? [] : {}
 const originalLoad = Module._load
 Module._load = function (request) {
   if (request === '../lib/ipc') return { invokeApp: (...args) => invokeHook(...args) }
-  if (request === '@tauri-apps/api/event') return { listen: async (name, handler) => { handlers.set(name, handler); return () => {} } }
+  if (request === '@tauri-apps/api/event') return { listen: async (name, handler) => { if (listenFailure && name === 'download-removed') { retries++; throw new Error('offline') }
+    handlers.set(name, handler)
+    return () => { removed++; handlers.delete(name) } } }
   return originalLoad.apply(this, arguments)
 }
 require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -154,7 +157,9 @@ async function workerPageRefreshOrdering() {
 }
 ;(async () => {
   reset()
-  registerGlobalStoreListeners({ getState: get, setState: set }, [])
+  const store = { getState: get, setState: set }
+  const dispose = registerGlobalStoreListeners(store, [])
+  assert.equal(registerGlobalStoreListeners(store, []), dispose)
   await Promise.resolve()
   await enqueue(false)
   await enqueue(true)
@@ -163,5 +168,29 @@ async function workerPageRefreshOrdering() {
   await enqueueFailure()
   await managementInventoryOrdering()
   await workerPageRefreshOrdering()
+  reset()
+  for (const id of ['a', 'b']) state.downloadTasks[id] = { id, repoId: id, fileName: 'same.gguf', version: 2 }
+  emit('download-removed', { fileName: 'same.gguf', version: 2 })
+  emit('download-removed', { taskId: 'a', fileName: 'same.gguf', version: 1 })
+  assert.deepEqual(Object.keys(state.downloadTasks), ['a', 'b'])
+  emit('download-removed', { taskId: 'a', fileName: 'same.gguf', version: 2 })
+  emit('download-removed', { fileName: 'same.gguf', version: 2 })
+  assert.deepEqual(state.downloadTasks, {})
+  const count = handlers.size
+  dispose()
+  dispose()
+  assert.equal(removed, count)
+  assert.equal(handlers.size, 0)
+  listenFailure = true
+  const retryDispose = registerGlobalStoreListeners(store, [])
+  await new Promise(resolve => setImmediate(resolve))
+  retryDispose()
+  await new Promise(resolve => realSetTimeout(resolve, 300))
+  assert.equal(retries, 1)
+  assert.equal(handlers.size, 0)
+  listenFailure = false
+  registerGlobalStoreListeners(store, [])()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(handlers.size, 0)
   console.log('Functional state regressions passed: early completion, resume snapshots, stale runs, enqueue rollback, management and page inventory ordering.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

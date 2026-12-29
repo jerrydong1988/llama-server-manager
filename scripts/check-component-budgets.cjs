@@ -3,6 +3,10 @@ const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
 const budgets = [
+  { file: 'src/components/ClusterPage/ClusterPage.tsx', maxLines: 900, boundary: 'refreshWorkerInventory' },
+  { file: 'src/components/PerformancePage/PerformancePage.tsx', maxLines: 900, boundary: 'inferenceTrend' },
+  { file: 'src/components/ProxyPage.tsx', maxLines: 850, boundary: 'RoutesWorkspace' },
+  { file: 'src/components/ProxyUsagePanel.tsx', maxLines: 300, boundary: 'ManagementPanel' },
   { file: 'src/App.tsx', maxLines: 500, boundary: 'useCommandCenterModel' },
   { file: 'src/components/DownloadManager.tsx', maxLines: 1250, boundary: 'DownloadPrimitives' },
   { file: 'src/components/ConfigPage.tsx', maxLines: 1000, boundary: 'configWorkspace' },

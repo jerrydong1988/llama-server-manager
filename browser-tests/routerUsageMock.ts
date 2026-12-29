@@ -9,6 +9,7 @@ export function clearUsageMock() { cleared = true }
 export function routerUsageMock(query: Record<string, unknown>) {
   if (new URLSearchParams(window.location.search).has('usageError')) throw new Error('Usage storage unavailable')
   if (new URLSearchParams(window.location.search).has('usageCharts') && !cleared) return routerUsageChartsMock(query)
+  const writer = new URLSearchParams(window.location.search).get('writer')
   const now = Date.now()
   const s = { ...empty(), requests: 2, forwarded: 1, success: 1, rejected: 1, complete: 1, notApplicable: 1,
     input: 10000, output: 1000, cached: 8000, cacheInput: 10000, inputKnown: 1, outputKnown: 1, cacheKnown: 1, lastUsed: now }
@@ -34,8 +35,9 @@ export function routerUsageMock(query: Record<string, unknown>) {
       httpStatus: 200, forwarded: true, outcome: g.id === 'key-b' ? 'cancelled' : 'success', quality: counting ? 'not_applicable' : g.id === 'key-b' ? 'partial' : 'complete', source: counting ? 'none' : 'upstream_usage',
       tokens: { input: counting ? null : g.summary.input, output: !counting && g.id === 'key-a' ? 1000 : null, cached: !counting && g.id === 'key-a' ? 8000 : null, cacheWrite: null, reasoning: null },
       durationMs: 1000, queueMs: 2, firstOutputMs: 100, finishReason: null, items: null })),
-    recentTruncated: false, droppedRecords: 1, writeErrors: 0, lastWriteError: null, updatedAt: now, detailDays: 90, summaryDays: 365,
-    storage: { pendingRecords: 2, lastCommitAt: now - 500, writeDelayMs: 120, interruptedSessions: 1, lastInterruptionAt: now - day } }
+    recentTruncated: false, droppedRecords: 1, writeErrors: writer ? 1 : 0, lastWriteError: writer ? 'database busy' : null,
+    lastWriteErrorAt: writer ? now - 2000 : null, updatedAt: now, detailDays: 90, summaryDays: 365,
+    storage: { currentWriteError: writer === 'active' ? 'database busy' : null, pendingRecords: 2, lastCommitAt: now - 500, writeDelayMs: 120, interruptedSessions: 1, lastInterruptionAt: now - day } }
 }
 
 export function routerUsageRequestsMock(query: Record<string, unknown>) {

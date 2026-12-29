@@ -17,6 +17,48 @@ pub(super) fn schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Keep v2 databases readable by older managers. Only writers that have seen
+/// a fault need this side table; ordinary read-only opens never run DDL.
+#[derive(Default)]
+pub(super) struct WriterFault {
+    last: Option<(i64, String)>,
+    active: bool,
+    dirty: bool,
+}
+
+impl WriterFault {
+    pub fn observe(&mut self, error: Option<String>, committed_records: bool, now: i64) {
+        if let Some(error) = error {
+            self.last = Some((now, error));
+            self.active = true;
+            self.dirty = true;
+        } else if committed_records && self.active {
+            // A heartbeat or a successful empty flush is not proof of recovery.
+            self.active = false;
+            self.dirty = true;
+        }
+    }
+
+    pub fn persist(&mut self, conn: &Connection, session: &WriterSession) -> Result<(), String> {
+        if !self.dirty { return Ok(()); }
+        let Some((at, message)) = &self.last else { return Ok(()) };
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS usage_writer_faults (
+            session TEXT PRIMARY KEY, occurred INTEGER NOT NULL, message TEXT NOT NULL,
+            active INTEGER NOT NULL);").map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO usage_writer_faults VALUES (?1,?2,?3,?4)
+            ON CONFLICT(session) DO UPDATE SET occurred=excluded.occurred,
+            message=excluded.message, active=excluded.active",
+            params![session.id, at, message, self.active]).map_err(|e| e.to_string())?;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+pub(super) fn has_faults_table(conn: &Connection) -> Result<bool, String> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table'
+        AND name='usage_writer_faults')", [], |row| row.get(0)).map_err(|e| e.to_string())
+}
+
 pub(super) struct WriterSession {
     pub id: String,
     file: File,
@@ -65,6 +107,7 @@ impl Drop for WriterSession {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UsageHealth {
+    pub current_write_error: Option<String>,
     pub pending_records: u64,
     pub last_commit_at: Option<i64>,
     pub write_delay_ms: Option<i64>,
@@ -74,8 +117,15 @@ pub(crate) struct UsageHealth {
 
 pub(super) fn inspect(conn: &Connection, database: &Path) -> Result<UsageHealth, String> {
     let mut result = UsageHealth::default();
+    let sql = if has_faults_table(conn)? {
+        "SELECT s.id,s.updated,s.state,s.pending,s.last_commit,s.write_delay,f.message
+         FROM usage_sessions s LEFT JOIN usage_writer_faults f ON f.session=s.id AND f.active=1
+         ORDER BY f.occurred DESC"
+    } else {
+        "SELECT id,updated,state,pending,last_commit,write_delay,NULL FROM usage_sessions"
+    };
     let mut stmt = conn
-        .prepare("SELECT id,updated,state,pending,last_commit,write_delay FROM usage_sessions")
+        .prepare(sql)
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
@@ -86,6 +136,7 @@ pub(super) fn inspect(conn: &Connection, database: &Path) -> Result<UsageHealth,
                 r.get::<_, i64>(3)?,
                 r.get::<_, Option<i64>>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -93,7 +144,7 @@ pub(super) fn inspect(conn: &Connection, database: &Path) -> Result<UsageHealth,
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     drop(stmt);
-    for (id, updated, state, pending, commit, delay) in sessions {
+    for (id, updated, state, pending, commit, delay, error) in sessions {
         if commit > result.last_commit_at {
             result.last_commit_at = commit;
             result.write_delay_ms = delay;
@@ -124,6 +175,9 @@ pub(super) fn inspect(conn: &Connection, database: &Path) -> Result<UsageHealth,
             false
         };
         if live {
+            if result.current_write_error.is_none() {
+                result.current_write_error = error;
+            }
             result.pending_records = result.pending_records.saturating_add(pending.max(0) as u64);
         } else {
             // The writer may have completed a clean shutdown after the first

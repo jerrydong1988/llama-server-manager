@@ -1,6 +1,8 @@
 export function getRouterDiagnosticsLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
+    currentWriteError: zh ? '当前用量写入异常' : 'Current usage writer error',
+    lastWriteError: zh ? '最近一次写入错误' : 'Last usage writer error',
     history: zh ? '请求检索与诊断' : 'Request history and diagnostics',
     historyHint: zh ? '每页 50 条，明细保留 90 天。以下筛选仅影响明细；刷新后可查看新记录。旧记录未采集的诊断字段显示为“—”。' : '50 requests per page, retained for 90 days. These filters affect details only. Refresh to include new records. Diagnostics missing from older records appear as “—”.',
     errorType: zh ? '错误类型' : 'Error category',
