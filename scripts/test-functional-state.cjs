@@ -176,6 +176,27 @@ async function workerPageRefreshOrdering() {
   emit('download-removed', { taskId: 'a', fileName: 'same.gguf', version: 2 })
   emit('download-removed', { fileName: 'same.gguf', version: 2 })
   assert.deepEqual(state.downloadTasks, {})
+  // A delayed batch event must not corrupt retained history for this very run.
+  invokeHook = async () => ({})
+  for (const status of ['completed', 'error', 'paused', 'pausing', 'active', 'queued']) {
+    const payload = { taskId: status, runId: 'run-' + status, repoId: 'test/repo',
+      fileName: status + '.gguf', version: 7, source: 'huggingface' }
+    state.downloadTasks[status] = { ...payload, id: status, status, downloaded: 13, total: 17 }
+    emit('download-cancelled', { ...payload, runId: 'stale' })
+    assert.equal(state.downloadTasks[status].status, status)
+    emit('download-cancelled', payload)
+    const expected = ['completed', 'error'].includes(status) ? status : 'cancelled'
+    assert.equal(state.downloadTasks[status].status, expected)
+    if (expected === 'cancelled') {
+      emit('download-started', payload)
+      emit('download-progress', { ...payload, downloaded: 14 })
+      assert.equal(state.downloadTasks[status].status, 'cancelled')
+    }
+  }
+  await state.cancelAllDownloads()
+  assert.equal(state.downloadTasks.completed.status, 'completed')
+  assert.equal(state.downloadTasks.error.status, 'error')
+  assert.equal(state.downloadTasks.active.status, 'cancelled')
   const count = handlers.size
   dispose()
   dispose()

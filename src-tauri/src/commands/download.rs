@@ -2,6 +2,10 @@
 mod directory;
 #[path = "download_ownership.rs"]
 mod ownership;
+mod recovery;
+#[cfg(test)]
+mod control_tests;
+use recovery::merge_crash_recovered_inflight;
 use crate::models::{AppState, DownloadArtifactState, MsFileEntry, PersistedQueueEntry};
 use crate::artifact_maintenance::metadata_is_link_like;
 #[cfg(test)]
@@ -850,6 +854,7 @@ fn registered_download_paths_for_task(
 
 #[derive(Clone)]
 struct DownloadTaskContext {
+    batch_id: Option<String>,
     task_id: String,
     run_id: String,
     version: u32,
@@ -921,7 +926,7 @@ impl DownloadTaskContext {
         progress: FileStatePatch,
     ) {
         let payload = self.failure_payload(message, retryable, progress, |patch| {
-            update_manager_file_state(&app.state::<AppState>(), &self.task_id, patch);
+            update_manager_file_state(&app.state::<AppState>(), self, patch);
         });
         self.emit(app, "download-error", payload);
     }
@@ -980,6 +985,7 @@ pub struct ResumeDownloadTaskResult {
 
 fn build_task_context(file: &MsFileEntry, repo_id: &str, source: &str) -> DownloadTaskContext {
     DownloadTaskContext {
+        batch_id: None,
         task_id: file
             .task_id
             .clone()
@@ -1079,7 +1085,7 @@ impl<'a> SingleFileTransfer<'a> {
     }
 
     fn patch_state(&self, patch: FileStatePatch) {
-        update_manager_file_state(self.shared, &self.ctx.task_id, patch);
+        update_manager_file_state(self.shared, self.ctx, patch);
     }
 
     fn record_failure(
@@ -1100,6 +1106,22 @@ impl<'a> SingleFileTransfer<'a> {
                 ..Default::default()
             },
         );
+    }
+
+    fn publish(&self, total: u64) -> Result<bool, String> {
+        let _scheduler = self.shared.download_scheduler_lock.lock().unwrap();
+        if self.is_cancelled() {
+            return Ok(false);
+        }
+        replace_download_artifact(
+            self.shared,
+            &self.ctx.task_id,
+            self.save_path,
+            &self.temp_path,
+            &self.final_path,
+        )?;
+        self.complete(total);
+        Ok(true)
     }
 
     fn complete(&self, total: u64) {
@@ -1179,6 +1201,55 @@ impl<'a> SingleFileTransfer<'a> {
     }
 }
 
+// A control action and the first request share a single ordering point. Never
+// hold a synchronous guard across network I/O. Direct (non-queue) downloads
+// also use this path and intentionally have no queue ID.
+fn begin_transfer<T>(
+    scheduler: &Mutex<()>,
+    cancel: &Mutex<HashMap<String, bool>>,
+    active: &Mutex<HashMap<String, PersistedQueueEntry>>,
+    ctx: &DownloadTaskContext,
+    start: impl FnOnce(Option<String>) -> T,
+) -> Option<T> {
+    let _scheduler = scheduler.lock().unwrap();
+    if cancel
+        .lock()
+        .unwrap()
+        .get(&ctx.run_id)
+        .copied()
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let queue_id = match &ctx.batch_id {
+        Some(_) => Some(activate_transfer(&mut active.lock().unwrap(), ctx)?),
+        None => None,
+    };
+    Some(start(queue_id))
+}
+
+async fn until_stopped<T>(
+    notify: &tokio::sync::Notify,
+    stopped: impl Fn() -> bool,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        // Subscribe before checking the flag so a concurrent stop is never lost.
+        let changed = notify.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        if stopped() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut changed => {},
+            result = &mut work => return (!stopped()).then_some(result),
+        }
+    }
+}
+
 async fn send_download_request(
     transfer: &SingleFileTransfer<'_>,
     url: &str,
@@ -1200,7 +1271,42 @@ async fn send_download_request(
         }
     }
 
-    match tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, req.send()).await {
+    let state = transfer.shared;
+    let request =
+        begin_transfer(
+            &state.download_scheduler_lock,
+            &state.cancel_flags,
+            &state.download_active_entries,
+            transfer.ctx,
+            |queue_id| {
+                if let Some(queue_id) = queue_id {
+                    transfer.ctx.emit(transfer.app, "download-started", serde_json::json!({
+                    "queueId": queue_id, "downloaded": resume_from, "total": transfer.file_size,
+                }));
+                }
+                req.send()
+            },
+        );
+    let response = match request {
+        Some(request) => {
+            until_stopped(
+                &state.download_slot_notify,
+                || transfer.is_cancelled(),
+                tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, request),
+            )
+            .await
+        }
+        // A replaced run no longer owns the destination. Never clean up its successor.
+        None if !transfer.is_cancelled() => return None,
+        None => None,
+    };
+    let Some(response) = response else {
+        transfer
+            .handle_cancel_or_pause(resume_from, None, true)
+            .await;
+        return None;
+    };
+    match response {
         Ok(Ok(response)) => Some(response),
         Ok(Err(error)) => {
             transfer
@@ -1237,17 +1343,17 @@ async fn handle_unsatisfied_range_response(
         .unwrap_or(0);
     let remote_size = response_content_range(resp.headers()).and_then(|range| range.total);
     if unsatisfied_range_is_complete(part_size, transfer.file_size, remote_size) {
-        if let Err(error) = replace_download_artifact(
-            transfer.shared,
-            &transfer.ctx.task_id,
-            transfer.save_path,
-            &transfer.temp_path,
-            &transfer.final_path,
-        ) {
-            transfer.record_failure(part_size, None, error, RetryPolicy::FileAndBatch);
-            return;
+        match transfer.publish(transfer.file_size) {
+            Ok(true) => {}
+            Ok(false) => {
+                transfer
+                    .handle_cancel_or_pause(part_size, None, false)
+                    .await
+            }
+            Err(error) => {
+                transfer.record_failure(part_size, None, error, RetryPolicy::FileAndBatch)
+            }
         }
-        transfer.complete(transfer.file_size);
         return;
     }
 
@@ -1257,15 +1363,15 @@ async fn handle_unsatisfied_range_response(
     if part_size > transfer.file_size || remote_changed {
         let _ = transfer.save_path.remove(&transfer.temp_path);
         transfer.cleanup_artifact();
-        let message = if let Some(remote) = remote_size.filter(|remote| *remote != transfer.file_size)
-        {
-            format!(
-                "Remote object size changed from {} to {remote} bytes",
-                transfer.file_size
-            )
-        } else {
-            "Download corrupted: part file is larger than expected".to_string()
-        };
+        let message =
+            if let Some(remote) = remote_size.filter(|remote| *remote != transfer.file_size) {
+                format!(
+                    "Remote object size changed from {} to {remote} bytes",
+                    transfer.file_size
+                )
+            } else {
+                "Download corrupted: part file is larger than expected".to_string()
+            };
         transfer.record_failure(0, None, message, RetryPolicy::FileAndBatch);
         return;
     }
@@ -1570,23 +1676,19 @@ async fn finalize_download_file(transfer: &SingleFileTransfer<'_>, downloaded: u
         return;
     }
 
-    if let Err(error) = replace_download_artifact(
-        transfer.shared,
-        &transfer.ctx.task_id,
-        transfer.save_path,
-        &transfer.temp_path,
-        &transfer.final_path,
-    ) {
-        transfer.save_artifact(total, downloaded).await;
-        transfer.record_failure(
-            downloaded,
-            Some(total),
-            format!("Failed to finalize download: {error}"),
-            RetryPolicy::BatchOnly,
-        );
-        return;
+    match transfer.publish(total) {
+        Ok(true) => {}
+        Ok(false) => transfer.handle_cancel_or_pause(downloaded, Some(total), false).await,
+        Err(error) => {
+            transfer.save_artifact(total, downloaded).await;
+            transfer.record_failure(
+                downloaded,
+                Some(total),
+                format!("Failed to finalize download: {error}"),
+                RetryPolicy::BatchOnly,
+            );
+        }
     }
-    transfer.complete(total);
 }
 
 async fn download_single_file(
@@ -1609,6 +1711,18 @@ async fn download_single_file(
     let shared = app.state::<AppState>();
     let path_key = normalized_destination_key(&final_path);
 
+    let scheduler = shared.download_scheduler_lock.lock().unwrap();
+    if let Some(batch) = &ctx.batch_id {
+        let owned = shared
+            .download_active_entries
+            .lock()
+            .unwrap()
+            .get(batch)
+            .is_some_and(|entry| entry.files.iter().any(|file| owns_run(file, &ctx)));
+        if !owned {
+            return;
+        }
+    }
     {
         let mut active_paths = shared.active_download_paths.lock().unwrap();
         if !active_paths.insert(path_key.clone()) {
@@ -1631,6 +1745,7 @@ async fn download_single_file(
         run_id: ctx.run_id.clone(),
         path_key,
     };
+    drop(scheduler);
     if let Err(error) = ownership::claim(
         &shared,
         &ctx.task_id,
@@ -1664,19 +1779,6 @@ async fn download_single_file(
         save_lm: artifact.as_ref().and_then(|a| a.last_modified.clone()),
     };
 
-    if transfer.is_cancelled() {
-        transfer.handle_cancel_or_pause(resume_from, None, true).await;
-        return;
-    }
-
-    // Both providers acquire the global slot before entering this function.
-    // A paused or cancelled waiter must not emit a spurious start.
-    let queue_id = activate_transfer(&mut shared.download_active_entries.lock().unwrap(), &ctx);
-    if let Some(queue_id) = queue_id {
-        ctx.emit(&app, "download-started", serde_json::json!({
-            "queueId": queue_id, "downloaded": resume_from, "total": file_size,
-        }));
-    }
     let Some(resp) = send_download_request(&transfer, &url, artifact.as_ref(), resume_from).await
     else {
         return;
@@ -1695,7 +1797,9 @@ async fn download_single_file(
         .map(|s| s.to_string());
     transfer.save_etag = resp_etag.clone();
     transfer.save_lm = resp_last_modified.clone();
-    transfer.save_artifact(transfer.file_size, resume_from).await;
+    transfer
+        .save_artifact(transfer.file_size, resume_from)
+        .await;
 
     let Some((is_partial, resume_from)) = validate_download_response(
         &transfer,
@@ -1809,6 +1913,17 @@ pub async fn download_modelscope_files(
     save_dir: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    download_files(repo_id, files, save_dir, app, "modelscope", None).await
+}
+
+async fn download_files(
+    repo_id: String,
+    files: Vec<MsFileEntry>,
+    save_dir: String,
+    app: tauri::AppHandle,
+    source: &str,
+    batch_id: Option<String>,
+) -> Result<(), String> {
     let repo_id = sanitize_repo_id(&repo_id)?;
     let save_path = resolve_repo_save_path(&app, &save_dir, &repo_id)?;
 
@@ -1818,20 +1933,62 @@ pub async fn download_modelscope_files(
     for file in files {
         validate_managed_file(&file)?;
         let encoded_path = percent_encode_path(&file.path)?;
-        let url = format!(
-            "https://modelscope.cn/models/{}/resolve/master/{}",
-            repo_id, encoded_path
-        );
+        let url = if source == "modelscope" {
+            format!("https://modelscope.cn/models/{repo_id}/resolve/master/{encoded_path}")
+        } else {
+            format!("https://huggingface.co/{repo_id}/resolve/main/{encoded_path}")
+        };
         let dest_dir = remote_parent_dir(&save_path.path, &file.path)?;
         let dest_dir = save_path
             .descend(&dest_dir, true)
             .map_err(|e| e.to_string())?;
-        let ctx = build_task_context(&file, &repo_id, "modelscope");
+        let mut ctx = build_task_context(&file, &repo_id, source);
+        ctx.batch_id.clone_from(&batch_id);
         let failures = Arc::clone(&failures);
         let handle = tokio::spawn({
             let app = app.clone();
             async move {
-                let _slot = acquire_global_download_slot(&app).await;
+                let state = app.state::<AppState>();
+                let slot = until_stopped(
+                    &state.download_slot_notify,
+                    || {
+                        state
+                            .cancel_flags
+                            .lock()
+                            .unwrap()
+                            .get(&ctx.run_id)
+                            .copied()
+                            .unwrap_or(false)
+                    },
+                    acquire_global_download_slot(&app),
+                )
+                .await;
+                let Some(_slot) = slot else {
+                    // A blocked worker has not claimed a destination. Acknowledge
+                    // the stop without opening files or waiting for its siblings.
+                    let _scheduler = state.download_scheduler_lock.lock().unwrap();
+                    let paused = state
+                        .pause_flags
+                        .lock()
+                        .unwrap()
+                        .get(&ctx.run_id)
+                        .copied()
+                        .unwrap_or(false);
+                    let status = if paused { "paused" } else { "cancelled" };
+                    let updated = update_manager_file_state(
+                        &state,
+                        &ctx,
+                        FileStatePatch {
+                            status: Some(status.into()),
+                            ..Default::default()
+                        },
+                    );
+                    if updated || ctx.batch_id.is_none() {
+                        ctx.emit(&app, if paused { "download-paused" } else { "download-cancelled" },
+                            serde_json::json!({"downloaded":file.downloaded.unwrap_or(0), "total":file.size}));
+                    }
+                    return;
+                };
                 download_single_file(ctx, url, dest_dir, file.size, app, failures).await;
             }
         });
@@ -1846,13 +2003,51 @@ pub async fn download_modelscope_files(
 
 // Download controls.
 
+// The scheduler serializes control decisions with activation and publication.
+// Resolve older callers that send only a task ID to the current run.
+fn request_file_stop(
+    state: &AppState,
+    task_id: String,
+    run_id: Option<String>,
+    paused: bool,
+) -> String {
+    let key = run_id
+        .or_else(|| {
+            state
+                .download_active_entries
+                .lock()
+                .unwrap()
+                .values()
+                .flat_map(|entry| &entry.files)
+                .find(|file| file.task_id.as_ref() == Some(&task_id))
+                .and_then(|file| file.run_id.clone())
+        })
+        .unwrap_or(task_id);
+    let mut cancel = state.cancel_flags.lock().unwrap();
+    let mut pause = state.pause_flags.lock().unwrap();
+    if paused {
+        // Once a run is cancelled, a late pause must not resurrect it.
+        if !cancel.contains_key(&key) {
+            pause.insert(key.clone(), true);
+        }
+    } else {
+        pause.remove(&key);
+    }
+    cancel.insert(key.clone(), true);
+    state.download_slot_notify.notify_waiters();
+    key
+}
+
 pub async fn cancel_file_download(
     task_id: String,
     run_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let key = run_id.unwrap_or(task_id);
-    state.cancel_flags.lock().unwrap().insert(key, true);
+    let _scheduler = state
+        .download_scheduler_lock
+        .lock()
+        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
+    request_file_stop(&state, task_id, run_id, false);
     Ok(())
 }
 
@@ -1877,11 +2072,7 @@ pub async fn pause_file_download(
         *state.download_queue.lock().unwrap() = queue;
         return Ok(());
     }
-    let key = run_id.unwrap_or(task_id);
-    let mut cancel = state.cancel_flags.lock().unwrap();
-    let mut pause = state.pause_flags.lock().unwrap();
-    pause.insert(key.clone(), true);
-    cancel.insert(key, true);
+    request_file_stop(&state, task_id, run_id, true);
     Ok(())
 }
 
@@ -1955,9 +2146,7 @@ pub async fn cancel_and_cleanup_download(
     let cpath = verified_managed_cleanup_path(&root, &trusted_final_path)?;
     let ctemp = verified_managed_cleanup_path(&root, &trusted_temp_path)?;
     let cmetadata = verified_managed_cleanup_path(&root, &trusted_metadata_path)?;
-    let key = run_id.unwrap_or_else(|| task_id.clone());
-    state.cancel_flags.lock().unwrap().insert(key.clone(), true);
-    state.pause_flags.lock().unwrap().remove(&key);
+    let key = request_file_stop(&state, task_id.clone(), run_id, false);
     drop(scheduler);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -2095,39 +2284,7 @@ pub async fn download_huggingface_files(
     save_dir: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let repo_id = sanitize_repo_id(&repo_id)?;
-    let save_path = resolve_repo_save_path(&app, &save_dir, &repo_id)?;
-
-    let failures = Arc::new(BatchFailures::default());
-    let mut handles = Vec::with_capacity(files.len());
-
-    for file in files {
-        validate_managed_file(&file)?;
-        let encoded_path = percent_encode_path(&file.path)?;
-        let url = format!(
-            "https://huggingface.co/{}/resolve/main/{}",
-            repo_id, encoded_path
-        );
-        let dest_dir = remote_parent_dir(&save_path.path, &file.path)?;
-        let dest_dir = save_path
-            .descend(&dest_dir, true)
-            .map_err(|e| e.to_string())?;
-        let ctx = build_task_context(&file, &repo_id, "huggingface");
-        let failures = Arc::clone(&failures);
-        let handle = tokio::spawn({
-            let app = app.clone();
-            async move {
-                let _slot = acquire_global_download_slot(&app).await;
-                download_single_file(ctx, url, dest_dir, file.size, app, failures).await;
-            }
-        });
-        handles.push(handle);
-    }
-
-    for h in handles {
-        let _ = h.await;
-    }
-    failures.result()
+    download_files(repo_id, files, save_dir, app, "huggingface", None).await
 }
 
 /// Check if local file exists and return its size.
@@ -2632,14 +2789,24 @@ fn apply_file_patch(file: &mut MsFileEntry, patch: &FileStatePatch) {
     }
 }
 
-fn update_manager_file_state(state: &AppState, task_id: &str, patch: FileStatePatch) -> bool {
+fn owns_run(file: &MsFileEntry, ctx: &DownloadTaskContext) -> bool {
+    file.task_id.as_ref() == Some(&ctx.task_id)
+        && file.run_id.as_ref() == Some(&ctx.run_id)
+        && file.version.unwrap_or(0) == ctx.version
+}
+
+fn update_manager_file_state(
+    state: &AppState,
+    ctx: &DownloadTaskContext,
+    patch: FileStatePatch,
+) -> bool {
     let force_persist = !matches!(patch.status.as_deref(), Some("active"));
     {
         let mut active_entries = state.download_active_entries.lock().unwrap();
         let mut changed = false;
         for entry in active_entries.values_mut() {
             for file in entry.files.iter_mut() {
-                if file.task_id.as_deref() == Some(task_id) {
+                if owns_run(file, ctx) {
                     apply_file_patch(file, &patch);
                     changed = true;
                 }
@@ -2659,7 +2826,7 @@ fn update_manager_file_state(state: &AppState, task_id: &str, patch: FileStatePa
     let mut changed = false;
     for entry in queue.iter_mut() {
         for file in entry.files.iter_mut() {
-            if file.task_id.as_deref() == Some(task_id) {
+            if owns_run(file, ctx) {
                 apply_file_patch(file, &patch);
                 changed = true;
             }
@@ -2741,6 +2908,10 @@ fn remove_manager_file(state: &AppState, task_id: &str) -> Result<bool, String> 
         || ownership_changed)
 }
 
+fn should_cancel(file: &MsFileEntry) -> bool {
+    !matches!(file.status.as_deref(), Some("completed" | "error" | "cancelled"))
+}
+
 fn cleanup_requested(
     file: &MsFileEntry,
     cancel_flags: &HashMap<String, bool>,
@@ -2763,7 +2934,7 @@ fn persist_terminal_entry(state: &AppState, mut entry: PersistedQueueEntry) -> R
             // the event fired. Ownership remains in its separate ledger so
             // clearing the visible record never deletes the downloaded file.
             file.status.as_deref() != Some("cancelled")
-                && !cleanup_requested(file, &cancel_flags, &pause_flags)
+                && (!should_cancel(file) || !cleanup_requested(file, &cancel_flags, &pause_flags))
         });
     }
 
@@ -2811,18 +2982,14 @@ fn activate_transfer(
     entries: &mut HashMap<String, PersistedQueueEntry>,
     ctx: &DownloadTaskContext,
 ) -> Option<String> {
-    for entry in entries.values_mut() {
-        if let Some(file) = entry.files.iter_mut().find(|file| {
-            file.task_id.as_ref() == Some(&ctx.task_id)
-                && file.run_id.as_ref() == Some(&ctx.run_id)
-                && file.status.as_deref() == Some("queued")
-        }) {
-            file.status = Some("active".into());
-            entry.status = "active".into();
-            return Some(entry.id.clone());
-        }
-    }
-    None
+    let entry = entries.get_mut(ctx.batch_id.as_ref()?)?;
+    let file = entry
+        .files
+        .iter_mut()
+        .find(|file| owns_run(file, ctx) && file.status.as_deref() == Some("queued"))?;
+    file.status = Some("active".into());
+    entry.status = "active".into();
+    Some(entry.id.clone())
 }
 
 fn is_dispatchable(file: &MsFileEntry) -> bool {
@@ -2909,11 +3076,15 @@ async fn run_persisted_entry(
     if files.is_empty() {
         return Ok(());
     }
-    if entry.source == "modelscope" {
-        download_modelscope_files(entry.repo_id, files, entry.save_dir, app).await
-    } else {
-        download_huggingface_files(entry.repo_id, files, entry.save_dir, app).await
-    }
+    download_files(
+        entry.repo_id,
+        files,
+        entry.save_dir,
+        app,
+        &entry.source,
+        Some(entry.id),
+    )
+    .await
 }
 
 fn batch_can_retry(result: &Result<(), String>) -> bool {
@@ -2924,21 +3095,32 @@ fn batch_can_retry(result: &Result<(), String>) -> bool {
 // settlement until the queue and any paused siblings are durable together.
 fn stage_batch_retry(
     active: &mut PersistedQueueEntry,
+    cancel_flags: &HashMap<String, bool>,
     pause_flags: &HashMap<String, bool>,
     queue: &mut Vec<PersistedQueueEntry>,
     persist: impl FnOnce(Vec<PersistedQueueEntry>) -> Result<(), String>,
 ) -> Result<bool, String> {
     for file in &mut active.files {
-        if is_terminal_download_file(file) { continue; }
-        let requested = file.run_id.iter().chain(&file.task_id)
+        if is_terminal_download_file(file) {
+            continue;
+        }
+        let requested = file
+            .run_id
+            .iter()
+            .chain(&file.task_id)
             .any(|key| pause_flags.get(key).copied().unwrap_or(false));
-        if requested || !is_dispatchable(file) {
+        if cleanup_requested(file, cancel_flags, pause_flags) {
+            file.status = Some("cancelled".into());
+            file.error = None;
+        } else if requested || !is_dispatchable(file) {
             file.status = Some("paused".into());
             file.error = None;
         }
     }
     let mut retry = active.clone();
-    retry.files.retain(|file| file.status.as_deref() != Some("paused"));
+    retry
+        .files
+        .retain(|file| !matches!(file.status.as_deref(), Some("paused" | "cancelled")));
     if !retry.files.iter().any(is_dispatchable) {
         return Ok(false);
     }
@@ -2950,9 +3132,15 @@ fn stage_batch_retry(
     }
     let mut snapshot = queue.clone();
     snapshot.insert(0, retry.clone());
-    if retry.files.len() != active.files.len() {
+    if active
+        .files
+        .iter()
+        .any(|file| file.status.as_deref() == Some("paused"))
+    {
         let mut paused = active.clone();
-        paused.files.retain(|file| file.status.as_deref() == Some("paused"));
+        paused
+            .files
+            .retain(|file| file.status.as_deref() == Some("paused"));
         paused.id = uuid::Uuid::new_v4().to_string();
         paused.status = "paused".into();
         snapshot.push(paused);
@@ -3044,7 +3232,19 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                 && entry_for_retry.retries < entry_for_retry.max_retries
             {
                 let delay_ms = 2000u64 * 2u64.pow(entry_for_retry.retries.min(5));
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let state = app.state::<AppState>();
+                let _ = until_stopped(
+                    &state.download_slot_notify,
+                    || {
+                        !state
+                            .download_active_entries
+                            .lock()
+                            .unwrap()
+                            .contains_key(&batch_id)
+                    },
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)),
+                )
+                .await;
 
                 let state = app.state::<AppState>();
                 if state.download_shutting_down.load(Ordering::SeqCst) {
@@ -3067,18 +3267,29 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                         fill_download_queue_slots(app);
                         return;
                     };
-                    let already_paused: HashSet<_> = retry_entry.files.iter()
+                    let already_paused: HashSet<_> = retry_entry
+                        .files
+                        .iter()
                         .filter(|file| file.status.as_deref() == Some("paused"))
-                        .filter_map(|file| file.task_id.clone()).collect();
+                        .filter_map(|file| file.task_id.clone())
+                        .collect();
+                    let cancelled = state.cancel_flags.lock().unwrap().clone();
                     let flags = state.pause_flags.lock().unwrap().clone();
                     let mut queue = state.download_queue.lock().unwrap();
-                    let staged = stage_batch_retry(&mut retry_entry, &flags, &mut queue, |snapshot| {
-                        persist_queue_snapshot(&state, snapshot)
-                    });
+                    let staged = stage_batch_retry(
+                        &mut retry_entry,
+                        &cancelled,
+                        &flags,
+                        &mut queue,
+                        |snapshot| persist_queue_snapshot(&state, snapshot),
+                    );
                     drop(queue);
                     for file in retry_entry.files.iter().filter(|file| {
                         file.status.as_deref() == Some("paused")
-                            && !file.task_id.as_ref().is_some_and(|id| already_paused.contains(id))
+                            && !file
+                                .task_id
+                                .as_ref()
+                                .is_some_and(|id| already_paused.contains(id))
                     }) {
                         build_task_context(file, &retry_entry.repo_id, &retry_entry.source).emit(
                             &app, "download-paused",
@@ -3087,8 +3298,16 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                     }
                     match staged {
                         Ok(true) => {
-                            state.download_active_batches.lock().unwrap().remove(&batch_id);
-                            state.download_active_entries.lock().unwrap().remove(&batch_id);
+                            state
+                                .download_active_batches
+                                .lock()
+                                .unwrap()
+                                .remove(&batch_id);
+                            state
+                                .download_active_entries
+                                .lock()
+                                .unwrap()
+                                .remove(&batch_id);
                             if let Err(error) = update_inflight_state(&state, |inflight| {
                                 inflight.retain(|entry| entry.id != batch_id);
                             }) {
@@ -3105,7 +3324,11 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                                 retry_entry.last_error = Some(message.clone());
                                 result = Err(message);
                             }
-                            state.download_active_entries.lock().unwrap().insert(batch_id.clone(), retry_entry);
+                            state
+                                .download_active_entries
+                                .lock()
+                                .unwrap()
+                                .insert(batch_id.clone(), retry_entry);
                         }
                     }
                     drop(scheduler);
@@ -3115,6 +3338,9 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
 
         {
             let state = app.state::<AppState>();
+            // Serialize terminal persistence with cancellation and retry handoff.
+            // Never publish an old snapshot after cancel-all has detached its owner.
+            let _scheduler = state.download_scheduler_lock.lock().unwrap();
             let latest_entry = state
                 .download_active_entries
                 .lock()
@@ -3314,37 +3540,6 @@ fn clear_inflight_state(state: &AppState) -> Result<(), String> {
     save_inflight_state_unlocked(&[], state)?;
     INFLIGHT_SNAPSHOT_PERSISTED_GENERATION.store(generation, Ordering::Release);
     Ok(())
-}
-
-fn merge_crash_recovered_inflight(
-    queue: &mut Vec<PersistedQueueEntry>,
-    inflight: Vec<PersistedQueueEntry>,
-) {
-    let mut positions = queue
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.id.clone(), index))
-        .collect::<std::collections::HashMap<_, _>>();
-    for mut entry in inflight {
-        // Slot waiters are not independently runnable after the worker dies.
-        for file in &mut entry.files {
-            if file.status.as_deref() == Some("queued") {
-                file.status = Some("paused".into());
-                entry.status = "paused".into();
-            }
-        }
-        normalize_crash_recovered_entry(&mut entry);
-        if let Some(index) = positions.get(&entry.id).copied() {
-            // A crash between committing a retry and clearing its old inflight
-            // snapshot must not resurrect the old run or duplicate paused files.
-            if queue[index].retries <= entry.retries {
-                queue[index] = entry;
-            }
-        } else {
-            positions.insert(entry.id.clone(), queue.len());
-            queue.push(entry);
-        }
-    }
 }
 
 pub(crate) fn restore_runtime_queue_from_disk(
@@ -3589,6 +3784,9 @@ pub async fn enqueue_download_queue(
         ));
     }
     let entry_id = entry.id.clone();
+    if state.download_active_batches.lock().unwrap().contains(&entry_id) {
+        return Err("Download batch ID is still active".into());
+    }
     {
         let mut queue = state.download_queue.lock().unwrap();
         if queue.iter().any(|queued| queued.id == entry_id) {
@@ -4028,11 +4226,13 @@ pub fn flush_download_manager_state(app: &tauri::AppHandle) {
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
         for run_id in active.iter() {
-            cancel.insert(run_id.clone(), true);
-            pause.insert(run_id.clone(), true);
+            if cancel.insert(run_id.clone(), true).is_none() {
+                pause.insert(run_id.clone(), true);
+            }
         }
     }
 
+    state.download_slot_notify.notify_waiters();
     drop(scheduler);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -4846,6 +5046,7 @@ mod audit_remediation_tests {
         })).unwrap();
         prepare_inflight(&mut entry);
         let mut first = build_task_context(&entry.files[0], &entry.repo_id, &entry.source);
+        first.batch_id = Some(entry.id.clone());
         let mut entries = HashMap::from([(entry.id.clone(), entry)]);
         assert_eq!(activate_transfer(&mut entries, &first).as_deref(), Some("batch"));
         assert!(activate_transfer(&mut entries, &first).is_none());
@@ -4869,7 +5070,8 @@ mod audit_remediation_tests {
                 "name":s,"path":s,"file_type":"model","size":42,"task_id":s,
                 "run_id":format!("run-{s}"),"status":s
             })).collect::<Vec<_>>()
-        })).unwrap();
+        }))
+        .unwrap();
         let inflight = active.clone();
         let mut queue = Vec::new();
         let flags = HashMap::from([("run-error".to_string(), true)]);
@@ -4880,7 +5082,12 @@ mod audit_remediation_tests {
             crate::persistence::atomic_write(path, &data, None)
         };
         // A directory is not a replaceable queue file.
-        assert!(stage_batch_retry(&mut active, &flags, &mut queue, |s| persist(&dir, s)).is_err());
+        assert!(
+            stage_batch_retry(&mut active, &HashMap::new(), &flags, &mut queue, |s| {
+                persist(&dir, s)
+            })
+            .is_err()
+        );
         assert!(queue.is_empty());
         assert_eq!(active.retries, 2);
         let mut terminal = active.clone();
@@ -4889,19 +5096,32 @@ mod audit_remediation_tests {
         assert_eq!(terminal.status, "error");
         assert_eq!(terminal.files[1].status.as_deref(), Some("paused"));
         let path = dir.join("queue.json");
-        assert!(stage_batch_retry(&mut active, &flags, &mut queue, |s| persist(&path, s)).unwrap());
+        assert!(
+            stage_batch_retry(&mut active, &HashMap::new(), &flags, &mut queue, |s| {
+                persist(&path, s)
+            })
+            .unwrap()
+        );
         assert_eq!(queue.len(), 1);
         assert!(is_restore_runnable(&queue[0]));
         let pending = pending_download_files(queue[0].files.clone());
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].name, "active");
-        let mut restored: DownloadState = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut restored: DownloadState =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         merge_crash_recovered_inflight(&mut restored.queue, vec![inflight]);
         assert_eq!(restored.queue.len(), 2);
         assert_eq!(restored.queue[0].files.len(), 2);
         assert_eq!(restored.queue[1].status, "paused");
         assert_eq!(restored.queue[1].files.len(), 2);
-        assert!(!stage_batch_retry(&mut restored.queue[1], &flags, &mut queue, |_| panic!()).unwrap());
+        assert!(!stage_batch_retry(
+            &mut restored.queue[1],
+            &HashMap::new(),
+            &flags,
+            &mut queue,
+            |_| panic!()
+        )
+        .unwrap());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
@@ -5489,18 +5709,23 @@ pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Ve
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
         for run_id in &active_run_ids {
-            cancel.insert(run_id.clone(), true);
-            pause.insert(run_id.clone(), true);
+            if cancel.insert(run_id.clone(), true).is_none() {
+                pause.insert(run_id.clone(), true);
+            }
         }
     }
 
+    state.download_slot_notify.notify_waiters();
     let mut affected = Vec::new();
     {
         let mut active_entries = state.download_active_entries.lock().unwrap();
         for entry in active_entries.values_mut() {
             for file in &mut entry.files {
-                if is_dispatchable(file) && file.run_id.as_ref()
-                    .is_some_and(|run_id| active_run_ids.contains(run_id))
+                if is_dispatchable(file)
+                    && file
+                        .run_id
+                        .as_ref()
+                        .is_some_and(|run_id| active_run_ids.contains(run_id))
                 {
                     file.status = Some("pausing".into());
                     if let Some(task_id) = &file.task_id {
@@ -5538,6 +5763,37 @@ pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Ve
     Ok(affected)
 }
 
+fn cancel_all_history(
+    previous: Vec<PersistedQueueEntry>,
+    mut queued: Vec<PersistedQueueEntry>,
+    active: &[PersistedQueueEntry],
+) -> Vec<PersistedQueueEntry> {
+    queued.extend_from_slice(active);
+    let mut history = merge_download_snapshot(previous, queued);
+    retain_cancel_all_terminal_entries(&mut history);
+    history
+}
+
+fn detach_cancelled_batches(
+    entries: &mut HashMap<String, PersistedQueueEntry>,
+    transfers: &HashSet<String>,
+    cancel: &mut HashMap<String, bool>,
+    pause: &mut HashMap<String, bool>,
+) {
+    // A paused sibling or a batch in backoff has no live network transfer.
+    // Invalidate even those runs before a waiting worker can acquire its slot.
+    let runs = entries
+        .values()
+        .flat_map(|entry| &entry.files)
+        .filter(|file| should_cancel(file))
+        .filter_map(|file| file.run_id.as_ref());
+    for run in transfers.iter().chain(runs) {
+        pause.remove(run);
+        cancel.insert(run.clone(), true);
+    }
+    entries.clear();
+}
+
 pub async fn cancel_all_downloads(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
@@ -5546,46 +5802,40 @@ pub async fn cancel_all_downloads(
         .download_scheduler_lock
         .lock()
         .map_err(|_| "download scheduler lock is poisoned".to_string())?;
-    let mut affected_entries: Vec<PersistedQueueEntry> = load_download_state(&state)?;
-    let active_entries: Vec<PersistedQueueEntry> = {
-        let entries = state.download_active_entries.lock().unwrap();
-        entries.values().cloned().collect()
-    };
-    affected_entries.extend(active_entries.clone());
-    affected_entries.extend(state.download_queue.lock().unwrap().clone());
-    let active_run_ids = state
-        .active_downloads
+    let previous = load_download_state(&state)?;
+    let queued = state.download_queue.lock().unwrap().clone();
+    let active_entries: Vec<_> = state
+        .download_active_entries
         .lock()
         .unwrap()
-        .iter()
+        .values()
         .cloned()
-        .collect::<Vec<_>>();
+        .collect();
+    let active_run_ids = state.active_downloads.lock().unwrap().clone();
+    let mut affected_entries = previous.clone();
+    affected_entries.extend(active_entries.clone());
+    affected_entries.extend(queued.clone());
+
+    let history = cancel_all_history(previous.clone(), queued, &active_entries);
+    for entry in &active_entries {
+        register_completed_download_artifacts(&state, entry)?;
+    }
+    save_download_state(&history, &state)?;
+    // Clear the inflight file while excluding new snapshots. Older scheduled
+    // snapshots cannot overwrite clear_inflight_state's generation.
     {
-        let ids = scheduled_run_ids(&state);
+        let mut active = state.download_active_entries.lock().unwrap();
+        if let Err(error) = clear_inflight_state(&state) {
+            save_download_state(&previous, &state)
+                .map_err(|rollback| format!("{error}; failed to restore queue: {rollback}"))?;
+            return Err(error);
+        }
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
-        for run_id in ids {
-            pause.remove(&run_id);
-            cancel.insert(run_id, true);
-        }
+        detach_cancelled_batches(&mut active, &active_run_ids, &mut cancel, &mut pause);
     }
-    let previous_runtime = {
-        let mut queue = state.download_queue.lock().unwrap();
-        let previous = queue.clone();
-        queue.clear();
-        previous
-    };
-    if let Err(error) = persist_manager_queue(&state) {
-        *state.download_queue.lock().unwrap() = previous_runtime;
-        return Err(error);
-    }
-    update_download_state(&state, |persisted| {
-        retain_cancel_all_terminal_entries(persisted);
-        Ok(())
-    })?;
-    update_inflight_state(&state, |inflight| {
-        inflight.clear();
-    })?;
+    state.download_queue.lock().unwrap().clear();
+    state.download_slot_notify.notify_waiters();
 
     let base_dir = state
         .config_dir
@@ -5648,7 +5898,7 @@ pub async fn cancel_all_downloads(
         }
     }
     for entry in active_entries {
-        for file in entry.files {
+        for file in entry.files.into_iter().filter(should_cancel) {
             let _ = app.emit(
                 "download-cancelled",
                 serde_json::json!({

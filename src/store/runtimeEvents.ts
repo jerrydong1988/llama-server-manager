@@ -92,6 +92,11 @@ function applyDownloadPatch(
   if (!taskId) return undefined
 
   const prev = state.downloadTasks[taskId]
+  // Older hosts may emit cancel-all for every sibling. Preserve final results
+  // and ignore in-flight notifications that arrive after a run was cancelled.
+  if (prev?.status === 'completed') return undefined
+  if (prev?.status === 'error' && patch.status === 'cancelled') return undefined
+  if (prev?.status === 'cancelled' && patch.status !== 'completed') return undefined
   const now = Date.now()
   const next: DownloadProgress = {
     ...(prev || {}),
@@ -465,6 +470,7 @@ export function registerGlobalStoreListeners(
       total: event.payload.total ?? 0,
       speed: 0,
       remoteChanged: false,
+      error: undefined,
     })
     if (!applied) return
 
