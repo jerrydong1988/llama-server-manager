@@ -8,6 +8,7 @@ import { Button, EmptyPanel, SelectInput, StatusBadge, TextInput } from '../ui'
 import TargetOptions from './TargetOptions'
 import {
   routeAvailabilityView,
+  routeNumberBounds,
   type ProxyRoute,
   type ProxyTarget,
   type RouteAvailability,
@@ -119,7 +120,7 @@ export default function RoutesWorkspace({
                           {targetNames.get(route.targetInstanceId) ||
                             (route.targetInstanceId ? l.routeTargetMissingShort : '—')}
                         </td>
-                        <td className="router-route-optional tabular-nums">{route.priority}</td>
+                        <td className="router-route-optional tabular-nums">{Number.isFinite(route.priority) ? route.priority : '—'}</td>
                         <td>
                           <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
                           {test && (
@@ -224,15 +225,13 @@ export default function RoutesWorkspace({
                     <span className="router-label">{title}</span>
                     <TextInput
                       type="number"
-                      min={field === 'weight' ? 1 : field === 'priority' ? undefined : 0}
-                      value={selected[field]}
-                      onChange={(e) => {
-                        const n = Number(e.target.value) || 0
-                        onUpdate(selected.id, {
-                          [field]: field === 'priority' ? n : Math.max(field === 'weight' ? 1 : 0, n),
-                        })
-                      }}
+                      min={routeNumberBounds[field][0]}
+                      max={routeNumberBounds[field][1]}
+                      value={Number.isNaN(selected[field]) ? '' : selected[field]}
+                      aria-invalid={!!issue?.[field]}
+                      onChange={(e) => onUpdate(selected.id, { [field]: e.target.valueAsNumber })}
                     />
+                    {issue?.[field] && <span role="alert" className="text-ui-danger">{issue[field]}</span>}
                   </label>
                 ))}
               </div>

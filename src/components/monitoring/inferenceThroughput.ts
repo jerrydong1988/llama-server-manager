@@ -137,7 +137,7 @@ export function activityBands(prefill: PhasePoint[], decode: PhasePoint[], start
 const tokenSpeed = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 export function rateNumber(value?: number | null): string {
-  return value != null && Number.isFinite(value) && value >= 0 ? tokenSpeed.format(value) : '—'
+  return value != null && Number.isFinite(value) && value >= 0 ? tokenSpeed.format(value === 0 ? 0 : value) : '—'
 }
 
 export function formatInferenceRate(rate: InferenceRate): string {

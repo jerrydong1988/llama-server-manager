@@ -1,5 +1,5 @@
 import { invokeApp as invoke } from '../lib/ipc'
-import { mergeRestoredDownloadTask } from './downloadMerge'
+import { mergeRestoredDownloadTask, queueChanged, readCurrentQueue } from './downloadMerge'
 import type { AppStoreGet, AppStoreSet } from './helpers'
 import type { AppState, DownloadManagerSnapshot, DownloadProgress, MsFileEntry, PersistedQueueEntry } from './types'
 import { pathsEqual } from '../utils/path'
@@ -88,6 +88,42 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
   | 'redownloadFile'
   | 'moveQueueEntry'
 > {
+  // Serialize moves without delaying enqueue or removal. The backend only
+  // reorders still-waiting batches, never overwrites membership from this list.
+  let pendingOrder = Promise.resolve()
+  const refreshQueue = () => readCurrentQueue(
+    () => invoke<DownloadManagerSnapshot>('get_download_manager_snapshot'),
+    snapshot => get().restoreDownloadQueue(snapshot.queue),
+  )
+  const persistOrder = (move?: { id: string; direction: 'up' | 'down' }) => {
+    pendingOrder = pendingOrder.then(async () => {
+      const entries = [...get().downloadQueue]
+      const from = move ? entries.findIndex(entry => entry.id === move.id) : -1
+      const to = move?.direction === 'up' ? from - 1 : from + 1
+      if (move && (from < 0 || !entries[to])) return
+      const neighbor = entries[to]?.id
+      if (move) [entries[from], entries[to]] = [entries[to], entries[from]]
+      const queue = entries.map(entry => toPersistedQueueEntry(entry))
+      try {
+        await invoke('persist_download_queue', { queue })
+        queueChanged()
+        if (!move) return
+        // A concurrent admission, removal or external enqueue may already
+        // have changed this list. Never put the submitted snapshot back.
+        set(state => {
+          const next = [...state.downloadQueue]
+          const a = next.findIndex(entry => entry.id === move.id)
+          const b = next.findIndex(entry => entry.id === neighbor)
+          if (a < 0 || b < 0 || (a < b) !== (from < to)) return {}
+          ;[next[a], next[b]] = [next[b], next[a]]
+          return { downloadQueue: next }
+        })
+      } catch (error) {
+        get().addRuntimeWarning('download queue persistence failed: ' + errorMessage(error))
+      }
+    })
+    return pendingOrder
+  }
   return {
     setDownloadTasks: (tasks) => set({ downloadTasks: tasks }),
     addToDownloadQueue: async (entry) => {
@@ -157,6 +193,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       }))
       try {
         await invoke('enqueue_download_queue', { entry: toPersistedQueueEntry(queuedEntry) })
+        queueChanged()
       } catch (error) {
         set(current => {
           const restored = { ...current.downloadTasks }
@@ -174,9 +211,34 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       return true
     },
     removeFromDownloadQueue: async (id) => {
+      const batch = get().downloadQueue.find(entry => entry.id === id)
+      if (!batch) return
+      const expected = batch.files.flatMap(file => file.task_id ? [{
+        taskId: file.task_id, runId: file.run_id ?? '', version: file.version ?? 0,
+      }] : [])
       try {
-        await invoke('remove_download_queue_entry', { id })
-        set((state) => ({ downloadQueue: state.downloadQueue.filter((entry) => entry.id !== id) }))
+        const removed = await invoke<ResumeDownloadTaskResult[]>('remove_download_queue_entry', { id, expected })
+        if (!removed.length) return
+        queueChanged()
+        const confirmed = new Map(removed.map(run => [run.taskId, run]))
+        set(state => {
+          const tasks = { ...state.downloadTasks }
+          for (const { taskId, runId, version } of removed) {
+            const task = tasks[taskId]
+            if (task?.status === 'queued' && (task.runId ?? '') === runId && (task.version ?? 0) === version) {
+              delete tasks[taskId]
+            }
+          }
+          const queue = state.downloadQueue.flatMap(entry => {
+            if (entry.id !== id) return [entry]
+            const files = entry.files.filter(file => {
+              const run = file.task_id && confirmed.get(file.task_id)
+              return !run || run.runId !== (file.run_id ?? '') || run.version !== (file.version ?? 0)
+            })
+            return files.length ? [{ ...entry, files }] : []
+          })
+          return { downloadTasks: tasks, downloadQueue: queue }
+        })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         get().addRuntimeWarning(`download queue removal failed: ${message}`)
@@ -255,8 +317,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         })
         // The backend chooses the new run identity. Its first/terminal event
         // may precede that identity's reply, so reconcile an authoritative snapshot.
-        const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-        get().restoreDownloadQueue(snapshot.queue)
+        queueChanged()
+        await refreshQueue()
       } catch (error) {
         console.error(error)
         get().addRuntimeWarning(`download resume failed: ${errorMessage(error)}`)
@@ -280,10 +342,14 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
             addedAt: entry.added_at,
           })
         }
-        if (['queued', 'active'].includes(entry.status)) {
-          const pendingFiles = entry.files.filter(file => !['completed', 'cancelled', 'error', 'paused'].includes(
-            (file.task_id ? tasks[file.task_id]?.status : file.status) || '',
-          ))
+        // Once admitted, the scheduler owns the whole batch, including
+        // individual files still waiting on a transfer slot.
+        if (entry.status === 'queued' || entry.status === '') {
+          const pendingFiles = entry.files.filter(file => {
+            const task = file.task_id ? tasks[file.task_id] : undefined
+            return !!task && task.status === 'queued' && (task.runId ?? '') === (file.run_id ?? '')
+              && (task.version ?? 0) === (file.version ?? 0)
+          })
           if (pendingFiles.length > 0) {
             restoredQueue.push({
               id: entry.id,
@@ -298,53 +364,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       }
       set({ downloadTasks: tasks, downloadQueue: restoredQueue })
     },
-    persistQueue: async () => {
-      const { downloadQueue, downloadTasks } = get()
-      const queue = downloadQueue.map((entry) => {
-        const files = entry.files.map((file) => {
-          const taskId = file.task_id
-          const task = taskId ? downloadTasks[taskId] : undefined
-          return {
-            ...file,
-            path: task?.remotePath || taskRemotePath(file),
-            file_type: task?.fileType || file.file_type,
-            task_id: taskId,
-            run_id: task?.runId || file.run_id,
-            downloaded: task?.downloaded ?? file.downloaded ?? 0,
-            version: task?.version ?? file.version ?? 0,
-            status: task?.status ?? file.status ?? 'queued',
-            error: task?.error ?? file.error,
-          }
-        })
-        const statuses = files.map((file) => (file.task_id ? downloadTasks[file.task_id]?.status : undefined))
-        const status = statuses.includes('active')
-          ? 'active'
-          : statuses.includes('error')
-            ? 'error'
-            : statuses.includes('paused')
-              ? 'paused'
-              : statuses.every((item) => item === 'completed')
-                ? 'completed'
-                : 'queued'
-
-        return {
-          id: entry.id,
-          repo_id: entry.repoId,
-          source: entry.source,
-          files,
-          save_dir: entry.saveDir,
-          added_at: entry.addedAt,
-          status,
-        }
-      })
-
-      try {
-        await invoke('persist_download_queue', { queue })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        get().addRuntimeWarning(`download queue persistence failed: ${message}`)
-      }
-    },
+    persistQueue: () => persistOrder(),
     resumeAllDownloads: async () => {
       let identities: Array<{ taskId: string; runId: string; version: number }> = []
       try {
@@ -373,8 +393,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       }
       set({ downloadTasks: tasks })
       try {
-        const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-        get().restoreDownloadQueue(snapshot.queue)
+        queueChanged()
+        await refreshQueue()
       } catch (error) {
         get().addRuntimeWarning(`download resume synchronization failed: ${errorMessage(error)}`)
       }
@@ -395,7 +415,11 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
           tasks[id] = { ...tasks[id], status: tasks[id].status === 'active' ? 'pausing' : 'paused' }
         }
       }
-      set({ downloadTasks: tasks })
+      const downloadQueue = get().downloadQueue.flatMap(entry => {
+        const files = entry.files.filter(file => file.task_id && tasks[file.task_id]?.status === 'queued')
+        return files.length ? [{ ...entry, files }] : []
+      })
+      set({ downloadTasks: tasks, downloadQueue })
     },
     cancelAllDownloads: async () => {
       try {
@@ -488,17 +512,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       })
     },
     moveQueueEntry: (id, direction) => {
-      const state = get()
-      const index = state.downloadQueue.findIndex((entry) => entry.id === id)
-      if (index < 0) return
-
-      const target = direction === 'up' ? index - 1 : index + 1
-      if (target < 0 || target >= state.downloadQueue.length) return
-
-      const next = [...state.downloadQueue]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      set({ downloadQueue: next })
-      get().persistQueue()
+      void persistOrder({ id, direction })
     },
   }
 }

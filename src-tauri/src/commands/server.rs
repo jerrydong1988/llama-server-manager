@@ -5684,14 +5684,23 @@ fn read_log_tail_from_file(
     Ok((lines, offset.saturating_add(complete_end as u64)))
 }
 
-fn emit_log_batches(app: &tauri::AppHandle, instance_id: &str, lines: &[String]) {
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerLogBatch<'a> {
+    instance_id: &'a str,
+    lines: &'a [String],
+    replayed: bool,
+}
+
+fn emit_log_batches(app: &tauri::AppHandle, instance_id: &str, lines: &[String], replayed: bool) {
     for chunk in lines.chunks(LOG_EVENT_BATCH_SIZE) {
         let _ = app.emit(
             "server-log-batch",
-            serde_json::json!({
-                "instanceId": instance_id,
-                "lines": chunk,
-            }),
+            ServerLogBatch {
+                instance_id,
+                lines: chunk,
+                replayed,
+            },
         );
     }
 }
@@ -5722,7 +5731,7 @@ fn tail_log_file_read_only(
                 .filter(|line| !line.trim().is_empty())
                 .map(|line| format!("{line}\n"))
                 .collect::<Vec<_>>();
-            emit_log_batches(&app, instance_id, &replay_lines);
+            emit_log_batches(&app, instance_id, &replay_lines, true);
         }
     }
 
@@ -5753,14 +5762,14 @@ fn tail_log_file_read_only(
                 .filter(|line| !line.trim().is_empty())
                 .map(|line| format!("{line}\n"))
                 .collect::<Vec<_>>();
-            emit_log_batches(&app, instance_id, &lines);
+            emit_log_batches(&app, instance_id, &lines, false);
         }
 
         if !still_running {
             if !pending.is_empty() {
                 let line = String::from_utf8_lossy(&pending).trim().to_string();
                 if !line.is_empty() {
-                    emit_log_batches(&app, instance_id, &[format!("{line}\n")]);
+                    emit_log_batches(&app, instance_id, &[format!("{line}\n")], false);
                 }
             }
             break;
@@ -5871,7 +5880,9 @@ fn tail_log_file(
                 .filter(|line| !line.trim().is_empty())
                 .map(|line| format!("{line}\n"))
                 .collect::<Vec<_>>();
-            emit_log_batches(&app, instance_id, &replay_lines);
+            // A new writer truncates the file before spawning the engine.
+            // Its first batch contains live startup messages, including failures.
+            emit_log_batches(&app, instance_id, &replay_lines, log_writer.is_none());
             for line in &lines {
                 if line.trim().is_empty() {
                     continue;
@@ -5950,7 +5961,7 @@ fn tail_log_file(
                     record_completed(&last_completed, &mut last_recorded_task_id);
                 }
             }
-            emit_log_batches(&app, instance_id, &log_lines);
+            emit_log_batches(&app, instance_id, &log_lines, false);
             if perf_changed {
                 tasks.retain(|_, t| !t.completed);
                 emit_perf(&app, &tasks, &last_completed);
@@ -5969,7 +5980,7 @@ fn tail_log_file(
             if !pending.is_empty() {
                 let text = String::from_utf8_lossy(&pending).trim().to_string();
                 if !text.is_empty() {
-                    emit_log_batches(&app, instance_id, &[format!("{text}\n")]);
+                    emit_log_batches(&app, instance_id, &[format!("{text}\n")], false);
                     observe_inference_line(&parser, &text, instance_id, telemetry_session_id.as_deref());
                     if parse_perf_line(&parser, &text, &mut tasks, &mut last_completed) {
                         record_completed(&last_completed, &mut last_recorded_task_id);
@@ -8191,6 +8202,22 @@ mod perf_parser_tests {
         assert_eq!(chunk.bytes, b"new-line-1111111111\n");
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn log_batches_distinguish_replayed_lines_from_startup_output() {
+        let lines = [String::from("E load failed")];
+        for replayed in [true, false] {
+            let payload = serde_json::to_value(super::ServerLogBatch {
+                instance_id: "engine",
+                lines: &lines,
+                replayed,
+            })
+            .unwrap();
+            assert_eq!(payload["instanceId"], "engine");
+            assert_eq!(payload["lines"][0], lines[0]);
+            assert_eq!(payload["replayed"], replayed);
+        }
     }
 
     #[test]

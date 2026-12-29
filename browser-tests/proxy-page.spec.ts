@@ -41,6 +41,21 @@ test('route switches expose current state and saving refreshes runtime health', 
   await expect(healthyMetric.getByRole('definition')).toHaveText('1/1')
 
   await routeSection.getByRole('button', { name: '添加路由' }).click()
+  const priority = routeSection.getByRole('spinbutton', { name: '优先级' })
+  await priority.selectText()
+  await priority.pressSequentially('-1')
+  await expect(priority).toHaveValue('-1')
+  await priority.fill('2147483648')
+  await expect(routeSection.getByText(/优先级必须/)).toBeVisible()
+  await priority.fill('-1')
+  for (const [name, invalid, valid] of [['权重', '1.5', '1'], ['目标并发', '100001', '0']] as const) {
+    const input = routeSection.getByRole('spinbutton', { name })
+    await input.fill(invalid)
+    await expect(input).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.getByTestId('proxy-header-save')).toBeDisabled()
+    await input.fill(valid)
+    await expect(input).toHaveAttribute('aria-invalid', 'false')
+  }
   const routeSwitch = routeSection.getByRole('switch', { name: '路由启用状态' })
   await expect(routeSwitch).toBeChecked()
   await expect(routeSection.getByText('已启用', { exact: true })).toBeVisible()
@@ -71,6 +86,7 @@ test('route switches expose current state and saving refreshes runtime health', 
     return payload?.config?.routes?.[0]
   })
   expect(savedRoute).toMatchObject({
+    priority: -1,
     enabled: true,
     weight: 1,
     max_concurrent_requests: 0,

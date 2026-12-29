@@ -14,8 +14,8 @@ export function RecentActivity() {
   const instances = useAppStore(s => s.instances)
   const navigate = useAppStore(s => s.setActiveTab)
   const names = new Map(instances.map(item => [item.id, item.name]))
-  const recent = logs.filter(entry => names.has(entry.instanceId))
-    .sort((a, b) => b.timestamp - a.timestamp).slice(0, 4)
+  const recent = logs.filter(entry => !entry.replayed && names.has(entry.instanceId))
+    .slice(-4).reverse()
   return <Surface as="section" className="dashboard-activity">
     <header>
       <h2>{copy.activity}</h2>

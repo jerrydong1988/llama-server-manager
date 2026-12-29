@@ -5,7 +5,7 @@ import { ensureManagedPublicModelAlias, normalizeInstanceConfig } from '../model
 import { migrateParameterIntent } from '../parameterIntent'
 import { dedupePaths, pathBasename, pathComparisonKey } from '../utils/path'
 import { resolveHydratedHealth } from './bootstrapHealth'
-import { restoredDownloadStatus, restoredDownloadTimestamp } from './downloadMerge'
+import { readCurrentQueue, restoredDownloadStatus, restoredDownloadTimestamp } from './downloadMerge'
 import type { AppStoreGet, AppStoreSet } from './helpers'
 import { synchronizeInstanceSummary } from './instanceSummary'
 import type {
@@ -167,6 +167,10 @@ function hydrateDownloadTasksFromSnapshot(
       const source = entry.source as 'modelscope' | 'huggingface'
       const saveDir = entry.save_dir || 'models'
       for (const file of entry.files) {
+        // Restore assigns identities to legacy waiting entries. Hydrating an
+        // earlier anonymous copy would leave an unremovable duplicate.
+        if ((!entry.status || entry.status === 'queued') && (!file.task_id || !file.run_id)
+          && restoredDownloadStatus(file.status ?? undefined, entry.status) === 'queued') continue
         const taskId = file.task_id || crypto.randomUUID()
         if (existing[taskId]) continue
 
@@ -274,27 +278,18 @@ async function processConfig(
     })
   }
 
-  invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-    .then((snapshot) => {
-      if (snapshot) {
-        hydrateDownloadTasksFromSnapshot(snapshot, get, set)
-      }
-    })
-    .catch((error) => {
-      get().addRuntimeWarning(`download snapshot failed: ${errorMessage(error)}`)
-    })
+  const snapshot = () => invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
+  readCurrentQueue(snapshot, value => {
+    if (value) hydrateDownloadTasksFromSnapshot(value, get, set)
+  }).catch(error => get().addRuntimeWarning(`download snapshot failed: ${errorMessage(error)}`))
 
-  invoke<PersistedQueueEntry[]>('restore_download_queue', {})
-    .then((queue) => {
-      if (queue?.length > 0) {
-        startTransition(() => {
-          get().restoreDownloadQueue(queue)
-        })
-      }
-    })
-    .catch((error) => {
-      get().addRuntimeWarning(`download queue restore failed: ${errorMessage(error)}`)
-    })
+  readCurrentQueue(
+    () => invoke<PersistedQueueEntry[]>('restore_download_queue', {}),
+    queue => {
+      if (queue?.length) startTransition(() => get().restoreDownloadQueue(queue))
+    },
+    async () => (await snapshot()).queue,
+  ).catch(error => get().addRuntimeWarning(`download queue restore failed: ${errorMessage(error)}`))
 
   invoke<ModelInfo[]>('scan_models', { paths: global.model_dirs || [] })
     .then((models) => {

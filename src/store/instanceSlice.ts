@@ -19,15 +19,20 @@ import { beginOperationTiming, type OperationOutcome } from '../operationTiming'
 const MAX_LOG_ENTRIES = 1000
 const MAX_RECENT_LOG_ENTRIES = 2000
 
+// A large replay from a restored instance must not evict current events
+// from other instances before their alert window has elapsed.
+const logOrder = (left: LogEntry, right: LogEntry) =>
+  Number(!!right.replayed) - Number(!!left.replayed) || left.timestamp - right.timestamp
+
 const mergeRecentLogs = (existing: LogEntry[], incoming: LogEntry[]) => {
   const sortedIncoming = incoming.length > 1
-    ? [...incoming].sort((left, right) => left.timestamp - right.timestamp)
+    ? [...incoming].sort(logOrder)
     : incoming
   const merged: LogEntry[] = []
   let existingIndex = 0
   let incomingIndex = 0
   while (existingIndex < existing.length && incomingIndex < sortedIncoming.length) {
-    if (existing[existingIndex].timestamp <= sortedIncoming[incomingIndex].timestamp) {
+    if (logOrder(existing[existingIndex], sortedIncoming[incomingIndex]) <= 0) {
       merged.push(existing[existingIndex++])
     } else {
       merged.push(sortedIncoming[incomingIndex++])

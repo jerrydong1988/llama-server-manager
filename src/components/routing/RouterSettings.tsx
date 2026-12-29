@@ -5,7 +5,7 @@ import { getProxyLabels } from '../../i18n/pageLabels'
 import { getRouterManagementLabels } from '../../i18n/routerManagement'
 import { getRoutingWorkspaceLabels } from '../../i18n/routingWorkspace'
 import { Button, SelectInput, TextInput } from '../ui'
-import type { NumericProxyConfigKey, ProxyConfig, ProxyTarget, RuntimeServiceView } from './model'
+import { routerSettingBounds, type NumericProxyConfigKey, type ProxyConfig, type ProxyTarget, type RuntimeServiceView } from './model'
 import TargetOptions from './TargetOptions'
 
 function Group({
@@ -35,6 +35,7 @@ function Group({
 type Props = {
   config: ProxyConfig
   draft: ProxyConfig
+  invalid: ReadonlySet<NumericProxyConfigKey | 'port'>
   targets: ProxyTarget[]
   endpoint: string
   requiresLoopback: boolean
@@ -48,6 +49,7 @@ type Props = {
 export default function RouterSettings({
   config,
   draft,
+  invalid,
   targets,
   endpoint,
   requiresLoopback,
@@ -58,7 +60,7 @@ export default function RouterSettings({
   onChange,
   onStopRuntime,
 }: Props) {
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const l = getProxyLabels(lang),
     w = getRoutingWorkspaceLabels(lang),
     m = getRouterManagementLabels(lang)
@@ -69,18 +71,41 @@ export default function RouterSettings({
     leastBusy: l.leastBusy,
     weighted: l.weighted,
   }
-  const fields: Array<[NumericProxyConfigKey, string, number]> = [
-    ['maxConcurrentRequests', l.maxConcurrentRequests, 1],
-    ['requestsPerMinute', l.requestsPerMinute, 0],
-    ['queueTimeoutMs', l.queueTimeout, 10],
-    ['connectTimeoutMs', l.connectTimeout, 100],
-    ['timeoutMs', l.timeout, 1000],
-    ['streamingIdleTimeoutMs', l.streamingIdleTimeout, 1000],
-    ['healthCheckIntervalMs', l.healthCheckInterval, 1000],
-    ['healthCheckTimeoutMs', l.healthCheckTimeout, 250],
-    ['unhealthyThreshold', l.unhealthyThreshold, 1],
-    ['recoveryCooldownMs', l.recoveryCooldown, 1000],
+  const bounds = routerSettingBounds(draft)
+  const fields: Array<[NumericProxyConfigKey, string]> = [
+    ['maxConcurrentRequests', l.maxConcurrentRequests],
+    ['requestsPerMinute', l.requestsPerMinute],
+    ['queueTimeoutMs', l.queueTimeout],
+    ['connectTimeoutMs', l.connectTimeout],
+    ['timeoutMs', l.timeout],
+    ['streamingIdleTimeoutMs', l.streamingIdleTimeout],
+    ['healthCheckIntervalMs', l.healthCheckInterval],
+    ['healthCheckTimeoutMs', l.healthCheckTimeout],
+    ['unhealthyThreshold', l.unhealthyThreshold],
+    ['recoveryCooldownMs', l.recoveryCooldown],
   ]
+  function numberField(key: NumericProxyConfigKey | 'port', title: string) {
+    const [min, max] = bounds[key]
+    const errorId = `router-${key}-error`
+    return (
+      <label key={key}>
+        <span className="router-label">{title}</span>
+        <TextInput
+          type="number" step={1} min={min} max={max} required
+          aria-label={title}
+          aria-invalid={invalid.has(key)}
+          aria-describedby={invalid.has(key) ? errorId : undefined}
+          value={Number.isNaN(draft[key]) ? '' : draft[key]}
+          onChange={(e) => onChange({ [key]: e.target.valueAsNumber })}
+        />
+        {invalid.has(key) && (
+          <span id={errorId} role="alert" className="text-xs text-ui-danger">
+            {key === 'port' ? t.instanceWorkspace.invalidPort : w.integerRange(min, max)}
+          </span>
+        )}
+      </label>
+    )
+  }
   return (
     <section aria-labelledby="router-settings-title">
       <header className="router-section-header">
@@ -93,16 +118,7 @@ export default function RouterSettings({
               <span className="router-label">{l.host}</span>
               <TextInput value={draft.host} onChange={(e) => onChange({ host: e.target.value })} />
             </label>
-            <label>
-              <span className="router-label">{l.port}</span>
-              <TextInput
-                type="number"
-                min={1}
-                max={65535}
-                value={draft.port}
-                onChange={(e) => onChange({ port: Math.max(1, Math.min(65535, Number(e.target.value) || 11435)) })}
-              />
-            </label>
+            {numberField('port', l.port)}
           </div>
           {requiresLoopback && (
             <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">
@@ -189,22 +205,12 @@ export default function RouterSettings({
         </Group>
         <Group
           title={w.traffic}
-          summary={`${l.maxConcurrentRequests} · ${draft.maxConcurrentRequests}`}
+          summary={`${l.maxConcurrentRequests} · ${Number.isFinite(draft.maxConcurrentRequests) ? draft.maxConcurrentRequests : '—'}`}
           icon={<Activity size={16} />}
         >
           <p className="router-hint">{l.resilienceHint}</p>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {fields.map(([key, title, min]) => (
-              <label key={key}>
-                <span className="router-label">{title}</span>
-                <TextInput
-                  type="number"
-                  min={min}
-                  value={draft[key]}
-                  onChange={(e) => onChange({ [key]: Math.max(min, Number(e.target.value) || min) })}
-                />
-              </label>
-            ))}
+            {fields.map(([key, title]) => numberField(key, title))}
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input

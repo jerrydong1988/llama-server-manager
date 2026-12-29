@@ -48,7 +48,8 @@ export function useInstanceSelection(instances: Instance[], defaultEngineId: str
     if (selectedId !== resolvedId) updateInstanceListView({ selectedId: resolvedId })
   }, [filteredInstances, guidedInstance, hydrated, instances, resolvedId, selectedId, matches, search, statusFilter, engineFilter])
 
-  const setSelectedInstanceId = useCallback((id: string) => {
+  const setSelectedInstanceId = useCallback((id: string, reveal = false) => {
+    if (reveal) restoreId.current = id
     updateInstanceListView({ selectedId: id })
     useGuideTourStore.getState().selectInstance(id)
   }, [])

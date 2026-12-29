@@ -51,6 +51,7 @@ export const enUS = {
   },
   engineMgr: {
     scan: 'Scan Engines', addDir: 'Add Engine Directory',
+    noMatchingEngines: 'No matching engines. Clear the search or filters.',
     noEngines: 'No engines found. Click "Add Engine Directory" to select a parent folder containing llama-server. Subdirectories will be auto-scanned.',
     defaultEngine: 'Default Engine', setDefault: 'Set as Default',
     remove: 'Remove', removeConfirm: 'Remove this engine from the list? Files will not be deleted.', removeDirConfirm: 'Remove this directory from scan list? Files will not be deleted.',
@@ -528,7 +529,7 @@ paused: 'Paused', scrollToBottom: 'Latest', following: 'Live', entries: 'entries
     instances: 'instances', running: 'running', runningTitle: 'Running', stoppedTitle: 'Stopped',
     errored: 'Errored', autoStart: 'Auto Start', all: 'All', offline: 'Offline', healthy: 'Healthy',
     pending: 'Pending', checkingPort: 'Checking port...', portAvailable: 'Port is available',
-    portInUse: 'Port is already in use', portCheckFailed: 'Port check failed. Please try again.',
+    portInUse: 'Port is already in use', invalidPort: 'Enter an integer port from 1 to 65535', portCheckFailed: 'Port check failed. Please try again.',
     noEnginePrefix: 'No engine detected yet. Please open',
     noEngineSuffix: 'and add a llama-server installation.',
     searchPlaceholder: 'Search instances, model, engine, port...', allEngines: 'All Engines',

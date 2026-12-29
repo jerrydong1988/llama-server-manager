@@ -3,6 +3,10 @@ export function getRoutingWorkspaceLabels(lang: string) {
   return {
     routes: zh ? '路由与实例' : 'Routes & instances',
     settings: zh ? '路由设置' : 'Router settings',
+    invalidSettings: zh ? '请检查路由设置中的端口和数值范围。' : 'Check the port and numeric ranges in Router settings.',
+    integerRange: (min: number, max: number) => zh
+      ? `请输入 ${min} 到 ${max} 之间的整数。`
+      : `Enter an integer from ${min} to ${max}.`,
     service: zh ? '路由服务' : 'Router service',
     targets: zh ? '目标实例' : 'Target instances',
     routeHelp: zh ? '路由匹配说明' : 'How routing works',

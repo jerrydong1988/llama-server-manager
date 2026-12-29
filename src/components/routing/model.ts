@@ -68,6 +68,33 @@ export type NumericProxyConfigKey = 'connectTimeoutMs' | 'timeoutMs' | 'streamin
   | 'healthCheckIntervalMs' | 'healthCheckTimeoutMs' | 'unhealthyThreshold'
   | 'recoveryCooldownMs' | 'maxConcurrentRequests' | 'queueTimeoutMs' | 'requestsPerMinute'
 
+// Match the normalization limits in commands/proxy.rs, including the dependent health timeout.
+export function routerSettingBounds(draft: ProxyConfig): Record<NumericProxyConfigKey | 'port', [number, number]> {
+  const interval = draft.healthCheckIntervalMs
+  const validInterval = Number.isInteger(interval) && interval >= 1000 && interval <= 300000
+  return {
+    port: [1, 65535],
+    maxConcurrentRequests: [1, 100000],
+    requestsPerMinute: [0, 10000000],
+    queueTimeoutMs: [10, 300000],
+    connectTimeoutMs: [100, 60000],
+    timeoutMs: [1000, 86400000],
+    streamingIdleTimeoutMs: [1000, 86400000],
+    healthCheckIntervalMs: [1000, 300000],
+    healthCheckTimeoutMs: [250, validInterval ? interval : 300000],
+    unhealthyThreshold: [1, 100],
+    recoveryCooldownMs: [1000, 3600000],
+  }
+}
+
+export function invalidRouterSettings(draft: ProxyConfig) {
+  const bounds = routerSettingBounds(draft)
+  return new Set((Object.keys(bounds) as (keyof typeof bounds)[]).filter(key => {
+    const [min, max] = bounds[key]
+    return !Number.isInteger(draft[key]) || draft[key] < min || draft[key] > max
+  }))
+}
+
 export type RuntimeServiceView = {
   servicePid: number
   serviceVersion: string
@@ -86,7 +113,16 @@ export type ProxyTarget = {
   source: 'proxy' | 'instances'
 }
 
+export const routeNumberBounds = {
+  priority: [-2147483648, 2147483647],
+  weight: [1, 1000],
+  maxConcurrentRequests: [0, 100000],
+} as const
+
 export type RouteIssue = {
+  weight?: string
+  maxConcurrentRequests?: string
+  priority?: string
   modelAlias?: string
   targetInstanceId?: string
 }

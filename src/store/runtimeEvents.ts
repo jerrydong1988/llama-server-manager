@@ -1,3 +1,5 @@
+import { readCurrentQueue, queueChanged } from './downloadMerge'
+import { classifyLogLevel } from '../logLevel'
 import { invokeApp as invoke } from '../lib/ipc'
 import { listen, type Event } from '@tauri-apps/api/event'
 import type { StoreApi } from 'zustand'
@@ -208,13 +210,16 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
           return { downloadTasks: tasks, ...(effect.cancel_all ? { downloadQueue: [] } : {}) }
         })
       }
-      void invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-        .then(snapshot => {
+      queueChanged()
+      void readCurrentQueue(
+        () => invoke<DownloadManagerSnapshot>('get_download_manager_snapshot'),
+        snapshot => {
           if (isDisposed() || refresh !== managementDownloadRefresh) return
           store.getState().restoreDownloadQueue(snapshot.queue)
           window.__downloadSnapshotMeta = snapshot
           window.dispatchEvent(new Event('lsm-download-settings-changed'))
-        }).catch(report)
+        },
+      ).catch(report)
     }
     if (event.payload.revision === getManagementRevision()) return
     if (hasUnsavedManagementChanges(store.getState())) {
@@ -332,17 +337,15 @@ function registerServiceListeners({ store, registerListener, isDisposed }: Liste
     })
 }
 
+// Older emitters gave no origin. Only use absolute dates, never llama.cpp's
+// elapsed clock. A tagged live batch always uses the receipt time.
+function legacyLogTimestamp(text: string, received: number) {
+  const stamp = /^\[?(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)(?=[\]\s]|$)/.exec(text)?.[1]
+  const parsed = stamp ? Date.parse(stamp.replace(' ', 'T')) : NaN
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= received ? parsed : received
+}
+
 function registerServerListeners({ store, registerListener }: ListenerGroup) {
-  const classifyLogLevel = (text: string): 'info' | 'warning' | 'error' => {
-    const normalized = text.trim().toLowerCase()
-    if (/\b(?:no errors?|errors?\s*[=:]\s*0|failed\s*[=:]\s*0)\b/.test(normalized)
-      || /(?:无错误|错误\s*[=:]\s*0|失败\s*[=:]\s*0)/.test(normalized)) return 'info'
-    if (/(?:^|[\s[({:])(fatal|panic|exception|error|failed)(?:[\s\])}:]|$)/.test(normalized)
-      || /(?:错误|失败|异常)/.test(normalized)) return 'error'
-    if (/(?:^|[\s[({:])(warn|warning)(?:[\s\])}:]|$)/.test(normalized)
-      || /(?:警告|提醒)/.test(normalized)) return 'warning'
-    return 'info'
-  }
   registerListener<{ instanceId: string; text: string }>(store, 'server-log', (event) => {
     store.getState().addLog({
       instanceId: event.payload.instanceId,
@@ -352,12 +355,14 @@ function registerServerListeners({ store, registerListener }: ListenerGroup) {
     })
   })
 
-  registerListener<{ instanceId: string; lines: string[] }>(store, 'server-log-batch', (event) => {
+  registerListener<{ instanceId: string; lines: string[]; replayed?: boolean }>(store, 'server-log-batch', (event) => {
     const timestamp = Date.now()
-    store.getState().addLogs(event.payload.lines.map((text, index) => ({
-      instanceId: event.payload.instanceId,
+    const { instanceId, lines, replayed } = event.payload
+    store.getState().addLogs(lines.map(text => ({
+      instanceId,
       text,
-      timestamp: timestamp + index,
+      replayed,
+      timestamp: replayed == null ? legacyLogTimestamp(text, timestamp) : timestamp,
       level: classifyLogLevel(text),
     })))
   })
@@ -466,6 +471,7 @@ function registerDownloadListeners({ store, registerListener }: ListenerGroup) {
     const queue = event.payload.queueId
       ? state.downloadQueue.filter((entry) => entry.id !== event.payload.queueId)
       : state.downloadQueue.filter((entry) => !entry.files.some((file) => file.task_id === event.payload.taskId))
+    queueChanged()
     store.setState({ downloadQueue: queue })
   })
 
@@ -585,6 +591,7 @@ function registerDownloadListeners({ store, registerListener }: ListenerGroup) {
     const tasks = { ...state.downloadTasks }
     delete tasks[taskId]
     delete lastProgressUpdate[taskId]
+    queueChanged()
     state.setDownloadTasks(tasks)
   })
 }

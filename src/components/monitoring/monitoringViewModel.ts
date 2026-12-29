@@ -356,7 +356,7 @@ export function buildServiceStatus(options: {
   ))
   const failedDownloads = options.downloads.filter(task => task.status === 'error')
   const logCutoff = (options.now ?? Date.now()) - (options.logWindowMs ?? 5 * 60 * 1000)
-  const recentLogs = options.logs.filter(entry => entry.timestamp >= logCutoff)
+  const recentLogs = options.logs.filter(entry => !entry.replayed && entry.timestamp >= logCutoff)
   const criticalLogs = recentLogs.filter(entry => entry.level === 'error')
   const warningLogs = recentLogs.filter(entry => entry.level === 'warning')
   const telemetryUnhealthy = Boolean(options.telemetryError || options.lastWriteError || (options.droppedWrites || 0) > 0)
@@ -489,8 +489,8 @@ export function buildActivityFeed(options: {
       detail: task.status === 'error' ? options.labels.failed : task.status === 'completed' ? options.labels.completed : options.labels.active,
     }))
 
-  const logItems: ActivityFeedItem[] = options.logs.map(entry => ({
-    id: `log-${entry.instanceId}-${entry.timestamp}-${entry.text.slice(0, 20)}`,
+  const logItems: ActivityFeedItem[] = options.logs.map((entry, index) => ({
+    id: `log-${entry.instanceId}-${entry.timestamp}-${index}`,
     ts: entry.timestamp,
     kind: 'log' as const,
     severity: entry.level === 'error' ? 'critical' as const : entry.level === 'warning' ? 'warning' as const : 'info' as const,

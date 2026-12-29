@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Database, File, FolderOpen, HardDrive, Image, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { confirm, message } from '@tauri-apps/plugin-dialog'
 import { useAppStore, type ModelDeletionPreview } from '../store'
-import { buildModelTrees } from '../modelRepositoryTree'
+import { buildModelTrees, visibleModelRows } from '../modelRepositoryTree'
 import { ModelRepositoryTree } from './ModelRepositoryTree'
 import { invokeApp as invoke } from '../lib/ipc'
 import { formatMessage, useI18n } from '../i18n'
@@ -45,8 +45,13 @@ const ModelRepo = () => {
 
   const trees = useMemo(() => buildModelTrees(modelDirs, models), [modelDirs, models])
   const selectedModel = useMemo(
-    () => models.find(model => selectedPath && pathsEqual(model.path, selectedPath)) ?? null,
-    [models, selectedPath],
+    () => {
+      const query = searchQuery.trim().toLowerCase()
+      if (!query) return models.find(model => selectedPath && pathsEqual(model.path, selectedPath)) ?? null
+      return visibleModelRows(trees, query, new Set()).find(({ node }) =>
+        selectedPath && node.model && pathsEqual(node.model.path, selectedPath))?.node.model ?? null
+    },
+    [models, trees, searchQuery, selectedPath],
   )
   const stats = useMemo(() => {
     const primaryModels = models.filter(model => model.file_type === 'model' && !model.is_shard)

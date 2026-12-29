@@ -108,8 +108,8 @@ const EngineManager = () => {
   }, [backendFilter, engines, searchQuery])
 
   const selectedEngine = useMemo(
-    () => engines.find(engine => selectedEngineId && pathsEqual(engine.id, selectedEngineId)) ?? null,
-    [engines, selectedEngineId],
+    () => filteredEngines.find(engine => selectedEngineId && pathsEqual(engine.id, selectedEngineId)) ?? null,
+    [filteredEngines, selectedEngineId],
   )
 
   const handleScan = async () => {
@@ -439,9 +439,9 @@ const EngineManager = () => {
           {filteredEngines.length === 0 ? (
             <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-ui-line text-center">
               <Cpu className="mb-4 h-12 w-12 text-ui-body" />
-              <p className="text-base text-ui-body">{t.engineMgr.noEngines}</p>
+              <p className="text-base text-ui-body">{engines.length ? t.engineMgr.noMatchingEngines : t.engineMgr.noEngines}</p>
               <p className="mt-2 max-w-md text-sm text-ui-muted">
-                {labels.emptyDescription}
+                {!engines.length && labels.emptyDescription}
               </p>
             </div>
           ) : (

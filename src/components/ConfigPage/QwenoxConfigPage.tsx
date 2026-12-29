@@ -5,6 +5,8 @@ import { useAppStore } from '../../store'
 import type { Instance, InstanceConfig, QwenoxConfig } from '../../store/types'
 import { resolveEffectiveEngine } from '../../store/engineResolution'
 import { invokeApp } from '../../lib/ipc'
+import { configNumericIssue } from '../../validators'
+import { inputFeedback } from '../../i18n/inputFeedback'
 import { useI18n } from '../../i18n'
 import { qwenoxCopy } from '../../i18n/qwenox'
 import { getConfigPageLabels } from '../../i18n/configPageCopy'
@@ -25,12 +27,14 @@ function Group({title,children}:{title:string;children:ReactNode}){
 }
 const field='grid content-start gap-1.5 min-w-0 text-sm text-ui-body'
 export function QwenoxConfigPage({instance}:{instance:Instance}){
-  const {lang}=useI18n()
+  const {lang,t:translations}=useI18n()
   const t=qwenoxCopy(lang)
   const draft=useConfigDraft(instance.id)
   const save=useConfigSaveShortcut()
   const local=draft.local??instance.config
   const q=local.qwenox
+  const issue=configNumericIssue(local)
+  const inputError=issue==='invalidPort'?translations.instanceWorkspace.invalidPort:issue?inputFeedback(lang)[issue]:''
   const engines=useAppStore(s=>s.engines)
   const defaultId=useAppStore(s=>s.defaultEngineId)
   const engine=resolveEffectiveEngine(local,engines,defaultId)
@@ -53,7 +57,7 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
   }
   const options=(v:Partial<QwenoxConfig>)=>change({qwenox:{...q,...v}})
   useEffect(()=>{
-    if(!local.model_path||!engine||running)return
+    if(inputError||!local.model_path||!engine||running)return
     let valid=true
     const timer=window.setTimeout(()=>{
       void invokeApp<Estimate>('qwenox_estimate',{config:local}).then(estimate=>{
@@ -61,9 +65,9 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
       }).catch(err=>{if(valid)setResult({config:local,error:String(err)})})
     },450)
     return ()=>{valid=false;window.clearTimeout(timer)}
-  },[local,engine,running])
+  },[local,engine,running,inputError])
   const validate=async(persist:boolean)=>{
-    if(running||draft.saveInFlightRef.current)return
+    if(inputError||running||draft.saveInFlightRef.current)return
     if(!engine){setError(t('missing'));return}
     setBusy(true);setSaved(false);setError('');draft.saveInFlightRef.current=true
     draft.setSaveStage('validating')
@@ -99,6 +103,9 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
   save.current=()=>validate(true)
   const number=(label:string,value:number,set:(n:number)=>void,min=0,max=16777216)=>
     <label className={field}>{label}<TextInput type="number" min={min} max={max} value={value} onChange={e=>set(Number(e.target.value))}/></label>
+  const checkedNumber=(label:string,value:number,set:(n:number)=>void,min:number,max:number)=>
+    <label className={field}>{label}<TextInput type="number" min={min} max={max}
+      value={Number.isNaN(value)?'':value} onChange={e=>set(e.target.valueAsNumber)}/></label>
   const flag=(label:string,value:boolean,set:(n:boolean)=>void)=>
     <label className="flex items-center gap-2 text-sm text-ui-body"><input type="checkbox" checked={value} onChange={e=>set(e.target.checked)}/>{label}</label>
   const select=(label:string,value:string,set:(s:string)=>void,choices:string[][])=>
@@ -122,12 +129,12 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
       <div className="console-action-row">
         {!isEqualValue(local,draft.baseline??instance.config)&&<span className="text-xs text-ui-warn">{getConfigPageLabels(lang).unsavedChanges}</span>}
         <BackToInstancesButton disabled={busy}/>
-        <Button size="toolbar" disabled={!engine||busy||running} onClick={()=>void validate(false)} icon={<Eye size={16}/>}>{t('preview')}</Button>
-        <Button size="toolbar" variant="primary" disabled={!engine||busy||running} onClick={()=>void validate(true)} icon={<Save size={16}/>}>{t('save')}</Button>
+        <Button size="toolbar" disabled={!engine||busy||running||!!inputError} onClick={()=>void validate(false)} icon={<Eye size={16}/>}>{t('preview')}</Button>
+        <Button size="toolbar" variant="primary" disabled={!engine||busy||running||!!inputError} onClick={()=>void validate(true)} icon={<Save size={16}/>}>{t('save')}</Button>
       </div>
     </header>
     {running&&<Surface className="p-4"><p className="mb-3 text-sm text-ui-warn">{t('run')}</p><QwenoxLive id={instance.id}/></Surface>}
-    {error&&<p className="break-words text-sm text-ui-danger" role="alert">{error}</p>}
+    {(inputError||error)&&<p className="break-words text-sm text-ui-danger" role="alert">{inputError||error}</p>}
     {saved&&<p className="text-sm text-ui-positive" role="status">{t('saved')}</p>}
     {commands.map((command,i)=><div key={i} className="min-w-0 space-y-1"><h3 className="text-xs text-ui-muted">{i?t('http'):t('process')}</h3><pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-3 text-xs text-ui-ink">{command}</pre></div>)}
     <Surface><fieldset data-engine-editor className="min-w-0 divide-y divide-ui-line disabled:opacity-60" disabled={running||busy}>
@@ -148,13 +155,13 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
         {file(t('vision'),local.mmproj_path,v=>change({mmproj_path:v}))}
       </Group>
       <Group title={t('capacity')}>
-        {number(t('ctx'),local.ctx_size,v=>change({ctx_size:v}),1024,1048576)}
+        {checkedNumber(t('ctx'),local.ctx_size,v=>change({ctx_size:v}),1024,1048576)}
         {number(t('parallel'),local.parallel,v=>change({parallel:v}),1,8)}
         {number(t('chunk'),q.prefill_chunk,v=>options({prefill_chunk:v}))}
-        {select(t('mode'),q.kv_pool_mode,v=>options({kv_pool_mode:v,kv_pool_tokens:total}),[['auto',t('auto')],['shared',t('share')]])}
-        {q.kv_pool_mode==='shared'?number(t('pool'),total,v=>options({kv_pool_tokens:v}),local.ctx_size):<div className={field}>{t('pool')}<span className="py-2 tabular-nums text-ui-ink">{total.toLocaleString()} tokens</span></div>}
+        {select(t('mode'),q.kv_pool_mode,v=>options({kv_pool_mode:v,kv_pool_tokens:Number.isFinite(total)?total:q.kv_pool_tokens}),[['auto',t('auto')],['shared',t('share')]])}
+        {q.kv_pool_mode==='shared'?number(t('pool'),total,v=>options({kv_pool_tokens:v}),Number.isFinite(local.ctx_size)?local.ctx_size:1024):<div className={field}>{t('pool')}<span className="py-2 tabular-nums text-ui-ink">{Number.isFinite(total)?total.toLocaleString():'—'} tokens</span></div>}
         {q.family==='flash'&&number(t('scale'),q.rope_factor,v=>options({rope_factor:v}),1,16)}
-        {!running&&<div aria-live="polite" className="col-span-full space-y-2 text-sm text-ui-body">
+        {!running&&!inputError&&<div aria-live="polite" className="col-span-full space-y-2 text-sm text-ui-body">
           {estimate?.available?<><div className="flex flex-wrap items-baseline justify-between gap-2"><strong className="text-ui-ink">{t('estimate')} · {estimate.device}</strong>
             <span className="tabular-nums">{estimate.required_gib.toFixed(2)} / {estimate.budget_gib.toFixed(2)} GiB</span></div>
             <progress className="block h-2 w-full" aria-label={t('estimate')} max={estimate.budget_gib} value={Math.min(estimate.budget_gib,estimate.required_gib)}/>
@@ -176,8 +183,8 @@ export function QwenoxConfigPage({instance}:{instance:Instance}){
         {gguf&&flag(t('router'),q.router_q8,v=>options({router_q8:v}))}
       </Group>
       <Group title={t('address')}>
-        {number(t('apiPort'),local.port,v=>change({port:v}),1,65535)}
-        {number(t('enginePort'),q.engine_port,v=>options({engine_port:v}),0,65535)}
+        {checkedNumber(t('apiPort'),local.port,v=>change({port:v}),1,65535)}
+        {checkedNumber(t('enginePort'),q.engine_port,v=>options({engine_port:v}),0,65535)}
         {number(t('timeout'),q.startup_timeout_seconds,v=>options({startup_timeout_seconds:v}),30,86400)}
         <div className={field+' col-span-full'}><label>{t('key')}<span className="mt-1 flex gap-2">
           <TextInput type={reveal?'text':'password'} autoComplete="new-password" className="min-w-0 flex-1" value={local.api_key} onChange={ev=>change({api_key:ev.target.value})}/>

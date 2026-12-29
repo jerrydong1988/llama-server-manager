@@ -45,6 +45,53 @@ test('shared task states, results, filters and safe queued cancellation', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
+test('filters hide actions for the old task even with other matches or a late detail response', async ({ page }) => {
+  await openTasks(page)
+  const detail = page.getByTestId('task-detail')
+  const search = page.getByRole('textbox', { name: '搜索操作名称或任务 ID' })
+  const filter = page.getByRole('combobox', { name: '任务状态' })
+  await expect(detail.getByRole('button', { name: '取消排队任务' })).toBeEnabled()
+  await filter.selectOption('failed')
+  await expect(page.getByTestId('task-task-failed')).toBeVisible()
+  await expect(detail).toContainText('选择任务查看执行结果。')
+  await expect(detail.getByRole('button')).toHaveCount(0)
+  await page.getByTestId('task-task-failed').click()
+  await expect(detail.getByRole('button', { name: '删除记录', exact: true })).toBeEnabled()
+  await page.evaluate(() => window.__MANAGEMENT_TASK_TEST__.delayDetail(500))
+  const refresh = page.getByRole('button', { name: '刷新任务' })
+  await refresh.click()
+  await search.fill('no-matching-task')
+  await expect(page.getByText('没有符合筛选条件的任务。')).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  await expect(detail).not.toContainText('scan unavailable')
+  await expect(detail.getByRole('button')).toHaveCount(0)
+  await search.clear()
+  await expect(detail).toContainText('task-failed')
+  await expect(detail.getByRole('button', { name: '删除记录', exact: true })).toBeEnabled()
+  expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
+    .filter(c => ['cancel_management_task', 'delete_management_task'].includes(c.command)))).toHaveLength(0)
+})
+
+test('a task leaving the selected state filter loses its actions as soon as the list updates', async ({ page }) => {
+  await openTasks(page)
+  const detail = page.getByTestId('task-detail')
+  const filter = page.getByRole('combobox', { name: '任务状态' })
+  await filter.selectOption('queued')
+  await expect(detail.getByRole('button', { name: '取消排队任务' })).toBeEnabled()
+  await page.evaluate(() => {
+    window.__MANAGEMENT_TASK_TEST__.tasks.find(t => t.id === 'task-queued')!.status = 'running'
+    window.__MANAGEMENT_TASK_TEST__.delayDetail(800)
+  })
+  await page.getByRole('button', { name: '刷新任务' }).click()
+  await expect(page.getByTestId('task-task-queued')).toHaveCount(0)
+  await expect(detail.getByRole('button')).toHaveCount(0)
+  await expect(page.getByText('没有符合筛选条件的任务。')).toBeVisible()
+  await expect(detail).toContainText('选择任务查看执行结果。')
+  await filter.selectOption('running')
+  await expect(detail).toContainText('task-queued')
+  await expect(detail.getByRole('button', { name: '取消排队任务' })).toBeDisabled()
+})
+
 for (const status of ['running', 'succeeded']) test(`cancellation racing ${status} shows the actual backend state`, async ({ page }) => {
   await openTasks(page)
   await page.evaluate(s => window.__MANAGEMENT_TASK_TEST__.race(s), status)
