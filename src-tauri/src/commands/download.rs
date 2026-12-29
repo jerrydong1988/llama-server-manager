@@ -2359,6 +2359,10 @@ fn remove_download_artifact_ownership(state: &AppState, task_id: &str) -> Result
 
 fn persist_manager_queue(state: &AppState) -> Result<(), String> {
     let queue = state.download_queue.lock().unwrap().clone();
+    persist_queue_snapshot(state, queue)
+}
+
+fn persist_queue_snapshot(state: &AppState, queue: Vec<PersistedQueueEntry>) -> Result<(), String> {
     let queued_ids = queue
         .iter()
         .map(|entry| entry.id.clone())
@@ -2789,17 +2793,22 @@ fn is_runtime_queued(entry: &PersistedQueueEntry) -> bool {
 
 fn is_restore_runnable(entry: &PersistedQueueEntry) -> bool {
     (entry.status.is_empty() || entry.status == "queued" || entry.status == "active")
-        && entry.retries < entry.max_retries
+        && entry.retries <= entry.max_retries
 }
 
 fn is_terminal_download_file(file: &MsFileEntry) -> bool {
     matches!(file.status.as_deref(), Some("completed" | "cancelled"))
 }
 
+fn is_dispatchable(file: &MsFileEntry) -> bool {
+    !is_terminal_download_file(file)
+        && !matches!(file.status.as_deref(), Some("paused" | "pausing"))
+}
+
 fn pending_download_files(files: Vec<MsFileEntry>) -> Vec<MsFileEntry> {
     files
         .into_iter()
-        .filter(|file| !is_terminal_download_file(file))
+        .filter(is_dispatchable)
         .collect()
 }
 
@@ -2809,6 +2818,10 @@ fn settle_unfinished_download_files(
 ) -> Vec<MsFileEntry> {
     let mut failed = Vec::new();
     for file in &mut entry.files {
+        if file.status.as_deref() == Some("pausing") {
+            file.status = Some("paused".into());
+            file.error = None;
+        }
         if matches!(file.status.as_deref(), Some("active" | "queued")) {
             file.status = Some("error".into());
             file.error = Some(
@@ -2882,6 +2895,48 @@ fn batch_can_retry(result: &Result<(), String>) -> bool {
     matches!(result, Err(error) if !error.starts_with("Non-retryable"))
 }
 
+// Called with the scheduler held. Keep the active entry available for terminal
+// settlement until the queue and any paused siblings are durable together.
+fn stage_batch_retry(
+    active: &mut PersistedQueueEntry,
+    pause_flags: &HashMap<String, bool>,
+    queue: &mut Vec<PersistedQueueEntry>,
+    persist: impl FnOnce(Vec<PersistedQueueEntry>) -> Result<(), String>,
+) -> Result<bool, String> {
+    for file in &mut active.files {
+        if is_terminal_download_file(file) { continue; }
+        let requested = file.run_id.iter().chain(&file.task_id)
+            .any(|key| pause_flags.get(key).copied().unwrap_or(false));
+        if requested || !is_dispatchable(file) {
+            file.status = Some("paused".into());
+            file.error = None;
+        }
+    }
+    let mut retry = active.clone();
+    retry.files.retain(|file| file.status.as_deref() != Some("paused"));
+    if !retry.files.iter().any(is_dispatchable) {
+        return Ok(false);
+    }
+    retry.retries += 1;
+    retry.status = "queued".into();
+    for file in retry.files.iter_mut().filter(|file| is_dispatchable(file)) {
+        file.status = Some("queued".into());
+        file.error = None;
+    }
+    let mut snapshot = queue.clone();
+    snapshot.insert(0, retry.clone());
+    if retry.files.len() != active.files.len() {
+        let mut paused = active.clone();
+        paused.files.retain(|file| file.status.as_deref() == Some("paused"));
+        paused.id = uuid::Uuid::new_v4().to_string();
+        paused.status = "paused".into();
+        snapshot.push(paused);
+    }
+    persist(snapshot)?;
+    queue.insert(0, retry);
+    Ok(true)
+}
+
 fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
     let state = app.state::<AppState>();
     if state.download_shutting_down.load(Ordering::SeqCst) {
@@ -2911,7 +2966,7 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
         let queued_entry = queue.remove(0);
         let mut entry = queued_entry.clone();
         for file in entry.files.iter_mut() {
-            if !is_terminal_download_file(file) {
+            if is_dispatchable(file) {
                 file.status = Some("active".into());
                 file.error = None;
             }
@@ -2958,7 +3013,7 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
     for file in entry
         .files
         .iter()
-        .filter(|file| !is_terminal_download_file(file))
+        .filter(|file| is_dispatchable(file))
     {
         let _ = app.emit(
             "download-started",
@@ -2980,7 +3035,7 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
     tauri::async_runtime::spawn(async move {
         let batch_id = entry.id.clone();
         let entry_for_retry = entry.clone();
-        let result = run_persisted_entry(entry, app.clone()).await;
+        let mut result = run_persisted_entry(entry, app.clone()).await;
         let retryable_result = batch_can_retry(&result);
         if result.is_err() {
             let shutting_down = app
@@ -3015,55 +3070,45 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
                         fill_download_queue_slots(app);
                         return;
                     };
-                    retry_entry.retries += 1;
-                    retry_entry.status = "queued".into();
-                    for file in retry_entry.files.iter_mut() {
-                        if matches!(
-                            file.status.as_deref(),
-                            Some("error") | Some("paused") | Some("active")
-                        ) {
-                            file.status = Some("queued".into());
-                            file.error = None;
-                        }
+                    let already_paused: HashSet<_> = retry_entry.files.iter()
+                        .filter(|file| file.status.as_deref() == Some("paused"))
+                        .filter_map(|file| file.task_id.clone()).collect();
+                    let flags = state.pause_flags.lock().unwrap().clone();
+                    let mut queue = state.download_queue.lock().unwrap();
+                    let staged = stage_batch_retry(&mut retry_entry, &flags, &mut queue, |snapshot| {
+                        persist_queue_snapshot(&state, snapshot)
+                    });
+                    drop(queue);
+                    for file in retry_entry.files.iter().filter(|file| {
+                        file.status.as_deref() == Some("paused")
+                            && !file.task_id.as_ref().is_some_and(|id| already_paused.contains(id))
+                    }) {
+                        build_task_context(file, &retry_entry.repo_id, &retry_entry.source).emit(
+                            &app, "download-paused",
+                            serde_json::json!({ "downloaded": file.downloaded.unwrap_or(0), "total": file.size }),
+                        );
                     }
-
-                    if retry_entry
-                        .files
-                        .iter()
-                        .any(|file| !is_terminal_download_file(file))
-                    {
-                        state
-                            .download_active_batches
-                            .lock()
-                            .unwrap()
-                            .remove(&batch_id);
-                        state
-                            .download_active_entries
-                            .lock()
-                            .unwrap()
-                            .remove(&batch_id);
-                        state.download_queue.lock().unwrap().insert(0, retry_entry);
-                        match persist_manager_queue(&state) {
-                            Ok(()) => {
-                                if let Err(error) = update_inflight_state(&state, |inflight| {
-                                    inflight.retain(|entry| entry.id != batch_id);
-                                }) {
-                                    eprintln!(
-                                        "Failed to clear inflight state before retry: {error}"
-                                    );
-                                }
-                                drop(scheduler);
-                                fill_download_queue_slots(app);
-                                return;
+                    match staged {
+                        Ok(true) => {
+                            state.download_active_batches.lock().unwrap().remove(&batch_id);
+                            state.download_active_entries.lock().unwrap().remove(&batch_id);
+                            if let Err(error) = update_inflight_state(&state, |inflight| {
+                                inflight.retain(|entry| entry.id != batch_id);
+                            }) {
+                                eprintln!("Failed to clear inflight state before retry: {error}");
                             }
-                            Err(error) => {
-                                state
-                                    .download_queue
-                                    .lock()
-                                    .unwrap()
-                                    .retain(|entry| entry.id != batch_id);
-                                eprintln!("Failed to persist download retry: {error}");
+                            drop(scheduler);
+                            fill_download_queue_slots(app);
+                            return;
+                        }
+                        outcome => {
+                            if let Err(error) = outcome {
+                                let message = format!("Failed to persist download retry: {error}");
+                                eprintln!("{message}");
+                                retry_entry.last_error = Some(message.clone());
+                                result = Err(message);
                             }
+                            state.download_active_entries.lock().unwrap().insert(batch_id.clone(), retry_entry);
                         }
                     }
                     drop(scheduler);
@@ -3286,7 +3331,11 @@ fn merge_crash_recovered_inflight(
     for mut entry in inflight {
         normalize_crash_recovered_entry(&mut entry);
         if let Some(index) = positions.get(&entry.id).copied() {
-            queue[index] = entry;
+            // A crash between committing a retry and clearing its old inflight
+            // snapshot must not resurrect the old run or duplicate paused files.
+            if queue[index].retries <= entry.retries {
+                queue[index] = entry;
+            }
         } else {
             positions.insert(entry.id.clone(), queue.len());
             queue.push(entry);
@@ -4781,6 +4830,52 @@ mod audit_remediation_tests {
     }
 
     #[test]
+    fn retry_commit_failure_keeps_active_for_settlement_and_recovery() {
+        let mut active: PersistedQueueEntry = serde_json::from_value(serde_json::json!({
+            "id":"batch","repo_id":"org/model","source":"huggingface","save_dir":"models",
+            "added_at":1,"status":"active","retries":2,"max_retries":3,
+            "files":(["paused","error","active","completed"]).iter().map(|s| serde_json::json!({
+                "name":s,"path":s,"file_type":"model","size":42,"task_id":s,
+                "run_id":format!("run-{s}"),"status":s
+            })).collect::<Vec<_>>()
+        })).unwrap();
+        let inflight = active.clone();
+        let mut queue = Vec::new();
+        let flags = HashMap::from([("run-error".to_string(), true)]);
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let persist = |path: &Path, snapshot| {
+            let data = serde_json::to_vec(&DownloadState { queue: snapshot }).unwrap();
+            crate::persistence::atomic_write(path, &data, None)
+        };
+        // A directory is not a replaceable queue file.
+        assert!(stage_batch_retry(&mut active, &flags, &mut queue, |s| persist(&dir, s)).is_err());
+        assert!(queue.is_empty());
+        assert_eq!(active.retries, 2);
+        let mut terminal = active.clone();
+        let failures = settle_unfinished_download_files(&mut terminal, Some("offline"));
+        assert_eq!(failures.len(), 1);
+        assert_eq!(terminal.status, "error");
+        assert_eq!(terminal.files[1].status.as_deref(), Some("paused"));
+        let path = dir.join("queue.json");
+        assert!(stage_batch_retry(&mut active, &flags, &mut queue, |s| persist(&path, s)).unwrap());
+        assert_eq!(queue.len(), 1);
+        assert!(is_restore_runnable(&queue[0]));
+        let pending = pending_download_files(queue[0].files.clone());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].name, "active");
+        let mut restored: DownloadState = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        merge_crash_recovered_inflight(&mut restored.queue, vec![inflight]);
+        assert_eq!(restored.queue.len(), 2);
+        assert_eq!(restored.queue[0].files.len(), 2);
+        assert_eq!(restored.queue[1].status, "paused");
+        assert_eq!(restored.queue[1].files.len(), 2);
+        assert!(!stage_batch_retry(&mut restored.queue[1], &flags, &mut queue, |_| panic!()).unwrap());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn retry_filters_files_that_already_completed() {
         let file = |name: &str, status: &str| MsFileEntry {
             name: name.into(),
@@ -4798,6 +4893,7 @@ mod audit_remediation_tests {
         let pending = pending_download_files(vec![
             file("finished.gguf", "completed"),
             file("cancelled.gguf", "cancelled"),
+            file("manual.gguf", "paused"),
             file("retry.gguf", "error"),
             file("queued.gguf", "queued"),
         ]);
@@ -5347,7 +5443,12 @@ pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Ve
         .download_scheduler_lock
         .lock()
         .map_err(|_| "download scheduler lock is poisoned".to_string())?;
-    let active_run_ids = state.active_downloads.lock().unwrap().clone();
+    let mut active_run_ids = state.active_downloads.lock().unwrap().clone();
+    // A batch in retry backoff has no active network transfer.
+    for entry in state.download_active_entries.lock().unwrap().values() {
+        active_run_ids.extend(entry.files.iter().filter(|file| is_dispatchable(file))
+            .filter_map(|file| file.run_id.clone()));
+    }
     {
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
@@ -5362,9 +5463,7 @@ pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Ve
         let mut active_entries = state.download_active_entries.lock().unwrap();
         for entry in active_entries.values_mut() {
             for file in &mut entry.files {
-                if file
-                    .run_id
-                    .as_ref()
+                if is_dispatchable(file) && file.run_id.as_ref()
                     .is_some_and(|run_id| active_run_ids.contains(run_id))
                 {
                     file.status = Some("pausing".into());

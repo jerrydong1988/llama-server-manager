@@ -232,10 +232,8 @@ mod windows {
         job: OwnedHandle,
         api: Box<Child>,
     }
-    pub(super) fn spawn_qwenox(args:&[String],config:&crate::models::InstanceConfig)->io::Result<Child> {
+    fn pair_job() -> io::Result<OwnedHandle> {
         use windows_sys::Win32::System::JobObjects::*;
-        let plan=crate::qwenox::process::spawn_plan(config,args)?;
-        let split=args.iter().position(|a|a==crate::qwenox::SEPARATOR).ok_or_else(||io::Error::other("Missing API plan"))?;
         let job=unsafe {
             let raw=CreateJobObjectW(std::ptr::null(),std::ptr::null());
             if raw.is_null(){return Err(io::Error::last_os_error())}
@@ -247,6 +245,12 @@ mod windows {
             }
             job
         };
+        Ok(job)
+    }
+    pub(super) fn spawn_qwenox(args:&[String],config:&crate::models::InstanceConfig)->io::Result<Child> {
+        let plan=crate::qwenox::process::spawn_plan(config,args)?;
+        let split=args.iter().position(|a|a==crate::qwenox::SEPARATOR).ok_or_else(||io::Error::other("Missing API plan"))?;
+        let job = pair_job()?;
         let mut engine=spawn_inner(&args[..split],Some(&plan.cwd),&plan.engine_env,false,Some(&job))?;
         let mut api=spawn_inner(&args[split+1..],Some(&plan.cwd),&plan.api_env,false,Some(&job))?;
         // One merged stream per side. The existing two log pumps drain both concurrently.
@@ -313,7 +317,13 @@ mod windows {
         }
         pub fn kill(&mut self) -> io::Result<()> {
             unsafe {
-                if TerminateProcess(self.process.as_raw_handle(), 1) == 0 {
+                let terminated = match &self.pair {
+                    Some(pair) => windows_sys::Win32::System::JobObjects::TerminateJobObject(
+                        pair.job.as_raw_handle(), 1,
+                    ),
+                    None => TerminateProcess(self.process.as_raw_handle(), 1),
+                };
+                if terminated == 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -578,6 +588,56 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn pair_listener_fixture() {
+            let Ok(address) = std::env::var("LSM_PAIR_TEST_NOTIFY") else { return };
+            use std::io::Write;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut notify = std::net::TcpStream::connect(address).unwrap();
+            notify.write_all(&listener.local_addr().unwrap().port().to_le_bytes()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+
+        #[test]
+        fn pair_kill_releases_both_ports_before_wait_or_drop() {
+            use std::io::Read;
+            use std::net::TcpListener;
+            use std::time::{Duration, Instant};
+            let notify = TcpListener::bind("127.0.0.1:0").unwrap();
+            notify.set_nonblocking(true).unwrap();
+            let job = pair_job().unwrap();
+            let start = || spawn_inner(
+                &[std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                    "pair_listener_fixture".into()], None,
+                &[("LSM_PAIR_TEST_NOTIFY".into(), notify.local_addr().unwrap().to_string())],
+                false, Some(&job),
+            ).unwrap();
+            let mut engine = start();
+            let api = start();
+            engine.pair = Some(Pair { job, api: Box::new(api) });
+            let mut ports = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while ports.len() < 2 {
+                assert!(Instant::now() < deadline, "pair startup timed out");
+                if let Ok((mut connection, _)) = notify.accept() {
+                    connection.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut bytes = [0; 2];
+                    connection.read_exact(&mut bytes).unwrap();
+                    ports.push(u16::from_le_bytes(bytes));
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            engine.kill().unwrap();
+            for child in [&engine, &*engine.pair.as_ref().unwrap().api] {
+                assert_eq!(unsafe { WaitForSingleObject(child.process.as_raw_handle(), 5000) }, WAIT_OBJECT_0);
+            }
+            for port in ports {
+                TcpListener::bind(("127.0.0.1", port)).unwrap();
+            }
+            engine.wait().unwrap();
+        }
+
         #[test]
         fn flm_model_store_accepts_forward_slash_suffixes() {
             let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();

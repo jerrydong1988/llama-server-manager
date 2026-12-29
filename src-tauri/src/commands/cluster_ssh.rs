@@ -219,6 +219,12 @@ pub async fn ssh_launch_rpc(
     validate_ssh_identity(&host, "host")?;
     validate_ssh_identity(&ssh_user, "user")?;
     let ssh_port = ssh_port.unwrap_or(22);
+    let key_path = ssh_key_path
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| "SSH key file is required.\n必须提供 SSH 密钥文件。".to_string())?;
+    if ssh_port == 0 || rpc_port == 0 {
+        return Err("SSH and RPC ports must be nonzero.\nSSH 和 RPC 端口不能为零。".into());
+    }
     let rpc_binary = remote_rpc_path
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "rpc-server".to_string());
@@ -226,16 +232,12 @@ pub async fn ssh_launch_rpc(
     // Auto-detect the remote OS, or use the user-specified value.
     let os = match remote_os.filter(|o| !o.is_empty() && o != "auto") {
         Some(os) => os,
-        None => detect_remote_os(&host, &ssh_user, ssh_key_path.as_deref(), ssh_port)
+        None => detect_remote_os(&host, &ssh_user, Some(&key_path), ssh_port)
             .await?
             .unwrap_or_else(|| "linux".to_string()),
     };
 
     let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
-        let key_path = ssh_key_path
-            .as_deref()
-            .filter(|path| !path.trim().is_empty())
-            .ok_or_else(|| "SSH key file is required.\n必须提供 SSH 密钥文件。".to_string())?;
         let local_port = available_loopback_port()?;
         let remote_command = build_remote_cmd(&rpc_binary, rpc_port, &os);
         let mut tunnel = crate::process_environment::external_command("ssh");
@@ -356,6 +358,19 @@ mod tests {
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn invalid_launch_never_reaches_os_detection() {
+        for (key, ssh, rpc, reason) in [(None, 22, 1, "key"), (Some(" "), 22, 1, "key"),
+            (Some("unused"), 0, 1, "ports"), (Some("unused"), 22, 0, "ports")] {
+            // No Tokio runtime: entering the asynchronous probe would panic.
+            let result = futures_util::FutureExt::now_or_never(ssh_launch_rpc(
+                "localhost".into(), "test".into(), key.map(String::from), rpc,
+                None, Some(ssh), None,
+            )).unwrap();
+            assert!(result.unwrap_err().contains(reason));
+        }
     }
 
     #[test]

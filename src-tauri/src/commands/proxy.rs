@@ -301,6 +301,7 @@ pub(crate) trait ProxyDataSource: Send + Sync {
 
 #[derive(Clone)]
 struct ProxyRouterState {
+    limits: BodyLimits,
     source: Arc<dyn ProxyDataSource>,
     runtime: Arc<RouterRuntime>,
 }
@@ -1655,16 +1656,26 @@ fn validate_anthropic_version(path: &str, headers: &HeaderMap) -> Result<(), Str
     Ok(())
 }
 
-fn request_body_limit(path: &str) -> usize {
-    if matches!(path, "/v1/messages" | "/v1/messages/count_tokens") {
-        MAX_ANTHROPIC_REQUEST_BODY_BYTES
-    } else {
-        MAX_PROXY_REQUEST_BODY_BYTES
+#[derive(Clone, Copy)]
+struct BodyLimits {
+    default: usize,
+    anthropic: usize,
+}
+
+impl BodyLimits {
+    fn for_path(self, path: &str) -> usize {
+        match path {
+            "/v1/messages" | "/v1/messages/count_tokens" => self.anthropic,
+            _ => self.default,
+        }
     }
 }
 
-fn request_body_reservation(path: &str, headers: &HeaderMap) -> Result<usize, String> {
-    let limit = request_body_limit(path);
+fn body_limit_message(limit: usize) -> String {
+    format!("request body exceeds the {limit} byte limit")
+}
+
+fn request_body_reservation(limit: usize, headers: &HeaderMap) -> Result<usize, String> {
     let Some(value) = headers.get("content-length") else {
         return Ok(limit);
     };
@@ -1675,7 +1686,7 @@ fn request_body_reservation(path: &str, headers: &HeaderMap) -> Result<usize, St
         .parse::<usize>()
         .map_err(|_| "content-length header must be a non-negative integer".to_string())?;
     if declared > limit {
-        return Err(format!("request body exceeds the {limit} byte limit"));
+        return Err(body_limit_message(limit));
     }
     Ok(declared)
 }
@@ -1775,7 +1786,8 @@ async fn proxy_security_middleware(
             apply_cors_headers(&mut response, origin.as_deref());
             return response;
         };
-        let reservation = match request_body_reservation(request.uri().path(), request.headers()) {
+        let limit = router_state.limits.for_path(request.uri().path());
+        let reservation = match request_body_reservation(limit, request.headers()) {
             Ok(reservation) => reservation,
             Err(error) => {
                 let mut response = error_response(format, StatusCode::PAYLOAD_TOO_LARGE, &error);
@@ -1805,16 +1817,16 @@ async fn proxy_security_middleware(
         request
             .extensions_mut()
             .insert(ProxyAdmissionPermit::new(permit, body_permit));
-        let limit = request_body_limit(request.uri().path());
         let body = std::mem::replace(request.body_mut(), Body::empty());
         match delivery::receive(body, limit, delivery::UPLOAD_IDLE, delivery::UPLOAD_TOTAL).await {
             Ok(bytes) => *request.body_mut() = Body::from(bytes),
             Err(status) => {
-                let mut response = error_response(
-                    format,
-                    status,
-                    "request body exceeded its receive limit or deadline",
-                );
+                let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    body_limit_message(limit)
+                } else {
+                    "request body exceeded its receive limit or deadline".to_string()
+                };
+                let mut response = error_response(format, status, &message);
                 ensure_request_id_header(&mut response, format);
                 apply_cors_headers(&mut response, origin.as_deref());
                 return response;
@@ -3478,10 +3490,7 @@ async fn proxy_upstream(
         Err(rejection) => {
             let status = rejection.into_response().status();
             let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
-                format!(
-                    "request body exceeds the {} byte limit",
-                    MAX_ANTHROPIC_REQUEST_BODY_BYTES
-                )
+                body_limit_message(router_state.limits.for_path(uri.path()))
             } else {
                 "failed to read request body".to_string()
             };
@@ -3790,7 +3799,10 @@ fn proxy_router_from_source_with_runtime_and_limits(
     let weak_source: Weak<dyn ProxyDataSource> = Arc::downgrade(&source);
     runtime.configure_admission(&source.proxy_snapshot().config);
     spawn_health_probe_loop(weak_source, Arc::downgrade(&runtime));
-    let router_state = ProxyRouterState { source, runtime };
+    let router_state = ProxyRouterState {
+        source, runtime,
+        limits: BodyLimits { default: request_body_limit, anthropic: anthropic_request_body_limit },
+    };
     let security_layer =
         middleware::from_fn_with_state(router_state.clone(), proxy_security_middleware);
     Router::new()
@@ -5691,6 +5703,22 @@ mod tests {
         assert_eq!(body, b"1234");
     }
 
+    #[test]
+    fn request_limits_follow_the_route() {
+        let limits = super::BodyLimits {
+            default: super::MAX_PROXY_REQUEST_BODY_BYTES, anthropic: super::MAX_ANTHROPIC_REQUEST_BODY_BYTES,
+        };
+        for (path, mib) in [("/v1/messages", 32), ("/v1/messages/count_tokens", 32),
+            ("/v1/chat/completions", 64), ("/v1/audio/transcriptions", 64)] {
+            let limit = mib * 1024 * 1024;
+            assert_eq!(limits.for_path(path), limit);
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-length", (limit + 1).into());
+            assert!(super::request_body_reservation(limit, &headers).unwrap_err()
+                .contains(&limit.to_string()));
+        }
+    }
+
     #[tokio::test]
     async fn proxy_router_applies_an_explicit_request_body_limit() {
         let configured_limit = std::hint::black_box(super::MAX_PROXY_REQUEST_BODY_BYTES);
@@ -5738,9 +5766,9 @@ mod tests {
             .body(rejected)
             .send()
             .await
-            .unwrap()
-            .status();
-        assert_eq!(rejected_status, StatusCode::PAYLOAD_TOO_LARGE);
+            .unwrap();
+        assert_eq!(rejected_status.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(rejected_status.text().await.unwrap().contains("1024 byte limit"));
 
         task.abort();
     }
@@ -5839,6 +5867,7 @@ mod tests {
         let body: serde_json::Value = response.json().await.unwrap();
         assert_eq!(body["type"], "error");
         assert_eq!(body["error"]["type"], "request_too_large");
+        assert!(body["error"]["message"].as_str().unwrap().contains("64 byte limit"));
 
         task.abort();
     }
