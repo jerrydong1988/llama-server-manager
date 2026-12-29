@@ -1682,6 +1682,14 @@ async fn download_single_file(
         return;
     }
 
+    // Both providers acquire the global slot before entering this function.
+    // A paused or cancelled waiter must not emit a spurious start.
+    let queue_id = activate_transfer(&mut shared.download_active_entries.lock().unwrap(), &ctx);
+    if let Some(queue_id) = queue_id {
+        ctx.emit(&app, "download-started", serde_json::json!({
+            "queueId": queue_id, "downloaded": resume_from, "total": file_size,
+        }));
+    }
     let Some(resp) = send_download_request(&transfer, &url, artifact.as_ref(), resume_from).await
     else {
         return;
@@ -2800,6 +2808,36 @@ fn is_terminal_download_file(file: &MsFileEntry) -> bool {
     matches!(file.status.as_deref(), Some("completed" | "cancelled"))
 }
 
+// Dequeuing reserves the batch, not a transfer slot for every file.
+// Queue identity is stable while each worker waits on the global limiter.
+fn prepare_inflight(entry: &mut PersistedQueueEntry) {
+    entry.status = "active".into();
+    for file in entry.files.iter_mut().filter(|file| is_dispatchable(file)) {
+        file.task_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        file.run_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        file.status = Some("queued".into());
+        file.error = None;
+    }
+}
+
+fn activate_transfer(
+    entries: &mut HashMap<String, PersistedQueueEntry>,
+    ctx: &DownloadTaskContext,
+) -> Option<String> {
+    for entry in entries.values_mut() {
+        if let Some(file) = entry.files.iter_mut().find(|file| {
+            file.task_id.as_ref() == Some(&ctx.task_id)
+                && file.run_id.as_ref() == Some(&ctx.run_id)
+                && file.status.as_deref() == Some("queued")
+        }) {
+            file.status = Some("active".into());
+            entry.status = "active".into();
+            return Some(entry.id.clone());
+        }
+    }
+    None
+}
+
 fn is_dispatchable(file: &MsFileEntry) -> bool {
     !is_terminal_download_file(file)
         && !matches!(file.status.as_deref(), Some("paused" | "pausing"))
@@ -2965,13 +3003,7 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
         }
         let queued_entry = queue.remove(0);
         let mut entry = queued_entry.clone();
-        for file in entry.files.iter_mut() {
-            if is_dispatchable(file) {
-                file.status = Some("active".into());
-                file.error = None;
-            }
-        }
-        entry.status = "active".into();
+        prepare_inflight(&mut entry);
         let inflight_entry = entry.clone();
         if let Err(error) = update_inflight_state(&state, |inflight| {
             inflight.retain(|saved| saved.id != entry.id);
@@ -3008,28 +3040,6 @@ fn process_download_queue_inner(app: tauri::AppHandle) -> bool {
     {
         let mut active = state.download_active_batches.lock().unwrap();
         active.insert(entry.id.clone());
-    }
-
-    for file in entry
-        .files
-        .iter()
-        .filter(|file| is_dispatchable(file))
-    {
-        let _ = app.emit(
-            "download-started",
-            serde_json::json!({
-                "queueId": &entry.id,
-                "taskId": file.task_id.as_deref().unwrap_or(""),
-                "runId": file.run_id.as_deref().unwrap_or(""),
-                "version": file.version.unwrap_or(0),
-                "fileName": &file.name,
-                "repoId": &entry.repo_id,
-                "source": &entry.source,
-                "remotePath": &file.path,
-                "downloaded": file.downloaded.unwrap_or(0),
-                "total": file.size,
-            }),
-        );
     }
 
     tauri::async_runtime::spawn(async move {
@@ -3329,6 +3339,13 @@ fn merge_crash_recovered_inflight(
         .map(|(index, entry)| (entry.id.clone(), index))
         .collect::<std::collections::HashMap<_, _>>();
     for mut entry in inflight {
+        // Slot waiters are not independently runnable after the worker dies.
+        for file in &mut entry.files {
+            if file.status.as_deref() == Some("queued") {
+                file.status = Some("paused".into());
+                entry.status = "paused".into();
+            }
+        }
         normalize_crash_recovered_entry(&mut entry);
         if let Some(index) = positions.get(&entry.id).copied() {
             // A crash between committing a retry and clearing its old inflight
@@ -4020,9 +4037,9 @@ pub fn flush_download_manager_state(app: &tauri::AppHandle) {
     let scheduler = state.download_scheduler_lock.lock().unwrap();
 
     {
+        let active = scheduled_run_ids(&state);
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
-        let active = state.active_downloads.lock().unwrap();
         for run_id in active.iter() {
             cancel.insert(run_id.clone(), true);
             pause.insert(run_id.clone(), true);
@@ -4830,6 +4847,33 @@ mod audit_remediation_tests {
     }
 
     #[test]
+    fn batch_slot_waiters_stay_queued_until_admitted_and_recover_paused() {
+        let mut entry: PersistedQueueEntry = serde_json::from_value(serde_json::json!({
+            "id":"batch","repo_id":"org/model","source":"huggingface","save_dir":"models",
+            "added_at":1,"status":"queued",
+            "files":([
+                "one", "two"
+            ]).iter().map(|name| serde_json::json!({
+                "name":name,"path":name,"file_type":"model","size":42,"status":"queued"
+            })).collect::<Vec<_>>()
+        })).unwrap();
+        prepare_inflight(&mut entry);
+        let mut first = build_task_context(&entry.files[0], &entry.repo_id, &entry.source);
+        let mut entries = HashMap::from([(entry.id.clone(), entry)]);
+        assert_eq!(activate_transfer(&mut entries, &first).as_deref(), Some("batch"));
+        assert!(activate_transfer(&mut entries, &first).is_none());
+        first.task_id = entries["batch"].files[1].task_id.clone().unwrap();
+        assert!(activate_transfer(&mut entries, &first).is_none());
+        let files = &entries["batch"].files;
+        assert_eq!(files[0].status.as_deref(), Some("active"));
+        assert_eq!(files[1].status.as_deref(), Some("queued"));
+        let mut restored = Vec::new();
+        merge_crash_recovered_inflight(&mut restored, entries.into_values().collect());
+        assert!(restored[0].files.iter().all(|f| f.status.as_deref() == Some("paused")));
+        assert_eq!(refresh_paused_entry_for_resume(&mut restored[0]).len(), 2);
+    }
+
+    #[test]
     fn retry_commit_failure_keeps_active_for_settlement_and_recovery() {
         let mut active: PersistedQueueEntry = serde_json::from_value(serde_json::json!({
             "id":"batch","repo_id":"org/model","source":"huggingface","save_dir":"models",
@@ -5438,17 +5482,22 @@ mod audit_remediation_tests {
 
 // Batch control commands.
 
-pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
-    let _scheduler = state
-        .download_scheduler_lock
-        .lock()
-        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
+fn scheduled_run_ids(state: &AppState) -> HashSet<String> {
     let mut active_run_ids = state.active_downloads.lock().unwrap().clone();
     // A batch in retry backoff has no active network transfer.
     for entry in state.download_active_entries.lock().unwrap().values() {
         active_run_ids.extend(entry.files.iter().filter(|file| is_dispatchable(file))
             .filter_map(|file| file.run_id.clone()));
     }
+    active_run_ids
+}
+
+pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    let _scheduler = state
+        .download_scheduler_lock
+        .lock()
+        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
+    let active_run_ids = scheduled_run_ids(&state);
     {
         let mut cancel = state.cancel_flags.lock().unwrap();
         let mut pause = state.pause_flags.lock().unwrap();
@@ -5506,6 +5555,10 @@ pub async fn cancel_all_downloads(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let _scheduler = state
+        .download_scheduler_lock
+        .lock()
+        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
     let mut affected_entries: Vec<PersistedQueueEntry> = load_download_state(&state)?;
     let active_entries: Vec<PersistedQueueEntry> = {
         let entries = state.download_active_entries.lock().unwrap();
@@ -5521,15 +5574,14 @@ pub async fn cancel_all_downloads(
         .cloned()
         .collect::<Vec<_>>();
     {
+        let ids = scheduled_run_ids(&state);
         let mut cancel = state.cancel_flags.lock().unwrap();
-        for run_id in &active_run_ids {
-            cancel.insert(run_id.clone(), true);
+        let mut pause = state.pause_flags.lock().unwrap();
+        for run_id in ids {
+            pause.remove(&run_id);
+            cancel.insert(run_id, true);
         }
     }
-    let _scheduler = state
-        .download_scheduler_lock
-        .lock()
-        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
     let previous_runtime = {
         let mut queue = state.download_queue.lock().unwrap();
         let previous = queue.clone();
