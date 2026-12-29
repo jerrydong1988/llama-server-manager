@@ -128,6 +128,40 @@ fn parse_gguf_metadata_reader<R: Read + Seek>(
     parse_gguf_with_layout(path, file, &mut GgufLayout::default(), false)
 }
 
+// Distinguish a missing dimension (legacy fallback allowed) from a
+// malformed one. Metadata order must not decide which value wins.
+#[derive(Default)]
+struct GgufDimensions(std::collections::HashMap<String, Option<u32>>);
+
+impl GgufDimensions {
+    fn observe(&mut self, key: &str, raw: Option<i128>) {
+        let (prefix, field) = key.rsplit_once('.').unwrap_or(("", key));
+        if prefix.contains('.') || key.starts_with('.')
+            || !matches!(field, "context_length" | "nextn_predict_layers")
+        {
+            return;
+        }
+        let value = raw.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+        self.0.entry(key.to_owned())
+            .and_modify(|old| { if *old != value { *old = None; } })
+            .or_insert(value);
+    }
+
+    fn resolve(&self, architecture: Option<&str>, field: &str) -> Option<u32> {
+        if let Some(arch) = architecture {
+            if let Some(value) = self.0.get(&format!("{}.{field}", arch.to_ascii_lowercase())) {
+                return *value;
+            }
+        }
+        if let Some(value) = self.0.get(field) { return *value; }
+        if architecture.is_some() { return None; }
+        let suffix = format!(".{field}");
+        let mut candidates = self.0.iter().filter(|(key, _)| key.ends_with(&suffix));
+        let (_, value) = candidates.next()?;
+        if candidates.next().is_none() { *value } else { None }
+    }
+}
+
 fn parse_gguf_with_layout<R: Read + Seek>(
     path: &Path,
     file: &mut GgufReader<R>,
@@ -158,7 +192,7 @@ fn parse_gguf_with_layout<R: Read + Seek>(
         .map_err(|_| "GGUF metadata entry count is invalid".to_string())?;
     let mut budget = GgufParseBudget::default();
     let mut architecture: Option<String> = None;
-    let mut dimensions = std::collections::HashMap::new();
+    let mut dimensions = GgufDimensions::default();
     let mut file_type: Option<u32> = None;
     let mut shape = std::collections::BTreeMap::<String,u32>::new();
     let mut has_swa: Option<bool> = None;
@@ -183,6 +217,9 @@ fn parse_gguf_with_layout<R: Read + Seek>(
         let key = read_gguf_string(file, &mut budget)?;
         let key_lower = key.to_lowercase();
         let value_type = read_u32(file)?;
+        if !matches!(value_type, 4 | 5 | 10 | 11) {
+            dimensions.observe(&key_lower, None);
+        }
         let is_swa_key = key_lower.ends_with("attention.sliding_window");
 
         if key_lower.contains("vision")
@@ -250,14 +287,9 @@ fn parse_gguf_with_layout<R: Read + Seek>(
                 if is_swa_key {
                     has_swa = Some(raw > 0);
                 }
-                let Ok(value) = u32::try_from(raw) else { continue };
-                let (prefix, field) = key_lower.rsplit_once('.').unwrap_or(("", &key_lower));
-                if value > 0 && !prefix.contains('.')
-                    && matches!(field, "context_length" | "nextn_predict_layers")
-                {
-                    dimensions.insert(key_lower.clone(), value);
-                }
+                dimensions.observe(&key_lower, Some(raw));
                 if value_type != 4 { continue; }
+                let Ok(value) = u32::try_from(raw) else { continue };
                 // Keep only the unsigned architecture dimensions, never tensor data.
                 if ["block_count", "embedding_length", "attention.head_count", "attention.head_count_kv",
                     "attention.key_length", "attention.value_length", "full_attention_interval"]
@@ -275,25 +307,8 @@ fn parse_gguf_with_layout<R: Read + Seek>(
     if full_layout || layout.tensor_count == 1 {
         layout.read_tensors(file, &mut budget)?;
     }
-    // Architecture can follow the dimensions in the metadata table.
-    let dimension = |field: &str| {
-        if let Some(arch) = &architecture {
-            if let Some(value) = dimensions.get(&format!("{}.{field}", arch.to_ascii_lowercase())) {
-                return Some(*value);
-            }
-        }
-        if let Some(value) = dimensions.get(field) {
-            return Some(*value);
-        }
-        // Older files may omit the architecture. Never guess among conflicting keys.
-        if architecture.is_some() { return None; }
-        let suffix = format!(".{field}");
-        let mut candidates = dimensions.iter().filter(|(key, _)| key.ends_with(&suffix));
-        let (_, value) = candidates.next()?;
-        candidates.next().is_none().then_some(*value)
-    };
-    let context_length = dimension("context_length");
-    let mtp_layers = dimension("nextn_predict_layers");
+    let context_length = dimensions.resolve(architecture.as_deref(), "context_length");
+    let mtp_layers = dimensions.resolve(architecture.as_deref(), "nextn_predict_layers");
     let dims = |key:&str| shape.get(&format!("{}.{key}",architecture.as_deref()?.to_ascii_lowercase())).copied().filter(|x|*x>0);
     let embedded_mtp_tensor = if full_layout {
         match (dims("block_count"),mtp_layers) {
@@ -1070,6 +1085,24 @@ mod tests {
             }
         }
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn invalid_explicit_dimensions_do_not_inherit_legacy_defaults() {
+        use TestMetadataValue::*;
+        let path = std::env::temp_dir().join(format!("invalid-dims-{}.gguf", uuid::Uuid::new_v4()));
+        for bad in [U64(1 << 32), I64(-1), U32(0), String("8192")] {
+            write_test_gguf(&path, &[
+                ("context_length", U32(4096)), ("llama.context_length", bad),
+                ("llama.nextn_predict_layers", U32(1)), ("llama.nextn_predict_layers", U32(2)),
+                ("nextn_predict_layers", U32(3)), ("general.architecture", String("llama")),
+            ]);
+            let model = parse_gguf_metadata(&path).unwrap();
+            assert_eq!((model.context_length,model.capabilities.mtp_layers),(None,None));
+        }
+        write_test_gguf(&path, &[("general.architecture", String("llama")), ("context_length", U32(4096))]);
+        assert_eq!(parse_gguf_metadata(&path).unwrap().context_length, Some(4096));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

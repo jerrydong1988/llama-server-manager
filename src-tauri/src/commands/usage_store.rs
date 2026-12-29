@@ -264,11 +264,11 @@ fn open_path(path: &std::path::Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn insert(conn: &Connection, r: &UsageRecord) -> Result<(), String> {
+fn insert(conn: &Connection, r: &UsageRecord) -> Result<bool, String> {
     let day = r.completed_at.div_euclid(DAY_MS) * DAY_MS;
     let deleted: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_deletions WHERE ?1>=from_day AND ?1<to_day AND ?2<=cleared_at)", params![day,r.completed_at], |row| row.get(0)).map_err(|e| e.to_string())?;
     if deleted {
-        return Ok(());
+        return Ok(false);
     }
     let inserted = conn
         .execute(
@@ -287,7 +287,7 @@ fn insert(conn: &Connection, r: &UsageRecord) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     if inserted == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let id = serde_json::to_string(&(
         day,
@@ -331,15 +331,20 @@ fn insert(conn: &Connection, r: &UsageRecord) -> Result<(), String> {
         ],
     )
     .map_err(|e| e.to_string())?;
-    super::usage_performance::record(conn, r)
+    super::usage_performance::record(conn, r)?;
+    Ok(true)
 }
 
-fn write_batch(conn: &mut Connection, records: &[Box<UsageRecord>]) -> Result<(), String> {
+fn write_batch(conn: &mut Connection, records: &[UsageRecord]) -> Result<Option<i64>, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut oldest = None;
     for record in records {
-        insert(&tx, record)?;
+        if insert(&tx, record)? {
+            oldest = Some(oldest.map_or(record.completed_at, |time: i64| time.min(record.completed_at)));
+        }
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(oldest)
 }
 
 fn last_writer_error(conn: &Connection) -> Result<(Option<String>, Option<i64>), String> {
@@ -365,143 +370,8 @@ fn health(conn: &Connection, error: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn writer_loop(receiver: mpsc::Receiver<Write>, path: std::path::PathBuf) {
-    let mut conn = None;
-    let mut fault = super::usage_health::WriterFault::default();
-    let mut last_prune = 0;
-    let mut next_quota_prune = std::time::Instant::now();
-    let mut session = None;
-    loop {
-        let mut last_error: Option<String> = None;
-        let first = receiver.recv_timeout(Duration::from_secs(2));
-        let mut records = Vec::new();
-        let mut flushes = Vec::new();
-        let mut closing = matches!(first, Err(mpsc::RecvTimeoutError::Disconnected));
-        if let Ok(first) = first {
-            let mut pending = Some(first);
-            while let Some(write) = pending {
-                match write {
-                    Write::Start => {}
-                    Write::Record(r) => records.push(r),
-                    Write::Flush(f) => {
-                        flushes.push(f);
-                        break;
-                    }
-                    Write::Shutdown(f) => {
-                        flushes.push(f);
-                        closing = true;
-                        break;
-                    }
-                }
-                if records.len() >= 128 {
-                    break;
-                }
-                pending = receiver.try_recv().ok();
-            }
-        }
-        if conn.is_none() {
-            match open_path(&path) {
-                Ok(c) => conn = Some(c),
-                Err(e) => last_error = Some(e),
-            }
-        }
-        if session.is_none() {
-            match super::usage_health::WriterSession::start(&path) {
-                Ok(s) => session = Some(s),
-                Err(e) => last_error = Some(e),
-            }
-        }
-        let result = if let Some(c) = conn.as_mut() {
-            if let Some(session) = &session {
-                // Mark the batch as outstanding before committing it. A crash
-                // between these operations leaves a conservative gap warning.
-                if let Err(e) = session.update(
-                    c,
-                    PENDING.load(Ordering::Relaxed).max(records.len() as u64),
-                    None,
-                    None,
-                    false,
-                ) {
-                    last_error = Some(e);
-                }
-            }
-            let mut result = write_batch(c, &records);
-            // Idempotent event IDs make a retry safe even after an uncertain commit.
-            if result.is_err() {
-                result = write_batch(c, &records);
-            }
-            result
-        } else {
-            Err(last_error
-                .clone()
-                .unwrap_or_else(|| "Usage storage unavailable".into()))
-        };
-        if let Err(e) = &result {
-            DROPPED.fetch_add(records.len() as u64, Ordering::Relaxed);
-            WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
-            last_error = Some(e.clone());
-        }
-        super::atomic_counter::saturating_sub(&PENDING, records.len() as u64);
-        if !closing && std::time::Instant::now() >= next_quota_prune {
-            let more = match super::usage_quota::maintain(
-                &path.with_file_name("router-quota.db"),
-                super::telemetry::current_time_ms(),
-            ) {
-                Ok(more) => more,
-                Err(error) => {
-                    eprintln!("Quota history maintenance deferred: {error}");
-                    false
-                }
-            };
-            next_quota_prune =
-                std::time::Instant::now() + Duration::from_secs(if more { 2 } else { 900 });
-        }
-        if let Some(c) = conn.as_mut() {
-            let now = super::telemetry::current_time_ms();
-            if now - last_prune > 900_000 {
-                if let Err(e) = prune(c, now) {
-                    last_error = Some(e);
-                }
-                last_prune = now;
-            }
-            if let Some(session) = &session {
-                let completed = records.iter().map(|r| r.completed_at).min();
-                let committed = result.is_ok() && completed.is_some();
-                if let Err(e) = session.update(
-                    c,
-                    PENDING.load(Ordering::Relaxed),
-                    committed.then_some(now),
-                    completed
-                        .filter(|_| committed)
-                        .map(|t| now.saturating_sub(t).max(0)),
-                    closing
-                        && result.is_ok()
-                        && ACTIVE.load(Ordering::Relaxed) == 0
-                        && PENDING.load(Ordering::Relaxed) == 0,
-                ) {
-                    last_error = Some(e);
-                }
-            }
-            if let Err(e) = health(c, last_error.as_deref()) {
-                last_error = Some(e);
-            }
-            fault.observe(last_error, result.is_ok() && !records.is_empty(), now);
-            if let Some(session) = &session {
-                if let Err(error) = fault.persist(c, session) {
-                    eprintln!("Failed to persist usage writer diagnostics: {error}");
-                }
-            }
-        } else {
-            fault.observe(last_error, false, super::telemetry::current_time_ms());
-        }
-        for flush in flushes {
-            let _ = flush.send(result.clone());
-        }
-        if closing {
-            break;
-        }
-    }
-}
+mod writer;
+use writer::writer_loop;
 
 fn writer() -> Result<mpsc::SyncSender<Write>, String> {
     let mut guard = WRITER.lock().map_err(|e| e.to_string())?;
@@ -813,6 +683,18 @@ mod tests {
     }
 
     #[test]
+    fn batch_reports_only_new_committed_records_for_recovery() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        schema(&conn).unwrap();
+        let r = request();
+        let completed = r.completed_at;
+        let records = vec![r];
+        assert_eq!(write_batch(&mut conn, &records).unwrap(), Some(completed));
+        assert_eq!(write_batch(&mut conn, &records).unwrap(), None);
+        assert_eq!(write_batch(&mut conn, &[]).unwrap(), None);
+    }
+
+    #[test]
     fn initialized_read_connection_does_not_wait_for_writer() {
         let dir = std::env::temp_dir().join(format!("usage-read-lock-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -871,7 +753,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         schema(&conn).unwrap();
         let r = request();
-        write_batch(&mut conn, &[Box::new(r.clone()), Box::new(r)]).unwrap();
+        write_batch(&mut conn, &[r.clone(), r]).unwrap();
         let q = UsageQuery {
             from: DAY_MS,
             to: 2 * DAY_MS,
@@ -907,7 +789,7 @@ mod tests {
         c.quality = "not_applicable".into();
         a.key_name = "Same name".into();
         b.key_name = a.key_name.clone();
-        write_batch(&mut conn, &[Box::new(a), Box::new(b), Box::new(c)]).unwrap();
+        write_batch(&mut conn, &[a, b, c]).unwrap();
         let mut q = UsageQuery {
             from: DAY_MS,
             to: 2 * DAY_MS,
@@ -1035,7 +917,7 @@ mod tests {
         let a = request();
         let mut b = request();
         b.request_id = "bad".into();
-        let batch = [Box::new(a), Box::new(b)];
+        let batch = [a, b];
         assert!(write_batch(&mut conn, &batch).is_err());
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM usage_performance_daily", [], |r| r
@@ -1086,7 +968,7 @@ mod tests {
                     r.key_id = format!("key-{}", i % 10);
                     r.duration_ms = 100 + i * 37;
                     r.first_output_ms = Some(10 + i * 3);
-                    Box::new(r)
+                    r
                 })
                 .collect();
             write_batch(&mut conn, &records).unwrap();

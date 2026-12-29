@@ -1085,28 +1085,12 @@ impl RuntimeSupervisor {
         };
         let pid = child.id();
         let lookup_registration = crate::lookup_cache_store::register(pid, lookup_run);
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            if checkpoint_eligibility.eligible {
-                let _ = self
-                    .checkpoint_coordinator
-                    .store()
-                    .cleanup_scratch(&spec.instance_id);
-            }
-            return Err("Unable to capture server stdout".into());
-        };
-        let Some(stderr) = child.stderr.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            if checkpoint_eligibility.eligible {
-                let _ = self
-                    .checkpoint_coordinator
-                    .store()
-                    .cleanup_scratch(&spec.instance_id);
-            }
-            return Err("Unable to capture server stderr".into());
-        };
+        let (stdout, stderr) = crate::commands::server::take_server_pipes(&mut child)
+            .inspect_err(|_| {
+                if checkpoint_eligibility.eligible {
+                    let _ = self.checkpoint_coordinator.store().cleanup_scratch(&spec.instance_id);
+                }
+            })?;
         let (start_time, executable_path) = match read_process_identity(pid) {
             Some(identity) => identity,
             None => {

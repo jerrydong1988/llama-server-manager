@@ -3,6 +3,7 @@ mod directory;
 #[path = "download_ownership.rs"]
 mod ownership;
 mod recovery;
+mod cleanup;
 #[cfg(test)]
 mod control_tests;
 use recovery::merge_crash_recovered_inflight;
@@ -1711,7 +1712,18 @@ async fn download_single_file(
     let shared = app.state::<AppState>();
     let path_key = normalized_destination_key(&final_path);
 
-    let scheduler = shared.download_scheduler_lock.lock().unwrap();
+    // Inspect reservations under the same scheduler lock that publishes them.
+    // A replacement must not claim partials before old cleanup has finished.
+    let scheduler = loop {
+        let mut pending = {
+            let guard = shared.download_scheduler_lock.lock().unwrap();
+            let Some(wait) = cleanup::pending(&ctx.task_id, &ctx.file_name) else {
+                break guard;
+            };
+            wait
+        };
+        let _ = pending.changed().await;
+    };
     if let Some(batch) = &ctx.batch_id {
         let owned = shared
             .download_active_entries
@@ -5795,14 +5807,24 @@ fn detach_cancelled_batches(
 }
 
 pub async fn cancel_all_downloads(
-    state: tauri::State<'_, AppState>,
+    _state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let _scheduler = state
+    // Commit under the scheduler; do not occupy an async executor thread
+    // during persistence, path verification, or filesystem cleanup.
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = worker.state::<AppState>();
+        cancel_all_blocking(&state, &worker)
+    }).await.map_err(|error| format!("Download cancellation worker failed: {error}"))?
+}
+
+fn cancel_all_blocking(state: &AppState, app: &tauri::AppHandle) -> Result<(), String> {
+    let scheduler = state
         .download_scheduler_lock
         .lock()
         .map_err(|_| "download scheduler lock is poisoned".to_string())?;
-    let previous = load_download_state(&state)?;
+    let previous = load_download_state(state)?;
     let queued = state.download_queue.lock().unwrap().clone();
     let active_entries: Vec<_> = state
         .download_active_entries
@@ -5818,15 +5840,15 @@ pub async fn cancel_all_downloads(
 
     let history = cancel_all_history(previous.clone(), queued, &active_entries);
     for entry in &active_entries {
-        register_completed_download_artifacts(&state, entry)?;
+        register_completed_download_artifacts(state, entry)?;
     }
-    save_download_state(&history, &state)?;
+    save_download_state(&history, state)?;
     // Clear the inflight file while excluding new snapshots. Older scheduled
     // snapshots cannot overwrite clear_inflight_state's generation.
     {
         let mut active = state.download_active_entries.lock().unwrap();
-        if let Err(error) = clear_inflight_state(&state) {
-            save_download_state(&previous, &state)
+        if let Err(error) = clear_inflight_state(state) {
+            save_download_state(&previous, state)
                 .map_err(|rollback| format!("{error}; failed to restore queue: {rollback}"))?;
             return Err(error);
         }
@@ -5837,66 +5859,6 @@ pub async fn cancel_all_downloads(
     state.download_queue.lock().unwrap().clear();
     state.download_slot_notify.notify_waiters();
 
-    let base_dir = state
-        .config_dir
-        .lock()
-        .unwrap()
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    for entry in &affected_entries {
-        if validate_queue_entry(&base_dir, entry).is_err() {
-            continue;
-        }
-        let managed_root = match queue_entry_managed_root(&base_dir, entry) {
-            Ok(root) => root,
-            Err(_) => continue,
-        };
-        let repo_dir = match queue_entry_download_dir(&base_dir, entry) {
-            Ok(path) => path,
-            Err(_) => continue,
-        };
-        for file in &entry.files {
-            if matches!(file.status.as_deref(), Some("completed" | "error")) {
-                continue;
-            }
-            let Ok(dir) = remote_parent_dir(&repo_dir, &file.path) else {
-                continue;
-            };
-            let Ok(_) = sanitize_file_name(&file.name) else {
-                continue;
-            };
-            let (_, temp_path, metadata_path) = build_download_paths(&dir, &file.name);
-            if !file
-                .run_id
-                .as_ref()
-                .is_some_and(|run_id| active_run_ids.contains(run_id))
-            {
-                let Ok(temp_path) = verified_managed_cleanup_path(&managed_root, &temp_path) else {
-                    continue;
-                };
-                let Ok(metadata_path) =
-                    verified_managed_cleanup_path(&managed_root, &metadata_path)
-                else {
-                    continue;
-                };
-                for path in [&temp_path, &metadata_path] {
-                    match ownership::remove(
-                        &state,
-                        file.task_id.as_deref().unwrap_or_default(),
-                        &managed_root,
-                        path,
-                    ) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => {
-                            return Err(format!("Failed to remove {}: {error}", path.display()))
-                        }
-                    }
-                }
-            }
-        }
-    }
     for entry in active_entries {
         for file in entry.files.into_iter().filter(should_cancel) {
             let _ = app.emit(
@@ -5913,7 +5875,9 @@ pub async fn cancel_all_downloads(
             );
         }
     }
-    Ok(())
+    let _reservation = cleanup::Reservation::new(&affected_entries, &active_run_ids);
+    drop(scheduler);
+    cleanup::remove_partials(state, &affected_entries, &active_run_ids)
 }
 
 // Concurrency control commands.
