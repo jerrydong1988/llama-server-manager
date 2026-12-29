@@ -36,15 +36,12 @@ type DownloadEventPayload = {
 
 declare global {
   interface Window {
-    __lsm_listener_registry?: Record<string, 'pending' | 'registered'>
-    __lsm_listener_retries?: Record<string, ReturnType<typeof setTimeout>>
+    __lsmDisposeListeners?: () => void
   }
 }
 
 const lastProgressUpdate: Record<string, number> = {}
 let scanModelDebounce: ReturnType<typeof setTimeout> | null = null
-let sysMetricsTimer: ReturnType<typeof setTimeout> | null = null
-let sysMetricsInFlight = false
 let runtimeManagedIds = new Set<string>()
 
 function reportedHealth(status?: string): 'ok' | 'fail' | 'pending' {
@@ -126,25 +123,28 @@ function applyDownloadPatch(
 }
 
 function startSysMetricsPolling(store: StoreLike) {
-  if (sysMetricsTimer) return
+  let stopped = false
+  let sysMetricsTimer: ReturnType<typeof setTimeout>
 
   const fetchSysMetrics = async () => {
-    if (sysMetricsInFlight) return
-    sysMetricsInFlight = true
+    if (stopped) return
     try {
       const metrics = await invoke<SystemMetrics>('get_system_health')
-      store.getState().setSysMetrics(metrics)
+      if (!stopped) store.getState().setSysMetrics(metrics)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      store.getState().addRuntimeWarning(`system metrics polling failed: ${message}`)
+      if (!stopped) store.getState().addRuntimeWarning(`system metrics polling failed: ${message}`)
     } finally {
-      sysMetricsInFlight = false
       const delay = document.visibilityState === 'hidden' ? 10_000 : 2_000
-      sysMetricsTimer = setTimeout(fetchSysMetrics, delay)
+      if (!stopped) sysMetricsTimer = setTimeout(fetchSysMetrics, delay)
     }
   }
 
   sysMetricsTimer = setTimeout(fetchSysMetrics, 0)
+  return () => {
+    stopped = true
+    clearTimeout(sysMetricsTimer)
+  }
 }
 
 function warnListenerFailure(store: StoreLike, eventName: string, error: unknown) {
@@ -154,45 +154,42 @@ function warnListenerFailure(store: StoreLike, eventName: string, error: unknown
 
 const LISTENER_RETRY_DELAYS = [250, 1_000, 3_000, 10_000, 30_000]
 
-function registerListener<T>(
-  store: StoreLike,
-  eventName: string,
-  handler: (event: Event<T>) => void,
-  attempt = 0,
-) {
-  const globalWindow = window as Window & typeof globalThis
-  const registry = globalWindow.__lsm_listener_registry ||= {}
-  globalWindow.__lsm_listener_retries ||= {}
-  if (registry[eventName]) return
-
-  registry[eventName] = 'pending'
-  void listen<T>(eventName, handler)
-    .then(() => {
-      registry[eventName] = 'registered'
-      const retry = globalWindow.__lsm_listener_retries?.[eventName]
-      if (retry) clearTimeout(retry)
-      delete globalWindow.__lsm_listener_retries?.[eventName]
-    })
-    .catch((error) => {
-      delete registry[eventName]
-      warnListenerFailure(store, eventName, error)
-      if (attempt >= LISTENER_RETRY_DELAYS.length) return
-      globalWindow.__lsm_listener_retries![eventName] = setTimeout(
-        () => registerListener(store, eventName, handler, attempt + 1),
-        LISTENER_RETRY_DELAYS[attempt],
-      )
-    })
-}
-
 export function registerGlobalStoreListeners(
   store: StoreLike,
   startupTimings: { name: string; ms: number }[],
 ) {
+  if (window.__lsmDisposeListeners) return window.__lsmDisposeListeners
+  let disposed = false
+  const subscriptions = new Set<() => void>()
+  const retries = new Set<ReturnType<typeof setTimeout>>()
+  function registerListener<T>(
+    owner: StoreLike,
+    eventName: string,
+    handler: (event: Event<T>) => void,
+    attempt = 0,
+  ) {
+    if (disposed) return
+    void listen<T>(eventName, event => {
+      if (!disposed) handler(event)
+    }).then(unlisten => {
+      if (disposed) unlisten()
+      else subscriptions.add(unlisten)
+    }).catch(error => {
+      if (disposed) return
+      warnListenerFailure(owner, eventName, error)
+      if (attempt >= LISTENER_RETRY_DELAYS.length) return
+      const timer = setTimeout(() => {
+        retries.delete(timer)
+        registerListener(owner, eventName, handler, attempt + 1)
+      }, LISTENER_RETRY_DELAYS[attempt])
+      retries.add(timer)
+    })
+  }
   let managementReloadPending = false
   let managementReloadAgain = false
   registerListener<{ operation: string; revision: number; status?: string; resource_id?: string; download_effect?: { clear_statuses?: string[]; cancel_all?: boolean; deleted_file?: string } | null }>(store, 'management-config-changed', (event) => {
     const operation = event.payload.operation
-    const report = (error: unknown) => store.getState().addRuntimeWarning(`管理状态同步失败：${String(error)}`)
+    const report = (error: unknown) => !disposed && store.getState().addRuntimeWarning(`管理状态同步失败：${String(error)}`)
     if (event.payload.status === 'succeeded') {
       window.dispatchEvent(new CustomEvent('lsm-management-resource-changed', { detail: { operation } }))
       if (operation === 'instances.clear_log' && event.payload.resource_id) {
@@ -203,17 +200,17 @@ export function registerGlobalStoreListeners(
     if (operation.startsWith('engines.')) {
       const generation = beginEngineInventoryRequest()
       void invoke<AppState['engines']>('get_engines').then(engines => {
-        if (isCurrentEngineInventoryRequest(generation)) store.setState({ engines })
+        if (!disposed && isCurrentEngineInventoryRequest(generation)) store.setState({ engines })
       }).catch(error => { if (isCurrentEngineInventoryRequest(generation)) report(error) })
     }
     if (operation.startsWith('models.')) {
       const generation = beginModelInventoryRequest()
       void invoke<AppState['models']>('get_models').then(models => {
-        if (isCurrentModelInventoryRequest(generation)) store.setState({ models })
+        if (!disposed && isCurrentModelInventoryRequest(generation)) store.setState({ models })
       }).catch(error => { if (isCurrentModelInventoryRequest(generation)) report(error) })
     }
     if (operation.startsWith('cluster.')) {
-      void refreshWorkerInventory(workers => store.setState({ workers })).catch(report)
+      void refreshWorkerInventory(workers => { if (!disposed) store.setState({ workers }) }).catch(report)
     }
     if (operation.startsWith('downloads.')) {
       const refresh = ++managementDownloadRefresh
@@ -232,7 +229,7 @@ export function registerGlobalStoreListeners(
       }
       void invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
         .then(snapshot => {
-          if (refresh !== managementDownloadRefresh) return
+          if (disposed || refresh !== managementDownloadRefresh) return
           store.getState().restoreDownloadQueue(snapshot.queue)
           window.__downloadSnapshotMeta = snapshot
           window.dispatchEvent(new Event('lsm-download-settings-changed'))
@@ -248,9 +245,16 @@ export function registerGlobalStoreListeners(
     void (async () => {
       do {
         managementReloadAgain = false
-        await store.getState().loadConfig()
-      } while (managementReloadAgain && !hasUnsavedManagementChanges(store.getState()))
-    })().catch(report).finally(() => { managementReloadPending = false })
+        try {
+          await store.getState().loadConfig()
+        } catch (error) {
+          report(error)
+        }
+      } while (!disposed && managementReloadAgain && !hasUnsavedManagementChanges(store.getState()))
+    })().catch(report).finally(() => {
+      managementReloadAgain = false
+      managementReloadPending = false
+    })
   })
   let checkpointSnapshotReceived = false
   let checkpointHydrationWarning: string | null = null
@@ -340,12 +344,12 @@ export function registerGlobalStoreListeners(
 
   invoke<Record<string, CheckpointStatus>>('list_checkpoint_statuses')
     .then(statuses => {
-      if (!checkpointSnapshotReceived) store.getState().hydrateCheckpointStatuses(statuses)
+      if (!disposed && !checkpointSnapshotReceived) store.getState().hydrateCheckpointStatuses(statuses)
     })
     .catch(error => {
       // A full authenticated snapshot may arrive before this older request
       // settles. Do not reintroduce an already recovered startup warning.
-      if (checkpointSnapshotReceived) return
+      if (disposed || checkpointSnapshotReceived) return
       checkpointHydrationWarning = `checkpoint status hydration failed: ${error?.message || String(error)}`
       store.getState().addRuntimeWarning(checkpointHydrationWarning)
     })
@@ -446,8 +450,9 @@ export function registerGlobalStoreListeners(
   })
 
   invoke<MonitoringFrame[]>('get_monitoring_series', { rangeMs: 3_600_000 })
-    .then((frames) => store.getState().hydrateMonitoringFrames(frames))
+    .then((frames) => { if (!disposed) store.getState().hydrateMonitoringFrames(frames) })
     .catch((error) => {
+      if (disposed) return
       store.getState().addRuntimeWarning(
         `monitoring timeline hydration failed: ${error?.message || String(error)}`,
       )
@@ -573,11 +578,15 @@ export function registerGlobalStoreListeners(
 
   registerListener<{ taskId?: string; fileName: string; version?: number }>(store, 'download-removed', (event) => {
     const state = store.getState()
-    const taskId = event.payload.taskId || Object.values(state.downloadTasks).find((task) => (
-      task.fileName === event.payload.fileName
-      && versionMatches(event.payload, task)
-    ))?.id
-    if (!taskId) return
+    let taskId = event.payload.taskId
+    if (!taskId) {
+      const matches = Object.values(state.downloadTasks).filter(task =>
+        task.fileName === event.payload.fileName && versionMatches(event.payload, task))
+      if (matches.length !== 1) return
+      taskId = matches[0].id
+    }
+    const current = state.downloadTasks[taskId]
+    if (!current || (event.payload.version !== undefined && !versionMatches(event.payload, current))) return
 
     const tasks = { ...state.downloadTasks }
     delete tasks[taskId]
@@ -585,5 +594,25 @@ export function registerGlobalStoreListeners(
     state.setDownloadTasks(tasks)
   })
 
-  startSysMetricsPolling(store)
+  const stopPolling = startSysMetricsPolling(store)
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    delete window.__lsmDisposeListeners
+    stopPolling()
+    for (const timer of retries) clearTimeout(timer)
+    if (scanModelDebounce) clearTimeout(scanModelDebounce)
+    scanModelDebounce = null
+    runtimeManagedIds.clear()
+    runtimeBridgeWarnings.clear()
+    lastReportedRuntimeStatusError = null
+    for (const id of Object.keys(lastProgressUpdate)) delete lastProgressUpdate[id]
+    for (const unsubscribe of subscriptions) {
+      try { unsubscribe() } catch (error) { warnListenerFailure(store, 'cleanup', error) }
+    }
+    subscriptions.clear()
+    retries.clear()
+  }
+  window.__lsmDisposeListeners = dispose
+  return dispose
 }

@@ -626,18 +626,6 @@ fn next_proxy_task_id() -> u32 {
     PROXY_TASK_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-fn is_local_bind_host(host: &str) -> bool {
-    let trimmed = host.trim();
-    let host = trimmed
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
 fn proxy_status_from_state(state: &AppState) -> ProxyStatus {
     let config = state.proxy_config.lock().unwrap().clone();
     let running = state.proxy_shutdown.lock().unwrap().is_some();
@@ -724,7 +712,7 @@ pub(crate) fn normalize_and_validate_proxy_config(
     if config.host.is_empty() {
         config.host = "127.0.0.1".to_string();
     }
-    if !is_local_bind_host(&config.host) {
+    if !crate::utils::is_loopback_bind_host(&config.host) {
         return Err(
             "内置代理仅允许监听本机回环地址；远程访问请使用提供 TLS 的反向代理或 SSH 隧道。"
                 .to_string(),
@@ -1886,7 +1874,7 @@ fn validate_proxy_config_update(
         .and_then(|value| value.split_once(']').map(|(host, _)| host))
         .or_else(|| bound_addr.rsplit_once(':').map(|(host, _)| host))
         .unwrap_or(bound_addr);
-    if !is_local_bind_host(bound_host) {
+    if !crate::utils::is_loopback_bind_host(bound_host) {
         return Err("代理运行期间检测到非本机监听地址；请停止代理并改为回环地址".to_string());
     }
     Ok(())
@@ -4066,7 +4054,7 @@ async fn start_proxy_locked(app: tauri::AppHandle) -> Result<ProxyStatus, String
         }
     };
     config.enabled = true;
-    if !is_local_bind_host(&config.host) {
+    if !crate::utils::is_loopback_bind_host(&config.host) {
         let msg = "内置代理仅允许监听本机回环地址".to_string();
         *state.proxy_last_error.lock().unwrap() = Some(msg.clone());
         return Err(msg);
