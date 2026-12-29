@@ -83,20 +83,17 @@ fn cancel_all_during_backoff_detaches_old_workers_and_keeps_only_history() {
         "cancelled",
     ]);
     let mut workers = HashMap::from([(active.id.clone(), active.clone())]);
-    let history = cancel_all_history(
+    let (history, receipt) = plan_cancel_all(
         vec![batch(&["queued"; 7])],
         vec![],
         std::slice::from_ref(&active),
     );
     let mut cancel = HashMap::new();
     let mut pause = HashMap::from([("run-2".to_string(), true), ("run-3".to_string(), true)]);
-    let notify: Vec<_> = active
-        .files
-        .iter()
-        .filter(|f| should_cancel(f))
-        .map(|f| f.task_id.as_deref().unwrap())
-        .collect();
+    let notify: Vec<_> = receipt.cancelled.iter().map(|run| run.task_id.as_str()).collect();
     assert_eq!(notify, ["task-2", "task-3", "task-4", "task-5"]);
+    assert_eq!(serde_json::to_value(receipt).unwrap()["cancelled"][0],
+        serde_json::json!({"taskId":"task-2","runId":"run-2","version":3}));
     detach_cancelled_batches(
         &mut workers,
         &HashSet::from(["run-4".into()]),
@@ -116,6 +113,27 @@ fn cancel_all_during_backoff_detaches_old_workers_and_keeps_only_history() {
     let mut restored: Vec<PersistedQueueEntry> = serde_json::from_slice(&encoded).unwrap();
     prepare_restored_entry(&mut restored[0], true);
     assert!(!is_restore_runnable(&restored[0]));
+}
+
+#[test]
+fn cancel_receipt_covers_persisted_and_queued_runs_without_duplicates() {
+    let mut paused = batch(&["paused", "queued"]);
+    paused.files[0].run_id = None;
+    paused.files[0].version = None;
+    let mut queued = paused.clone();
+    queued.files.remove(0);
+    queued.files[0].version = Some(4);
+    queued.files[0].run_id = Some("replacement".into());
+    let (history, receipt) = plan_cancel_all(vec![paused], vec![queued], &[]);
+    assert!(history.is_empty());
+    assert_eq!(serde_json::to_value(receipt).unwrap(), serde_json::json!({
+        "cancelled":[
+            {"taskId":"task-0","runId":null,"version":0},
+            {"taskId":"task-1","runId":"replacement","version":4},
+        ]
+    }));
+    let (_, empty) = plan_cancel_all(vec![batch(&["completed","error","cancelled"])], vec![], &[]);
+    assert!(empty.cancelled.is_empty());
 }
 
 #[test]

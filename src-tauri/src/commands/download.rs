@@ -5775,15 +5775,46 @@ pub async fn pause_all_downloads(state: tauri::State<'_, AppState>) -> Result<Ve
     Ok(affected)
 }
 
-fn cancel_all_history(
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelledRun {
+    task_id: String,
+    run_id: Option<String>,
+    version: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CancelAllResult {
+    cancelled: Vec<CancelledRun>,
+}
+
+// Compute both sides of the same transition under the scheduler. The runtime
+// copy wins over any older queued copy of a completed or failed sibling.
+fn plan_cancel_all(
     previous: Vec<PersistedQueueEntry>,
     mut queued: Vec<PersistedQueueEntry>,
     active: &[PersistedQueueEntry],
-) -> Vec<PersistedQueueEntry> {
+) -> (Vec<PersistedQueueEntry>, CancelAllResult) {
     queued.extend_from_slice(active);
     let mut history = merge_download_snapshot(previous, queued);
+    let mut cancelled = Vec::new();
+    for entry in &history {
+        for file in entry.files.iter().filter(|file| should_cancel(file)) {
+            let Some(id) = file.task_id.as_ref().filter(|id| !id.is_empty()) else {
+                // Never invent a task ID or match by filename for a legacy row.
+                continue;
+            };
+            cancelled.push(CancelledRun {
+                task_id: id.clone(),
+                run_id: file.run_id.clone(),
+                version: file.version.unwrap_or(0),
+            });
+        }
+    }
+    cancelled.sort_unstable();
+    cancelled.dedup();
     retain_cancel_all_terminal_entries(&mut history);
-    history
+    (history, CancelAllResult { cancelled })
 }
 
 fn detach_cancelled_batches(
@@ -5809,7 +5840,7 @@ fn detach_cancelled_batches(
 pub async fn cancel_all_downloads(
     _state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
-) -> Result<(), String> {
+) -> Result<CancelAllResult, String> {
     // Commit under the scheduler; do not occupy an async executor thread
     // during persistence, path verification, or filesystem cleanup.
     let worker = app.clone();
@@ -5819,7 +5850,7 @@ pub async fn cancel_all_downloads(
     }).await.map_err(|error| format!("Download cancellation worker failed: {error}"))?
 }
 
-fn cancel_all_blocking(state: &AppState, app: &tauri::AppHandle) -> Result<(), String> {
+fn cancel_all_blocking(state: &AppState, app: &tauri::AppHandle) -> Result<CancelAllResult, String> {
     let scheduler = state
         .download_scheduler_lock
         .lock()
@@ -5838,7 +5869,7 @@ fn cancel_all_blocking(state: &AppState, app: &tauri::AppHandle) -> Result<(), S
     affected_entries.extend(active_entries.clone());
     affected_entries.extend(queued.clone());
 
-    let history = cancel_all_history(previous.clone(), queued, &active_entries);
+    let (history, receipt) = plan_cancel_all(previous.clone(), queued, &active_entries);
     for entry in &active_entries {
         register_completed_download_artifacts(state, entry)?;
     }
@@ -5859,25 +5890,16 @@ fn cancel_all_blocking(state: &AppState, app: &tauri::AppHandle) -> Result<(), S
     state.download_queue.lock().unwrap().clear();
     state.download_slot_notify.notify_waiters();
 
-    for entry in active_entries {
-        for file in entry.files.into_iter().filter(should_cancel) {
-            let _ = app.emit(
-                "download-cancelled",
-                serde_json::json!({
-                    "taskId": file.task_id.as_deref().unwrap_or(""),
-                    "runId": file.run_id.as_deref().unwrap_or(""),
-                    "version": file.version.unwrap_or(0),
-                    "fileName": &file.name,
-                    "repoId": &entry.repo_id,
-                    "source": &entry.source,
-                    "remotePath": &file.path,
-                }),
-            );
-        }
-    }
     let _reservation = cleanup::Reservation::new(&affected_entries, &active_run_ids);
     drop(scheduler);
-    cleanup::remove_partials(state, &affected_entries, &active_run_ids)
+
+    // Queue cancellation is already durable. Notify connected windows even
+    // when removing partials takes a long time or subsequently fails.
+    if !receipt.cancelled.is_empty() {
+        let _ = app.emit("download-batch-cancelled", &receipt);
+    }
+    cleanup::remove_partials(state, &affected_entries, &active_run_ids)?;
+    Ok(receipt)
 }
 
 // Concurrency control commands.
@@ -6242,7 +6264,7 @@ pub mod ipc {
     pub async fn cancel_all_downloads(
         state: tauri::State<'_, AppState>,
         app: tauri::AppHandle,
-    ) -> crate::error::AppResult<()> {
+    ) -> crate::error::AppResult<CancelAllResult> {
         super::cancel_all_downloads(state, app)
             .await
             .map_err(crate::error::AppError::from)

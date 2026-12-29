@@ -793,6 +793,7 @@ type BrowserTestControl = {
   liveRates?: () => unknown
   failProxyStatus: boolean
   downloadQueueOverride: PersistedQueueEntry[] | null
+  finishCancelAll?: () => void
   downloadSettingsOverride: Partial<DownloadManagerSnapshot> | null
   failProxyTargets: boolean
   failRuntimeStatus: boolean
@@ -1672,6 +1673,17 @@ mockIPC((command, payload) => {
     case 'test_connection':
       if (new URLSearchParams(window.location.search).get('connection') === 'fail') throw new Error('Connection refused')
       return 'HTTP 200'
+    case 'cancel_all_downloads':
+      if (BROWSER_SCENARIO === 'download-resume') {
+        return new Promise(resolve => {
+          control.finishCancelAll = () => {
+            delete control.finishCancelAll
+            resolve({ cancelled: [{ taskId: 'browser-download-task', runId: 'browser-download-run', version: 1 }] })
+          }
+        })
+      }
+      return { cancelled: [] }
+    case 'enqueue_download_queue': return null
     case 'process_download_queue': return null
     case 'get_proxy_config': return { ...clone(proxyConfig), config_revision: JSON.stringify(proxyConfig) }
     case 'get_router_performance': return routerPerformanceMock((args.query || {}) as Record<string, unknown>)
