@@ -177,6 +177,10 @@ async function main() {
   const completedPath = path.join(mixedDir, repo, tiny)
   const digest = () => crypto.createHash('sha256').update(fs.readFileSync(completedPath)).digest('hex')
   const original = digest()
+  const oldPartial = path.join(mixedDir, repo, remote + '.part')
+  const sibling = oldPartial + '.keep'
+  assert.ok(fs.statSync(oldPartial).size > 0)
+  fs.writeFileSync(sibling, 'unrelated', { flag: 'wx' })
   await mcp.mutate('downloads.cancel_all')
   const cancelled = await until('mixed batch settled', s => s.active_count === 0)
   assert.equal(find(cancelled, doneId)?.status, 'completed')
@@ -184,6 +188,18 @@ async function main() {
   assert.equal(find(cancelled, liveId), undefined)
   assert.equal(digest(), original)
   record('cancel-all-keeps-finished-file-and-removes-paused-sibling', { sha256: original })
+  assert.equal(fs.existsSync(oldPartial), false)
+  assert.equal(fs.existsSync(oldPartial + '.json'), false)
+  assert.equal(fs.readFileSync(sibling, 'utf8'), 'unrelated')
+  const replacement = await client.mutate('downloads.add', { source, repo, files: [remote], directory: mixedDir })
+  const newId = replacement.files[0].task_id
+  assert.notEqual(newId, pauseId)
+  await until('new transfer claims the cleaned destination', state => find(state, newId)?.downloaded > 0)
+  assert.ok(fs.statSync(oldPartial).size > 0)
+  await client.mutate('downloads.cancel_all')
+  await until('replacement drained', state => state.active_count === 0 && !find(state, newId))
+  assert.equal(fs.readFileSync(sibling, 'utf8'), 'unrelated')
+  record('cleanup-removes-only-owned-partials-and-allows-destination-reuse')
 
   // Model a process interruption between terminal persistence and inflight
   // cleanup. Only write a new fixture inside this stopped test host's data.

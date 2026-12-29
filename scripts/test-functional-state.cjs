@@ -169,6 +169,23 @@ async function workerPageRefreshOrdering() {
   await managementInventoryOrdering()
   await workerPageRefreshOrdering()
   reset()
+  state.instances = []
+  const reloads = []
+  state.loadConfig = () => new Promise((resolve, reject) => reloads.push({ resolve, reject }))
+  const changed = () => emit('management-config-changed', { operation: 'instances.update', revision: 99 })
+  changed(); changed(); changed()
+  assert.equal(reloads.length, 1)
+  reloads[0].reject(new Error('temporary load failure'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reloads.length, 2)
+  assert.match(state.runtimeWarnings.at(-1), /temporary load failure/)
+  reloads[1].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  changed()
+  assert.equal(reloads.length, 3)
+  reloads[2].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  reset()
   for (const id of ['a', 'b']) state.downloadTasks[id] = { id, repoId: id, fileName: 'same.gguf', version: 2 }
   emit('download-removed', { fileName: 'same.gguf', version: 2 })
   emit('download-removed', { taskId: 'a', fileName: 'same.gguf', version: 1 })

@@ -286,6 +286,26 @@ fn terminate_spawned_child(child: &mut crate::engine_process::Child) -> Result<(
     result
 }
 
+#[cfg(windows)]
+type OutputPipes = (std::fs::File, std::fs::File);
+#[cfg(not(windows))]
+type OutputPipes = (std::process::ChildStdout, std::process::ChildStderr);
+
+// Claim both pipes before handing either one to a log pump. Keep ownership
+// of the child here until the caller can safely start monitoring it.
+pub(crate) fn take_server_pipes(child: &mut crate::engine_process::Child) -> Result<OutputPipes, String> {
+    let missing = match (child.stdout.take(), child.stderr.take()) {
+        (Some(stdout), Some(stderr)) => return Ok((stdout, stderr)),
+        (None, _) => "stdout",
+        (_, None) => "stderr",
+    };
+    let message = format!("Unable to capture server {missing}");
+    match terminate_spawned_child(child) {
+        Ok(()) => Err(message),
+        Err(error) => Err(format!("{message}; {error}")),
+    }
+}
+
 // Generate CLI command.
 
 pub(crate) fn format_command_for_display(command: &[String]) -> String {
@@ -3406,14 +3426,9 @@ async fn start_server_impl(
 
     let pid = child.id();
     let lookup_registration = crate::lookup_cache_store::register(pid, lookup_run);
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Unable to capture server stdout".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Unable to capture server stderr".to_string())?;
+    let (stdout, stderr) = take_server_pipes(&mut child).map_err(|message| {
+        AppError::new("PROCESS_OUTPUT", message, false).with_context("instanceId", instance_id.clone())
+    })?;
     let stdout_pump = spawn_log_pump(stdout, log_writer.clone());
     let stderr_pump = spawn_log_pump(stderr, log_writer.clone());
 
@@ -8001,6 +8016,25 @@ mod perf_parser_tests {
         assert!(validate_instance_id("../instances").is_err());
         assert!(validate_instance_id("nested/instance").is_err());
         assert!(validate_instance_id("").is_err());
+    }
+
+    #[test]
+    fn missing_output_after_spawn_terminates_the_live_child() {
+        #[cfg(windows)]
+        let args = vec![
+            format!(r"{}\System32\ping.exe", std::env::var("SystemRoot").unwrap()),
+            "-n".into(), "12".into(), "127.0.0.1".into(),
+        ];
+        #[cfg(not(windows))]
+        let args = vec!["/bin/sleep".into(), "12".into()];
+        for missing in ["stdout", "stderr"] {
+            let mut child = crate::engine_process::spawn(&args, None, &InstanceConfig::default()).unwrap();
+            assert!(child.try_wait().unwrap().is_none());
+            if missing == "stdout" { drop(child.stdout.take()); } else { drop(child.stderr.take()); }
+            let error = take_server_pipes(&mut child).unwrap_err();
+            assert!(error.ends_with(missing), "{error}");
+            assert!(child.try_wait().unwrap().is_some());
+        }
     }
 
     #[test]

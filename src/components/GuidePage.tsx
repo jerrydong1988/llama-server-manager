@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { marked } from 'marked'
+import { sanitizeGuide } from './guide/sanitizeGuide'
 import { open as openExternal } from '@tauri-apps/plugin-shell'
 import { ArrowUp, Search, CheckCircle2, ChevronDown, Circle, Compass, PlayCircle } from 'lucide-react'
 import { useAppStore } from '../store'
@@ -52,53 +53,7 @@ function renderMD(markdown: string): string {
     return `<h2 id="${id}">${title}</h2>`
   })
   const html = marked.parse(processed, { async: false }) as string
-  return sanitize(html)
-}
-
-function sanitize(html: string): string {
-  const allowedTags = new Set([
-    'A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DIV', 'EM', 'H1', 'H2', 'H3', 'H4',
-    'HR', 'I', 'IMG', 'LI', 'OL', 'P', 'PRE', 'SPAN', 'STRONG', 'TABLE',
-    'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'UL',
-  ])
-  const allowedAttrs = new Set(['href', 'src', 'alt', 'title', 'id', 'class', 'loading', 'decoding', 'width', 'height'])
-  const template = document.createElement('template')
-  template.innerHTML = html
-
-  const cleanNode = (node: Node) => {
-    for (const child of Array.from(node.childNodes)) {
-      if (child.nodeType !== Node.ELEMENT_NODE) {
-        continue
-      }
-
-      const element = child as HTMLElement
-      if (!allowedTags.has(element.tagName)) {
-        element.remove()
-        continue
-      }
-
-      for (const attr of Array.from(element.attributes)) {
-        const name = attr.name.toLowerCase()
-        const value = attr.value.trim().toLowerCase()
-        const unsafeProtocol = value.startsWith('javascript:') || value.startsWith('vbscript:')
-        const unsafeHref = name === 'href' && value !== '' && !value.startsWith('#') && !value.startsWith('https://')
-        const unsafeSrc = name === 'src' && value !== '' && !value.startsWith('/docs/guide/') && !value.startsWith('https://') && !value.startsWith('data:image/')
-        if (!allowedAttrs.has(name) || name.startsWith('on') || unsafeProtocol || unsafeHref || unsafeSrc) {
-          element.removeAttribute(attr.name)
-        }
-      }
-
-      if (element.tagName === 'IMG') {
-        element.setAttribute('loading', 'lazy')
-        element.setAttribute('decoding', 'async')
-      }
-
-      cleanNode(element)
-    }
-  }
-
-  cleanNode(template.content)
-  return template.innerHTML
+  return sanitizeGuide(html)
 }
 
 export default function GuidePage() {
@@ -257,7 +212,11 @@ export default function GuidePage() {
 
     if (href.startsWith('#')) {
       event.preventDefault()
-      handleTocClick(decodeURIComponent(href.slice(1)))
+      try {
+        handleTocClick(decodeURIComponent(href.slice(1)))
+      } catch (error) {
+        console.warn('Invalid guide anchor', error)
+      }
       return
     }
 

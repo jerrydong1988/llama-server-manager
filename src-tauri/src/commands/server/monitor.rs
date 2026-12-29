@@ -1,7 +1,8 @@
 //! Sampling and transitions shared by the GUI and the independent supervisor.
 //! Callers check process ownership before publication and own checkpoint side effects.
 use super::{
-    probe_status_is_success, collect_gpu_and_system, parse_llama_metric_sample, InstanceConfig, ModelWorkload, SystemMetrics,
+    collect_gpu_and_system, parse_llama_metric_sample, probe_status_is_success, InstanceConfig,
+    ModelWorkload, SystemMetrics,
 };
 use crate::commands::{monitoring, telemetry};
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -300,12 +301,9 @@ pub(crate) fn collect_instance_monitor_sample(
     };
 
     let gpu_system = collect_gpu_and_system();
-    let (mut process_cpu, mut process_memory) = get_process_metrics(process_system, pid);
-    if crate::qwenox::enabled(config) && crate::qwenox::status::owned(config) {
-        let (cpu, memory) = get_process_metrics(process_system, config.qwenox.api_pid);
-        process_cpu += cpu;
-        process_memory += memory;
-    }
+    let companion = (crate::qwenox::enabled(config) && crate::qwenox::status::owned(config))
+        .then_some(config.qwenox.api_pid);
+    let (process_cpu, process_memory) = sample_processes(process_system, pid, companion);
     let cpu_percent = gpu_system.cpu_percent.unwrap_or(process_cpu);
     let memory_mb = if gpu_system.cpu_percent.is_some() {
         gpu_system.memory_mb.unwrap_or(process_memory)
@@ -474,26 +472,78 @@ pub(crate) fn advance_health_state(
 }
 
 pub(super) fn get_process_metrics(sys: &mut System, pid: u32) -> (f32, f64) {
-    let pid = Pid::from_u32(pid);
-    sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    sys.refresh_cpu_all();
-    if let Some(p) = sys.process(pid) {
-        let raw = p.cpu_usage();
-        // Always normalize by CPU count because sysinfo reports total across all cores.
-        let cpu = if sys.cpus().is_empty() {
-            0.0
-        } else {
-            raw / sys.cpus().len() as f32
-        };
-        (cpu, p.memory() as f64 / (1024.0 * 1024.0))
+    sample_processes(sys, pid, None)
+}
+
+fn sample_processes(sys: &mut System, pid: u32, companion: Option<u32>) -> (f32, f64) {
+    let pids = [
+        Pid::from_u32(pid),
+        Pid::from_u32(companion.unwrap_or_default()),
+    ];
+    let count = if companion.is_some_and(|other| other != 0 && other != pid) {
+        2
     } else {
-        (0.0, 0.0)
+        1
+    };
+    let targets = &pids[..count];
+    sys.refresh_processes(ProcessesToUpdate::Some(targets), true);
+    // Initialize the core inventory once per sampler. Host CPU load is
+    // already measured by the shared system sampler.
+    if sys.cpus().is_empty() {
+        sys.refresh_cpu_all();
     }
+    let cores = sys.cpus().len();
+    targets
+        .iter()
+        .filter_map(|id| sys.process(*id))
+        .fold((0.0, 0.0), |(cpu, memory), process| {
+            let normalized = if cores == 0 {
+                0.0
+            } else {
+                process.cpu_usage() / cores as f32
+            };
+            (
+                cpu + normalized,
+                memory + process.memory() as f64 / (1024.0 * 1024.0),
+            )
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_sampling_counts_distinct_processes_once() {
+        let pid = std::process::id();
+        let mut sampler = new_process_sampler();
+        for extra in [Some(pid), Some(0), None] {
+            let (_, memory) = sample_processes(&mut sampler, pid, extra);
+            assert_eq!(sampler.processes().len(), 1);
+            assert_eq!(
+                memory,
+                sampler.process(Pid::from_u32(pid)).unwrap().memory() as f64 / 1048576.0
+            );
+        }
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "6", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("sleep")
+            .arg("6")
+            .spawn()
+            .unwrap();
+        let (cpu, memory) = sample_processes(&mut sampler, pid, Some(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(cpu.is_finite());
+        assert_eq!(sampler.processes().len(), 2);
+        let bytes: u64 = sampler.processes().values().map(|p| p.memory()).sum();
+        assert_eq!(memory, bytes as f64 / 1048576.0);
+    }
 
     #[test]
     fn process_sampler_does_not_inventory_unrelated_processes() {
