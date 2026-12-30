@@ -22,4 +22,4 @@ CI 通过 `--locked` 安装固定版本的 `cargo-audit 0.22.2`，执行 `cargo 
 
 Tauri 2.13 使用 GTK 0.19、GLib 0.22、Tao 0.38 和 URLPattern 0.6。上游版本已取代四份本地补丁，覆盖 [GLib 迭代器](https://rustsec.org/advisories/RUSTSEC-2024-0429.html) 和 [Tao 的 X11 显示连接](https://rustsec.org/advisories/RUSTSEC-2026-0717.html) 问题。Linux 两种架构继续在优化构建中验证迭代器行为。各平台保留宏的正常展开、错误诊断和 URL 匹配边界测试。
 
-Linux 单实例插件仍使用 [本地副本](../src-tauri/vendor/README.md)，保留 zbus 6.9 和隔离配置目录的兼容修复。文件选择插件与 GTK 绑定需要配套升级，源码构建要求 Rust 1.94 或更高版本。
+Linux 单实例插件仍使用 [本地副本](../src-tauri/vendor/README.md)，保留隔离配置目录的兼容修复。为修复 [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html)，zbus 6.x 的最低版本为 6.10.0。文件选择插件与 GTK 绑定需要配套升级，源码构建要求 Rust 1.94 或更高版本。

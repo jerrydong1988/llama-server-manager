@@ -7,7 +7,9 @@ path dependency. Its source and licenses come from the published crate
 (SHA-256 `5c8f29386f5e9fdc699182388a33ee80a56de436d91b67459e86afef426282af`).
 The published Linux dependency requires zbus 5.9, which cannot resolve the
 [RUSTSEC-2026-0724 fix](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0724.md)
-in zbus 6.9.0. This copy uses zbus 6.9 or a compatible later release and
+in zbus 6.9.0. The minimum is now zbus 6.10.0 to include the
+[RUSTSEC-2026-0740 fix](https://rustsec.org/advisories/RUSTSEC-2026-0740.html).
+This copy uses a compatible zbus 6.x release and
 Tauri's Tokio runtime for name acquisition, forwarding and release. It preserves
 the existing interface, method, arguments and valid bus names. A trailing data
 directory identifier starting with a digit gets an underscore on D-Bus only.

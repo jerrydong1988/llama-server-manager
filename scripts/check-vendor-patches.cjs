@@ -12,8 +12,8 @@ const zbus = lockedCrates('zbus')
 assert.ok(zbus.length, 'The Linux single-instance plugin must retain its D-Bus transport')
 for (const entry of zbus) {
   const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(entry.version)
-  assert.ok(version && Number(version[1]) === 6 && Number(version[2]) >= 9,
-    'RUSTSEC-2026-0724 requires a patched zbus 6.9 or later compatible release')
+  assert.ok(version && Number(version[1]) === 6 && Number(version[2]) >= 10,
+    'RUSTSEC-2026-0740 requires zbus 6.10 or later in the reviewed 6.x series')
 }
 
 // Recheck the upstream replacements on all targets, including the dev dependencies.
