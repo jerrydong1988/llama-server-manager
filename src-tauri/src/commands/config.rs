@@ -86,13 +86,16 @@ fn apply_instance_removal(global: &mut GlobalConfig, id: &str, detach: Option<&s
 // Both desktop and management clients commit deletion here. Artifacts are only
 // cleaned after this transaction succeeds; a rejected delete has no side effects.
 #[tauri::command]
-pub fn delete_instance_config(
+pub async fn delete_instance_config(
     instance_id: String,
     expected_revision: Option<String>,
     expected_management_revision: Option<u64>,
     detach_proxy_revision: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<serde_json::Value> {
+    // Runtime recovery also holds this lock. Wait without holding CONFIG_WRITE_LOCK,
+    // then revalidate both revisions against the latest committed configuration.
+    let _transition = state.proxy_lifecycle_lock.lock().await;
     delete_instance_configuration(&instance_id, expected_revision.as_deref(), expected_management_revision, detach_proxy_revision.as_deref(), &state)
         .map_err(|message| {
             let code = message.split_once(':').map(|(code, _)| code).unwrap_or("INSTANCE_DELETE_FAILED").to_string();
@@ -108,8 +111,6 @@ fn delete_instance_configuration(
     state: &AppState,
 ) -> Result<serde_json::Value, String> {
     crate::commands::server::validate_instance_id(instance_id).map_err(|e| e.message)?;
-    let _transition = state.proxy_lifecycle_lock.try_lock()
-        .map_err(|_| "CONFIG_CONFLICT: router update in progress")?;
     let _guard = CONFIG_WRITE_LOCK.lock().map_err(|_| "configuration lock poisoned")?;
     let directory = state.config_dir.lock().unwrap().clone();
     let mut global = load_global_config_for_update_unlocked(&directory)?;

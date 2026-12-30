@@ -649,7 +649,7 @@ pub(super) async fn instances(
             Ok(json!({"stopped":true, "lookup_cache":crate::lookup_cache_store::status(&id)}))
         }
         "instances.delete" => {
-            config::delete_instance_config(id, Some(text(args, "revision")), None, None, state).map_err(Failure::from)
+            config::delete_instance_config(id, Some(text(args, "revision")), None, None, state).await.map_err(Failure::from)
         }
         "instances.create" | "instances.clone" | "instances.update" => {
             ensure_inventory(app).await?;
