@@ -2,7 +2,7 @@
   "name": "llama-server-manager",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -42,7 +42,7 @@
     "test:frontend-dependency-security": "node scripts/test-frontend-dependency-security.cjs"
   },
   "overrides": {
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "braces": "$braces",
     "postcss-selector-parser": "7.1.8",
     "zod": "4.6.6"

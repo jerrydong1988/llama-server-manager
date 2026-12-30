@@ -63,7 +63,7 @@ async function main() {
   // GHSA-g3hv-75wg-m249: keep every lint/parser consumer on the bounded matcher.
   for (const consumer of ['eslint', '@eslint/config-array', '@typescript-eslint/typescript-estree']) {
     const consumerRequire = createRequire(require.resolve(consumer))
-    assert.equal(consumerRequire('minimatch/package.json').version, '11.0.10', consumer)
+    assert.equal(consumerRequire('minimatch/package.json').version, '11.0.25', consumer)
     const { minimatch } = consumerRequire('minimatch')
     assert.equal(minimatch('src/App.tsx', 'src/**/*.{ts,tsx}'), true, consumer)
     assert.equal(minimatch('src/icon.png', 'src/**/*.{ts,tsx}'), false, consumer)
@@ -74,12 +74,12 @@ async function main() {
   assert.equal(boundedGlob.error, undefined, String(boundedGlob.error))
   assert.equal(boundedGlob.status, 0, boundedGlob.stderr)
   for (const [location, metadata] of Object.entries(lock.packages)) {
-    if (location.endsWith('node_modules/minimatch')) assert.equal(metadata.version, '11.0.10')
+    if (location.endsWith('node_modules/minimatch')) assert.equal(metadata.version, '11.0.25')
     if (location.endsWith('node_modules/braces')) {
       assert.equal(metadata.link, true, location)
       assert.equal(metadata.resolved, 'vendor/braces', location)
     }
-    if (location.endsWith('node_modules/brace-expansion')) assert.equal(metadata.version, '5.0.12')
+    if (location.endsWith('node_modules/brace-expansion')) assert.equal(metadata.version, '5.1.6')
     if (location.endsWith('node_modules/source-map-js')) assert.equal(metadata.version, '1.2.2')
     if (location.endsWith('node_modules/postcss-selector-parser')) assert.equal(metadata.version, '7.1.8')
     if (location.endsWith('node_modules/zod')) assert.equal(metadata.version, '4.6.6')
