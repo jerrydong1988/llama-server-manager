@@ -302,11 +302,15 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
             addedAt: entry.added_at,
           })
         }
-        if (['queued', 'active'].includes(entry.status)) {
+        // Once admitted, the scheduler owns the whole batch, including
+        // individual files still waiting on a transfer slot.
+        if (entry.status === 'queued' || entry.status === '') {
           const pendingFiles = entry.files.filter(file => {
-            const current = file.task_id ? tasks[file.task_id] : undefined
-            if (staleFile(current, file)) return false
-            return !['completed', 'cancelled', 'error', 'paused'].includes(current?.status || file.status || '')
+            // Legacy queues may not have run identities yet.
+            if (!file.task_id) return !file.status || file.status === 'queued'
+            const task = tasks[file.task_id]
+            return !!task && task.status === 'queued' && (task.runId ?? '') === (file.run_id ?? '')
+              && (task.version ?? 0) === (file.version ?? 0)
           })
           if (pendingFiles.length > 0) {
             restoredQueue.push({
@@ -320,7 +324,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
           }
         }
       }
-      set({ downloadTasks: tasks, downloadQueue: mergePendingQueue(get(), restoredQueue, tasks) })
+      set({ downloadTasks: tasks, downloadQueue: mergePendingQueue(get(), restoredQueue, tasks, entries) })
     },
     persistQueue: async () => {
       const { downloadQueue, downloadTasks } = get()

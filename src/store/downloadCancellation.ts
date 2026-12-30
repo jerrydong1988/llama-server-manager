@@ -45,14 +45,22 @@ export function staleFile(task: DownloadProgress | undefined, file: MsFileEntry)
 
 // An IPC snapshot may have been taken before a concurrent enqueue. Retain
 // unsuperseded local queue members without bringing back old run identities.
-export function mergePendingQueue(state: AppState, restored: AppState['downloadQueue'], tasks: AppState['downloadTasks']) {
-  const seen = new Set(restored.flatMap(entry => entry.files.map(file => file.task_id)))
+export function mergePendingQueue(
+  state: AppState,
+  restored: AppState['downloadQueue'],
+  tasks: AppState['downloadTasks'],
+  snapshot: PersistedQueueEntry[],
+) {
+  // An admitted batch is absent from the waiting list, but its runs are
+  // still accounted for. An older run cannot account for a newer enqueue.
+  const seen = new Set(snapshot.flatMap(entry => entry.files.map(file => runKey(fileRun(file)))))
   const batches = new Map(restored.map(entry => [entry.id, entry]))
   for (const entry of state.downloadQueue) {
     const files = entry.files.filter(file => {
-      if (!file.task_id || seen.has(file.task_id)) return false
+      if (!file.task_id) return false
+      const key = runKey(fileRun(file))
       const task = tasks[file.task_id]
-      return task?.status === 'queued' && runKey(fileRun(file)) === runKey(taskRun(task))
+      return !seen.has(key) && task?.status === 'queued' && key === runKey(taskRun(task))
     })
     if (!files.length) continue
     const previous = batches.get(entry.id)

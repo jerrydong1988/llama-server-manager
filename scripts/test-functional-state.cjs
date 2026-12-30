@@ -142,6 +142,21 @@ async function cancelAllOrdering() {
     { operation: 'downloads.cancel_all', revision: 0, status: 'succeeded', download_effect: effect })
 
   seed()
+  state.restoreDownloadQueue([{ ...group([{ ...file('a'), status: 'active' }, file('b')]), status: 'active' }])
+  assert.equal(state.downloadTasks.a.status, 'active')
+  assert.equal(state.downloadTasks.b.status, 'queued')
+  assert.deepEqual(queued(), [], 'an admitted batch must not return to the waiting list through a queued sibling')
+
+  seed()
+  invokeHook = async () => {}
+  assert.equal(await add(), true)
+  const replacement = state.downloadTasks.new
+  state.restoreDownloadQueue([{ ...group([file('new', 'previous', replacement.version)]), status: 'active' }])
+  assert.equal(state.downloadTasks.new.runId, replacement.runId)
+  assert.equal(state.downloadTasks.new.status, 'queued')
+  assert.deepEqual(queued(), ['a', 'b', 'new'], 'an older run in a late snapshot must not hide a newer enqueue')
+
+  seed()
   let finish
   invokeHook = cmd => cmd === 'cancel_all_downloads' ? new Promise(resolve => { finish = resolve }) : Promise.resolve()
   const stopping = state.cancelAllDownloads()
@@ -168,11 +183,20 @@ async function cancelAllOrdering() {
   }
 
   seed()
-  invokeHook = cmd => cmd === 'get_download_manager_snapshot' ? new Promise(resolve => { finish = resolve }) : Promise.resolve()
+  let enqueued, reads = 0, refreshed = false
+  window.addEventListener('lsm-download-settings-changed', () => { refreshed = true }, { once: true })
+  invokeHook = async (cmd, args) => {
+    if (cmd === 'enqueue_download_queue') enqueued = args.entry
+    if (cmd !== 'get_download_manager_snapshot') return
+    if (++reads === 1) return new Promise(resolve => { finish = resolve })
+    // A revision-aware reader can request a new snapshot after the enqueue.
+    return { queue: [group([file('b')]), enqueued] }
+  }
   external({ cancel_all: true, cancelled: [old] })
   assert.equal(await add(), true)
   finish({ queue: [group([file('b')])] })
   await tick()
+  assert.equal(refreshed, true, 'the delayed management snapshot must finish applying')
   assert.deepEqual(queued(), ['b', 'new'], 'an earlier snapshot must retain a concurrent enqueue')
   const task = state.downloadTasks.new
   emit('download-progress', { taskId: 'new', runId: task.runId, version: task.version, fileName: task.fileName,
