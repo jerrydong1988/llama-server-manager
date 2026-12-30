@@ -683,6 +683,40 @@ pub(crate) fn approve_authorized_worker(id: &str, state: &AppState) -> Result<Wo
     })?
 }
 
+fn uses_worker(servers: &str, host: &str, port: u16) -> bool {
+    let normalize = |s: &str| s.trim_matches(['[', ']']).to_ascii_lowercase();
+    let host = normalize(host);
+    servers.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).any(|s| {
+        let endpoint = s.rsplit_once(':').filter(|(h, _)| !h.contains(':') || h.ends_with(']'));
+        let (name, number) = match endpoint {
+            Some((h, p)) => (h, p.parse::<u16>().ok()),
+            None => (s, Some(50052)),
+        };
+        number == Some(port) && normalize(name) == host
+    })
+}
+
+fn worker_users(worker: &WorkerInfo, state: &AppState) -> Vec<String> {
+    let matches = |config: &crate::models::InstanceConfig| {
+        uses_worker(&config.rpc_servers, &worker.host, worker.port)
+    };
+    let mut users = std::collections::BTreeSet::new();
+    for (id, config) in state.instances.lock().unwrap().iter() {
+        if matches(config) { users.insert(id.clone()); }
+    }
+    for (id, process) in state.running.lock().unwrap().iter() {
+        if process.launch_config.as_ref().is_some_and(matches) { users.insert(id.clone()); }
+    }
+    users.into_iter().collect()
+}
+
+#[tauri::command]
+pub fn preview_worker_removal(id: String, state: State<'_, AppState>) -> crate::error::AppResult<Vec<String>> {
+    let worker = state.workers.lock().unwrap().iter().find(|worker| worker.id == id).cloned()
+        .ok_or_else(|| crate::error::AppError::new("NOT_FOUND", "Worker not found", false))?;
+    Ok(worker_users(&worker, &state))
+}
+
 pub async fn remove_worker(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let worker = state
         .workers
@@ -692,6 +726,10 @@ pub async fn remove_worker(id: String, state: State<'_, AppState>) -> Result<(),
         .find(|worker| worker.id == id)
         .cloned();
     if let Some(worker) = worker {
+        let users = worker_users(&worker, &state);
+        if !users.is_empty() {
+            return Err(format!("WORKER_REFERENCED: {}", users.join(", ")));
+        }
         match worker.origin {
             WorkerOrigin::Local => {
                 let _ = stop_local_worker(worker.port).await?;
@@ -1120,6 +1158,14 @@ mod tests {
         let cmd = generate_rpc_launch_cmd_internal(50052);
         assert!(cmd.contains("50052"));
         assert!(cmd.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn worker_removal_matches_exact_rpc_endpoints() {
+        assert!(uses_worker("node:123, [::1]:456", "::1", 456));
+        assert!(uses_worker("node:123 NODE2", "node2", 50052));
+        assert!(!uses_worker("node:1234", "node", 123));
+        assert!(!uses_worker("other:123", "node", 123));
     }
 
     #[test]

@@ -34,7 +34,7 @@ impl From<SelectionError> for AppError {
     }
 }
 
-fn select<'a>(
+pub(crate) fn select<'a>(
     engines: &'a [EngineInfo],
     kind: EngineKind,
     configured: &str,

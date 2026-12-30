@@ -2326,19 +2326,15 @@ pub async fn check_local_files(paths: Vec<String>) -> Result<Vec<Option<u64>>, S
     .map_err(|error| format!("local file check worker failed: {error}"))
 }
 
-pub async fn delete_managed_local_file(
-    task_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let _scheduler = state
-        .download_scheduler_lock
-        .lock()
-        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
+fn managed_removal_target(
+    task_id: &str,
+    state: &AppState,
+) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     if state.download_queue.lock().unwrap().iter().any(|entry| {
         entry
             .files
             .iter()
-            .any(|file| file.task_id.as_deref() == Some(task_id.as_str()))
+            .any(|file| file.task_id.as_deref() == Some(task_id))
     }) || state
         .download_active_entries
         .lock()
@@ -2346,7 +2342,7 @@ pub async fn delete_managed_local_file(
         .values()
         .any(|entry| {
             entry.files.iter().any(|file| {
-                file.task_id.as_deref() == Some(task_id.as_str())
+                file.task_id.as_deref() == Some(task_id)
                     && matches!(
                         file.status.as_deref(),
                         Some("active" | "queued" | "pausing")
@@ -2356,8 +2352,8 @@ pub async fn delete_managed_local_file(
     {
         return Err("Pause or cancel the active download before deleting its output".into());
     }
-    let mut entries = load_download_state(&state)?;
-    entries.extend(load_download_artifact_entries(&state)?);
+    let mut entries = load_download_state(state)?;
+    entries.extend(load_download_artifact_entries(state)?);
     entries.extend(state.download_queue.lock().unwrap().clone());
     entries.extend(
         state
@@ -2375,10 +2371,46 @@ pub async fn delete_managed_local_file(
         .unwrap_or(Path::new("."))
         .to_path_buf();
     let (root, final_path, _, _) =
-        registered_download_paths_for_task(&entries, &base_dir, &task_id)?;
+        registered_download_paths_for_task(&entries, &base_dir, task_id)?;
     let verified = verified_managed_cleanup_path(&root, &final_path)?;
-    if !ownership::owns(&state, &task_id, &verified)? {
+    if !ownership::owns(state, task_id, &verified)? {
         return Err("此文件没有后端下载所有权记录，请使用模型管理界面的删除操作".into());
+    }
+    let instances = state.instances.lock().unwrap().clone();
+    let running = state.running.lock().unwrap().clone();
+    let references = crate::commands::scanner::instances_referencing_models(
+        &instances, &running, std::slice::from_ref(&verified),
+    )?;
+    Ok((root, verified, references))
+}
+
+#[tauri::command]
+pub fn preview_download_removal(
+    task_id: String,
+    state: tauri::State<'_, AppState>,
+) -> crate::error::AppResult<serde_json::Value> {
+    let _scheduler = state.download_scheduler_lock.lock()
+        .map_err(|_| crate::error::AppError::new("INTERNAL", "Download lock unavailable", true))?;
+    let (_, path, references) = managed_removal_target(&task_id, &state)
+        .map_err(crate::error::AppError::from)?;
+    Ok(serde_json::json!({"path": path, "referencedBy": references}))
+}
+
+pub async fn delete_managed_local_file(
+    task_id: String,
+    expected_path: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let _scheduler = state
+        .download_scheduler_lock
+        .lock()
+        .map_err(|_| "download scheduler lock is poisoned".to_string())?;
+    let (root, verified, references) = managed_removal_target(&task_id, &state)?;
+    if expected_path.as_deref().is_some_and(|path| !crate::path_utils::paths_equal(Path::new(path), &verified)) {
+        return Err("CONFIG_CONFLICT: download target changed".into());
+    }
+    if !references.is_empty() {
+        return Err(format!("MODEL_REFERENCED: {}", references.join(", ")));
     }
     match ownership::remove(&state, &task_id, &root, &verified) {
         Ok(()) => {}
@@ -6465,9 +6497,10 @@ pub mod ipc {
     #[tauri::command]
     pub async fn delete_managed_local_file(
         task_id: String,
+        expected_path: Option<String>,
         state: tauri::State<'_, AppState>,
     ) -> crate::error::AppResult<()> {
-        super::delete_managed_local_file(task_id, state)
+        super::delete_managed_local_file(task_id, expected_path, state)
             .await
             .map_err(crate::error::AppError::from)
     }

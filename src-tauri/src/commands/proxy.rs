@@ -3886,11 +3886,11 @@ pub async fn save_proxy_config(
     state: tauri::State<'_, AppState>,
     expected_revision: Option<String>,
 ) -> Result<ProxyConfig, String> {
+    let _transition = state.proxy_lifecycle_lock.lock().await;
     let config = {
         let instances = state.instances.lock().unwrap();
         normalize_and_validate_proxy_config(config, &instances)?
     };
-    let _transition = state.proxy_lifecycle_lock.lock().await;
     let current = state.proxy_config.lock().unwrap().clone();
     if expected_revision.as_ref().is_some_and(|revision| revision != &config_revision(&current)) {
         return Err("CONFIG_CONFLICT: router configuration changed; reload before saving".into());

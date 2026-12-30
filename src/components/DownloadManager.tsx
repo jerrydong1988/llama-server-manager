@@ -1,3 +1,5 @@
+import { confirm, message } from '@tauri-apps/plugin-dialog'
+import { removalCopy } from '../i18n/removal'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { Trash2, FolderOpen, Download, ChevronDown, ChevronUp, Pause, Play, Square } from 'lucide-react'
 import { useAppStore, type MsFileEntry } from '../store'
@@ -25,7 +27,7 @@ import {
 } from './DownloadManager/DownloadSettingsPanel'
 type Section = 'queue' | 'active' | 'paused' | 'failed' | 'completed'
 export default function DownloadManager() {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const downloadTasks = useAppStore(s => s.downloadTasks)
   const downloadQueue = useAppStore(s => s.downloadQueue)
   const setDownloadTasks = useAppStore(s => s.setDownloadTasks)
@@ -272,16 +274,27 @@ export default function DownloadManager() {
 
   const handleDeleteCompleted = async (task: DownloadProgress) => {
     try {
+      const preview = await invoke<{ path: string; referencedBy: string[] }>('preview_download_removal', { taskId: task.id })
+      if (preview.referencedBy.length) {
+        await message(formatMessage(t.modelRepo.deleteBlocked, { instances: preview.referencedBy.join(', ') }),
+          { title: t.modelRepo.deleteBlockedTitle, kind: 'warning' })
+        return
+      }
+      if (!await confirm(removalCopy(lang).download + '\n' + preview.path, { title: t.common.delete, kind: 'warning' })) return
+      const current = useAppStore.getState().downloadTasks[task.id]
+      if (!current || current.runId !== task.runId || current.version !== task.version || current.status !== task.status) return
       await invoke('delete_managed_local_file', {
-        taskId: task.id,
+        taskId: task.id, expectedPath: preview.path,
       })
       useAppStore.setState(state => {
+        const latest = state.downloadTasks[task.id]
+        if (!latest || latest.runId !== task.runId || latest.version !== task.version) return {}
         const tasks = { ...state.downloadTasks }
         delete tasks[task.id]
         return { downloadTasks: tasks }
       })
-    } catch (error) {
-      useAppStore.getState().addRuntimeWarning(`local model cleanup failed: ${String(error)}`)
+    } catch {
+      useAppStore.getState().addRuntimeWarning(task.fileName + ' · ' + removalCopy(lang).downloadError)
     }
   }
 

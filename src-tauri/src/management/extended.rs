@@ -269,7 +269,7 @@ pub(super) async fn dispatch(
             value(download::check_local_files(paths).await?)
         }
         "downloads.delete_file" => {
-            download::delete_managed_local_file(id, state).await?;
+            download::delete_managed_local_file(id, None, state).await?;
             Ok(json!({"deleted":true}))
         }
         "instances.clear_log" => {

@@ -134,12 +134,15 @@ export function createInstanceSlice(
         return synchronizeInstanceSummary({ ...instance, ...partial })
       }),
     })),
-    deleteInstance: async (id) => {
+    deleteInstance: async (id, detachProxyRevision, reviewedConfig) => {
       await configSaveCoordinator.waitForIdle()
       const before = get()
+      if (reviewedConfig && before.instances.find(item => item.id === id)?.config !== reviewedConfig) {
+        throw new Error('CONFIG_CONFLICT')
+      }
       const baseline = managementSignature({ ...before, instances: before.instances.filter(instance => instance.id !== id) })
       const result = await invoke<{ management_revision: number }>('delete_instance_config', {
-        instanceId: id, expectedManagementRevision: getManagementRevision(),
+        instanceId: id, expectedManagementRevision: getManagementRevision(), detachProxyRevision,
       })
       setManagementRevision(result.management_revision)
       if (!hasUnsavedManagementChanges(before)) markManagementSaved(baseline)

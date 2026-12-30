@@ -1388,6 +1388,10 @@ mockIPC((command, payload) => {
       return BROWSER_SCENARIO === 'delayed-inventory-cache' && !delayedInventoryCacheLoaded
         ? []
         : clone(engines)
+    case 'preview_engine_removal': return {
+      default: args.id === state.default_engine_id, running: [],
+      instances: BROWSER_SCENARIO === 'engine-delete-referenced' ? [INSTANCE_ID] : [],
+    }
     case 'delete_engine':
       if (BROWSER_SCENARIO === 'engine-delete-referenced') throw new Error('Engine is default, referenced or running')
       return null
@@ -1636,6 +1640,7 @@ mockIPC((command, payload) => {
       }
       return null
     }
+    case 'preview_worker_removal': return []
     case 'get_workers':
       return IS_DOCS_SCENARIO
         ? [
@@ -1794,11 +1799,15 @@ mockIPC((command, payload) => {
     case 'delete_instance_config': {
       const id = String(args.instanceId)
       if (args.expectedManagementRevision !== (control.state.management_revision ?? 0)) throw new Error('CONFIG_CONFLICT')
-      if (proxyConfig.default_instance_id === id || proxyConfig.routes.some(route => route.target_instance_id === id)) {
-        throw new Error('INSTANCE_REFERENCED: remove routes/default target first')
-      }
       if (control.state.running[id]) throw new Error('INSTANCE_ACTIVE')
       if (!control.state.instances[id]) throw new Error('NOT_FOUND')
+      if (args.detachProxyRevision != null) {
+        if (args.detachProxyRevision !== JSON.stringify(proxyConfig)) throw new Error('CONFIG_CONFLICT')
+        proxyConfig.routes = proxyConfig.routes.filter(route => route.target_instance_id !== id)
+        if (proxyConfig.default_instance_id === id) proxyConfig.default_instance_id = ''
+      } else if (proxyConfig.default_instance_id === id || proxyConfig.routes.some(route => route.target_instance_id === id)) {
+        throw new Error('INSTANCE_REFERENCED: remove routes/default target first')
+      }
       delete control.state.instances[id]
       control.state.instance_order = control.state.instance_order.filter(other => other !== id)
       control.state.management_revision = (control.state.management_revision ?? 0) + 1
