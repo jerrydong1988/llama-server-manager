@@ -1,18 +1,22 @@
 const fs = require('fs')
 const path = require('path')
+const ts = require('typescript')
 
 const source = fs.readFileSync(
   path.join(__dirname, '..', 'src', 'store', 'downloadSlice.ts'),
   'utf8',
 )
 
-const start = source.indexOf('redownloadFile:')
-const end = source.indexOf('moveQueueEntry:', start)
-if (start < 0 || end < 0) {
-  throw new Error('Unable to locate redownloadFile implementation')
+// Find the action itself; unrelated queue actions may move into another slice.
+const file = ts.createSourceFile('downloadSlice.ts', source, ts.ScriptTarget.Latest)
+function findRedownload(node) {
+  if (ts.isPropertyAssignment(node) && node.name.getText(file) === 'redownloadFile') return node
+  return ts.forEachChild(node, findRedownload)
 }
+const action = findRedownload(file)
+if (!action) throw new Error('Unable to locate redownloadFile implementation')
 
-const implementation = source.slice(start, end)
+const implementation = action.getText(file)
 const awaitIndex = implementation.indexOf("await invoke('reset_download_for_redownload'")
 const deleteIndex = implementation.indexOf('delete tasks[taskId]')
 const queueIndex = implementation.indexOf('await get().addToDownloadQueue')

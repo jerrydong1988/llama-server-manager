@@ -1,5 +1,5 @@
-import { invokeApp as invoke } from '../lib/ipc'
-import { mergeRestoredDownloadTask, queueChanged, readCurrentQueue } from './downloadMerge'
+import { invokeWithQueueRevision as invoke, queueChanged } from './downloadIpc'
+import { mergeRestoredDownloadTask } from './downloadMerge'
 import type { AppStoreGet, AppStoreSet } from './helpers'
 import type { AppState, DownloadManagerSnapshot, DownloadProgress, MsFileEntry, PersistedQueueEntry } from './types'
 import { pathsEqual } from '../utils/path'
@@ -63,38 +63,10 @@ const toPersistedQueueEntry = (
   status,
 })
 
-export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
-  AppState,
-  | 'setDownloadTasks'
-  | 'addToDownloadQueue'
-  | 'removeFromDownloadQueue'
-  | 'processDownloadQueue'
-  | 'browseModelscope'
-  | 'downloadModelscopeFiles'
-  | 'browseHuggingface'
-  | 'downloadHuggingfaceFiles'
-  | 'cancelFileDownload'
-  | 'pauseFileDownload'
-  | 'cancelAndCleanupDownload'
-  | 'resumeDownloadTask'
-  | 'restoreDownloadQueue'
-  | 'persistQueue'
-  | 'resumeAllDownloads'
-  | 'pauseAllDownloads'
-  | 'cancelAllDownloads'
-  | 'clearCompletedDownloadTasks'
-  | 'clearFailedDownloadTasks'
-  | 'retryFailedDownload'
-  | 'redownloadFile'
-  | 'moveQueueEntry'
-> {
+function createQueueOrdering(set: AppStoreSet, get: AppStoreGet): Pick<AppState, 'persistQueue' | 'moveQueueEntry'> {
   // Serialize moves without delaying enqueue or removal. The backend only
   // reorders still-waiting batches, never overwrites membership from this list.
   let pendingOrder = Promise.resolve()
-  const refreshQueue = () => readCurrentQueue(
-    () => invoke<DownloadManagerSnapshot>('get_download_manager_snapshot'),
-    snapshot => get().restoreDownloadQueue(snapshot.queue),
-  )
   const persistOrder = (move?: { id: string; direction: 'up' | 'down' }) => {
     pendingOrder = pendingOrder.then(async () => {
       const entries = [...get().downloadQueue]
@@ -124,6 +96,37 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
     })
     return pendingOrder
   }
+  return {
+    persistQueue: () => persistOrder(),
+    moveQueueEntry: (id, direction) => { void persistOrder({ id, direction }) },
+  }
+}
+
+export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
+  AppState,
+  | 'setDownloadTasks'
+  | 'addToDownloadQueue'
+  | 'removeFromDownloadQueue'
+  | 'processDownloadQueue'
+  | 'browseModelscope'
+  | 'downloadModelscopeFiles'
+  | 'browseHuggingface'
+  | 'downloadHuggingfaceFiles'
+  | 'cancelFileDownload'
+  | 'pauseFileDownload'
+  | 'cancelAndCleanupDownload'
+  | 'resumeDownloadTask'
+  | 'restoreDownloadQueue'
+  | 'persistQueue'
+  | 'resumeAllDownloads'
+  | 'pauseAllDownloads'
+  | 'cancelAllDownloads'
+  | 'clearCompletedDownloadTasks'
+  | 'clearFailedDownloadTasks'
+  | 'retryFailedDownload'
+  | 'redownloadFile'
+  | 'moveQueueEntry'
+> {
   return {
     setDownloadTasks: (tasks) => set({ downloadTasks: tasks }),
     addToDownloadQueue: async (entry) => {
@@ -318,7 +321,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         // The backend chooses the new run identity. Its first/terminal event
         // may precede that identity's reply, so reconcile an authoritative snapshot.
         queueChanged()
-        await refreshQueue()
+        const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
+        get().restoreDownloadQueue(snapshot.queue)
       } catch (error) {
         console.error(error)
         get().addRuntimeWarning(`download resume failed: ${errorMessage(error)}`)
@@ -346,7 +350,9 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         // individual files still waiting on a transfer slot.
         if (entry.status === 'queued' || entry.status === '') {
           const pendingFiles = entry.files.filter(file => {
-            const task = file.task_id ? tasks[file.task_id] : undefined
+            // Legacy queues may not have run identities yet.
+            if (!file.task_id) return !file.status || file.status === 'queued'
+            const task = tasks[file.task_id]
             return !!task && task.status === 'queued' && (task.runId ?? '') === (file.run_id ?? '')
               && (task.version ?? 0) === (file.version ?? 0)
           })
@@ -364,7 +370,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       }
       set({ downloadTasks: tasks, downloadQueue: restoredQueue })
     },
-    persistQueue: () => persistOrder(),
+    ...createQueueOrdering(set, get),
     resumeAllDownloads: async () => {
       let identities: Array<{ taskId: string; runId: string; version: number }> = []
       try {
@@ -394,7 +400,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       set({ downloadTasks: tasks })
       try {
         queueChanged()
-        await refreshQueue()
+        const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
+        get().restoreDownloadQueue(snapshot.queue)
       } catch (error) {
         get().addRuntimeWarning(`download resume synchronization failed: ${errorMessage(error)}`)
       }
@@ -510,9 +517,6 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         }],
         saveDir: task.saveDir,
       })
-    },
-    moveQueueEntry: (id, direction) => {
-      void persistOrder({ id, direction })
     },
   }
 }

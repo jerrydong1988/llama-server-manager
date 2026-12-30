@@ -1,27 +1,5 @@
 import type { DownloadProgress, MsFileEntry } from './types'
 
-// An IPC read issued before a committed local change can return after it.
-// Re-read only on overlap; never replay a mutating restore command.
-let queueRevision = 0
-
-export function queueChanged() {
-  queueRevision++
-}
-
-export async function readCurrentQueue<T>(
-  read: () => Promise<T>,
-  apply: (result: T) => void,
-  refresh = read,
-) {
-  let revision = queueRevision
-  let result = await read()
-  while (revision !== queueRevision) {
-    revision = queueRevision
-    result = await refresh()
-  }
-  apply(result)
-}
-
 type RestoreContext = {
   repoId: string
   source: 'modelscope' | 'huggingface'

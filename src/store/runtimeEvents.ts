@@ -1,6 +1,5 @@
-import { readCurrentQueue, queueChanged } from './downloadMerge'
 import { classifyLogLevel } from '../logLevel'
-import { invokeApp as invoke } from '../lib/ipc'
+import { invokeWithQueueRevision as invoke, queueChanged } from './downloadIpc'
 import { listen, type Event } from '@tauri-apps/api/event'
 import type { StoreApi } from 'zustand'
 import { formatStartupCommand } from './commandFormatting'
@@ -196,6 +195,7 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
       void refreshWorkerInventory(workers => { if (!isDisposed()) store.setState({ workers }) }).catch(report)
     }
     if (operation.startsWith('downloads.')) {
+      queueChanged()
       const refresh = ++managementDownloadRefresh
       const effect = event.payload.download_effect
       if (effect) {
@@ -210,16 +210,13 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
           return { downloadTasks: tasks, ...(effect.cancel_all ? { downloadQueue: [] } : {}) }
         })
       }
-      queueChanged()
-      void readCurrentQueue(
-        () => invoke<DownloadManagerSnapshot>('get_download_manager_snapshot'),
-        snapshot => {
+      void invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
+        .then(snapshot => {
           if (isDisposed() || refresh !== managementDownloadRefresh) return
           store.getState().restoreDownloadQueue(snapshot.queue)
           window.__downloadSnapshotMeta = snapshot
           window.dispatchEvent(new Event('lsm-download-settings-changed'))
-        },
-      ).catch(report)
+        }).catch(report)
     }
     if (event.payload.revision === getManagementRevision()) return
     if (hasUnsavedManagementChanges(store.getState())) {
