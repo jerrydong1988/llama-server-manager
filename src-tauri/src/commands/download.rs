@@ -976,7 +976,7 @@ impl DownloadTaskContext {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeDownloadTaskResult {
     pub task_id: String,
@@ -3068,6 +3068,14 @@ fn prepare_restored_entry(entry: &mut PersistedQueueEntry, auto_resume: bool) {
             entry.status = "queued".into();
         }
     }
+    // Legacy waiting records predate task/run IDs. Give them stable
+    // identities before returning the same persisted queue to the UI.
+    if is_runtime_queued(entry) {
+        for file in entry.files.iter_mut().filter(|file| is_dispatchable(file)) {
+            file.task_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+            file.run_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        }
+    }
 }
 
 fn retain_cancel_all_terminal_entries(entries: &mut Vec<PersistedQueueEntry>) {
@@ -3685,6 +3693,28 @@ pub(crate) fn restore_runtime_queue_from_disk(
     queue
 }
 
+// Only the order of batches known to both sides is editable. A stale UI
+// snapshot must not recreate removed work or replace a newer run or its files.
+fn reorder_waiting_batches(
+    entries: &mut [PersistedQueueEntry],
+    order: &HashMap<&str, usize>,
+) -> bool {
+    let slots: Vec<_> = entries.iter().enumerate()
+        .filter(|(_, entry)| is_runtime_queued(entry) && order.contains_key(entry.id.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    let mut sources = slots.clone();
+    sources.sort_by_key(|&index| order[entries[index].id.as_str()]);
+    if sources == slots {
+        return false;
+    }
+    let sorted: Vec<_> = sources.into_iter().map(|i| entries[i].clone()).collect();
+    for (index, entry) in slots.into_iter().zip(sorted) {
+        entries[index] = entry;
+    }
+    true
+}
+
 pub async fn persist_download_queue(
     queue: Vec<PersistedQueueEntry>,
     state: tauri::State<'_, AppState>,
@@ -3703,48 +3733,23 @@ pub async fn persist_download_queue(
         .download_scheduler_lock
         .lock()
         .map_err(|_| "download scheduler lock is poisoned".to_string())?;
-    let runtime_queue: Vec<PersistedQueueEntry> = queue
-        .iter()
-        .filter(|e| is_runtime_queued(e))
-        .cloned()
+    // Keep the existing IPC payload shape. Only moveQueueEntry sends this
+    // command. Enqueue, pause, retry and removal own membership and status.
+    let mut next = state.download_queue.lock().unwrap().clone();
+    let waiting: HashSet<_> = next.iter().filter(|e| is_runtime_queued(e))
+        .map(|entry| entry.id.as_str()).collect();
+    let order: HashMap<_, _> = queue.iter().enumerate()
+        .filter(|(_, entry)| is_runtime_queued(entry) && waiting.contains(entry.id.as_str()))
+        .map(|(index, entry)| (entry.id.as_str(), index))
         .collect();
-    let previous_runtime = {
-        let mut stored = state.download_queue.lock().unwrap();
-        std::mem::replace(&mut *stored, runtime_queue.clone())
-    };
-
-    let manager_entries = collect_manager_entries(&state);
-    let runtime_ids = runtime_queue
-        .iter()
-        .map(|entry| entry.id.clone())
-        .collect::<std::collections::HashSet<_>>();
-    let result = update_download_state(&state, move |persisted| {
-        persisted.retain(|entry| !is_runtime_queued(entry));
-        let mut persisted_positions = persisted
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.id.clone(), index))
-            .collect::<std::collections::HashMap<_, _>>();
-
-        for entry in manager_entries
-            .into_iter()
-            .filter(|entry| !is_runtime_queued(entry))
-        {
-            if let Some(index) = persisted_positions.get(&entry.id).copied() {
-                persisted[index] = entry;
-            } else {
-                persisted_positions.insert(entry.id.clone(), persisted.len());
-                persisted.push(entry);
-            }
-        }
-        persisted.retain(|entry| !runtime_ids.contains(&entry.id));
-        persisted.extend(runtime_queue);
-        Ok(())
-    });
-    if let Err(error) = result {
-        *state.download_queue.lock().unwrap() = previous_runtime;
-        return Err(error);
+    if !reorder_waiting_batches(&mut next, &order) {
+        return Ok(());
     }
+    update_download_state(&state, |persisted| {
+        reorder_waiting_batches(persisted, &order);
+        Ok(())
+    })?;
+    *state.download_queue.lock().unwrap() = next;
     Ok(())
 }
 
@@ -3821,25 +3826,62 @@ pub async fn enqueue_download_queue(
     Ok(())
 }
 
+fn remove_waiting_runs(
+    queue: &mut Vec<PersistedQueueEntry>,
+    id: &str,
+    expected: &HashSet<ResumeDownloadTaskResult>,
+) -> Vec<ResumeDownloadTaskResult> {
+    let mut removed = Vec::new();
+    queue.retain_mut(|entry| {
+        if entry.id != id || !is_runtime_queued(entry) {
+            return true;
+        }
+        entry.files.retain(|file| {
+            if !matches!(file.status.as_deref(), None | Some("" | "queued")) {
+                return true;
+            }
+            let Some(task_id) = &file.task_id else { return true };
+            let run = ResumeDownloadTaskResult {
+                task_id: task_id.clone(),
+                run_id: file.run_id.clone().unwrap_or_default(),
+                version: file.version.unwrap_or_default(),
+            };
+            if !expected.contains(&run) {
+                return true;
+            }
+            removed.push(run);
+            false
+        });
+        entry.status = derive_entry_status(entry);
+        !entry.files.is_empty()
+    });
+    removed
+}
+
 pub async fn remove_download_queue_entry(
     id: String,
+    expected: Vec<ResumeDownloadTaskResult>,
     state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<Vec<ResumeDownloadTaskResult>, String> {
     let _scheduler = state
         .download_scheduler_lock
         .lock()
         .map_err(|_| "download scheduler lock is poisoned".to_string())?;
-    let previous_runtime = {
-        let mut queue = state.download_queue.lock().unwrap();
-        let previous = queue.clone();
-        queue.retain(|entry| entry.id != id);
-        previous
-    };
-    if let Err(error) = persist_manager_queue(&state) {
-        *state.download_queue.lock().unwrap() = previous_runtime;
-        return Err(error);
+    // Stage the change first. A batch may already have been admitted or resumed.
+    let mut next = state.download_queue.lock().unwrap().clone();
+    let removed = remove_waiting_runs(&mut next, &id, &expected.into_iter().collect());
+    if removed.is_empty() {
+        return Ok(removed);
     }
-    Ok(())
+    let confirmed = removed.iter().cloned().collect();
+    update_download_state(&state, |persisted| {
+        remove_waiting_runs(persisted, &id, &confirmed);
+        Ok(())
+    })?;
+    // Terminal siblings of retried batches are history, not runnable work.
+    next.retain(|entry| entry.id != id || is_runtime_queued(entry));
+    *state.download_queue.lock().unwrap() = next;
+    Ok(removed)
 }
 
 fn prune_empty_managed_download_dirs(root: &Path, start: &Path) {
@@ -4412,6 +4454,78 @@ mod audit_remediation_tests {
         available += 68.0;
         assert_eq!(take_bandwidth_tokens(&mut available, 100, 64), None);
         assert_eq!(available, 0.0);
+    }
+
+    #[test]
+    fn restored_legacy_queue_has_stable_removal_identity() {
+        let mut entry: PersistedQueueEntry = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "repo_id": "a/b", "source": "huggingface",
+            "save_dir": "models", "added_at": 0, "status": "queued",
+            "files": [{ "name": "a", "path": "a", "size": 100, "file_type": "model" }]
+        })).unwrap();
+        prepare_restored_entry(&mut entry, false);
+        let expected = ResumeDownloadTaskResult {
+            task_id: entry.files[0].task_id.clone().unwrap(),
+            run_id: entry.files[0].run_id.clone().unwrap(),
+            version: 0,
+        };
+        prepare_restored_entry(&mut entry, false);
+        let mut queue = vec![entry];
+        assert_eq!(remove_waiting_runs(&mut queue, "legacy", &HashSet::from([expected.clone()])), [expected]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn reordering_stale_batches_preserves_current_membership_and_files() {
+        let batch = |id: &str, status: &str| -> PersistedQueueEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "repo_id": "a/b", "source": "huggingface",
+                "save_dir": "models", "added_at": 0, "status": status,
+                "files": [{ "name": id, "path": id, "size": 100, "file_type": "model",
+                    "task_id": id, "run_id": "resumed", "version": 2, "status": status }]
+            })).unwrap()
+        };
+        let mut queue = vec![
+            batch("a", "queued"), batch("external", "queued"), batch("active", "active"),
+            batch("history", "completed"), batch("b", "queued"),
+        ];
+        let order = HashMap::from([("removed", 0), ("b", 1), ("active", 2), ("a", 3)]);
+        assert!(reorder_waiting_batches(&mut queue, &order));
+        assert_eq!(queue.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["b", "external", "active", "history", "a"]);
+        assert_eq!(queue[0].files[0].run_id.as_deref(), Some("resumed"));
+        assert_eq!(queue[0].files[0].version, Some(2));
+        assert!(!reorder_waiting_batches(&mut queue, &order));
+        assert!(!reorder_waiting_batches(&mut queue, &HashMap::new()));
+    }
+
+    #[test]
+    fn queue_removal_only_acknowledges_matching_waiting_runs() {
+        let batch = |id: &str, status: &str| -> PersistedQueueEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "repo_id": "a/b", "source": "huggingface",
+                "save_dir": "models", "added_at": 0, "status": status,
+                "files": (["waiting", "resumed", "history"].map(|task| serde_json::json!({
+                    "name": task, "path": task, "size": 100, "file_type": "model",
+                    "task_id": task, "run_id": "current", "version": 2,
+                    "status": (if task == "history" { "completed" } else { "queued" })
+                })))
+            })).unwrap()
+        };
+        let run = |task: &str, run: &str, version| ResumeDownloadTaskResult {
+            task_id: task.into(), run_id: run.into(), version,
+        };
+        let expected = HashSet::from([
+            run("waiting", "current", 2), run("history", "current", 2),
+            run("resumed", "old", 2), run("resumed", "current", 1),
+        ]);
+        let mut queue = vec![batch("one", "queued"), batch("two", "active")];
+        assert!(remove_waiting_runs(&mut queue, "missing", &expected).is_empty());
+        assert!(remove_waiting_runs(&mut queue, "two", &expected).is_empty());
+        assert_eq!(remove_waiting_runs(&mut queue, "one", &expected), [run("waiting", "current", 2)]);
+        assert_eq!(queue[0].files.len(), 2);
+        assert_eq!(queue[1].files.len(), 3);
+        assert!(remove_waiting_runs(&mut queue, "one", &expected).is_empty());
     }
 
     #[test]
@@ -6188,9 +6302,10 @@ pub mod ipc {
     #[tauri::command]
     pub async fn remove_download_queue_entry(
         id: String,
+        expected: Vec<ResumeDownloadTaskResult>,
         state: tauri::State<'_, AppState>,
-    ) -> crate::error::AppResult<()> {
-        super::remove_download_queue_entry(id, state)
+    ) -> crate::error::AppResult<Vec<ResumeDownloadTaskResult>> {
+        super::remove_download_queue_entry(id, expected, state)
             .await
             .map_err(crate::error::AppError::from)
     }

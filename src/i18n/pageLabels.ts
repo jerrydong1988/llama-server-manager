@@ -287,6 +287,7 @@ export function getLogsLabels(lang: string) {
   const zh = lang === 'zh-CN'
   return {
     subtitle: zh ? '查看实时进程输出，过滤噪声日志，并在调试时保持尾部跟随。' : 'Inspect live process output, filter noisy streams, and keep the tail pinned when you are actively debugging.',
+    replay: zh ? '历史回放' : 'Replay',
     filterLevel: zh ? '按日志级别筛选' : 'Filter logs by level',
     allLevels: zh ? '全部日志' : 'All logs',
     visible: zh ? '当前可见' : 'Visible', errors: zh ? '错误' : 'Errors', warnings: zh ? '警告' : 'Warnings',

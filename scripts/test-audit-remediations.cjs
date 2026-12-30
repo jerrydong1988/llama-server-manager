@@ -190,7 +190,14 @@ assert.match(clusterPageSource, /labels\.workerLoadFailed/, 'worker load failure
 assert.match(clusterPageSource, /labels\.workerScanFailed/, 'worker scan failures must be visible to the user')
 assert.match(
   instanceManagerSource,
-  /catch \(error\) \{[\s\S]*setPortStatus\(labels\.portCheckFailed\)[\s\S]*addRuntimeWarning[\s\S]*return/,
+  /if \(!await confirmPort\(newInst\.port\)\) return/,
+  'instance creation must stop if the final port check fails',
+)
+const portSource = fs.readFileSync(path.join(root, 'src/components/InstanceManager/usePortAvailability.ts'), 'utf8')
+assert.match(portSource, /return checkPort\(port, \+\+generationRef\.current\)/, 'creation must use the guarded port check')
+assert.match(
+  portSource,
+  /catch \(error\) \{[\s\S]*setPortStatus\(labels\.portCheckFailed\)[\s\S]*addRuntimeWarning[\s\S]*return false/,
   'instance creation must stop and warn when port validation cannot run',
 )
 assert.match(runtimeEventsSource, /delete lastProgressUpdate\[taskId\]/, 'terminal download events must clear progress throttling state')

@@ -330,16 +330,6 @@ export default function DownloadManager() {
     .filter(task => task.status === 'completed')
     .reduce((sum, task) => sum + task.total, 0)
 
-  const queueGroups = useMemo(() => {
-    const map = new Map<string, { entry: typeof downloadQueue[number]; files: MsFileEntry[] }>()
-    for (const entry of downloadQueue) {
-      const key = `${entry.source}:${entry.repoId}`
-      if (!map.has(key)) map.set(key, { entry, files: [] })
-      map.get(key)!.files.push(...entry.files)
-    }
-    return Array.from(map.entries()).map(([key, group]) => ({ key, ...group }))
-  }, [downloadQueue])
-
   const queuedTaskIds = useMemo(() => downloadQueue.flatMap(entry => entry.files.map(file => file.task_id).filter(Boolean) as string[]), [downloadQueue])
 
   const storagePreview = useMemo(() => {
@@ -723,40 +713,44 @@ export default function DownloadManager() {
             onToggle={() => toggleSection('queue')}
           >
             <div className="max-h-[440px] overflow-y-auto">
-              {queueGroups.length === 0 ? (
+              {downloadQueue.length === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-ui-muted">{t.downloadPage.noQueue}</div>
               ) : (
-                queueGroups.map((group, index) => (
-                  <div key={group.key} className="border-b border-ui-line px-4 py-4 last:border-b-0">
+                downloadQueue.map((entry, index) => (
+                  <div key={entry.id} data-queue-entry={entry.id} className="border-b border-ui-line px-4 py-4 last:border-b-0">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="rounded-full bg-ui-inset px-2 py-1 text-[11px] text-ui-body">
-                            {downloadSourceName(group.entry.source)}
+                            {downloadSourceName(entry.source)}
                           </span>
-                          <span className="min-w-0 max-w-full truncate text-sm font-medium text-ui-ink" title={group.entry.repoId}>{group.entry.repoId}</span>
+                          <span className="min-w-0 max-w-full truncate text-sm font-medium text-ui-ink" title={entry.repoId}>{entry.repoId}</span>
                         </div>
                         <div className="mt-2 text-xs text-ui-muted">
-                          {group.files.length} {t.downloadPage.files} &middot; {formatSize(group.files.reduce((sum, file) => sum + file.size, 0))}
+                          <PathText value={entry.saveDir} maxLength={56} />
+                          {entry.files.length} {t.downloadPage.files} &middot; {formatSize(entry.files.reduce((sum, file) => sum + file.size, 0))}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
-                          onClick={() => moveQueueEntry(group.entry.id, 'up')}
+                          aria-label={t.instanceWorkspace.moveUp + ' ' + entry.repoId + ' · ' + entry.files[0]?.name}
+                          onClick={() => moveQueueEntry(entry.id, 'up')}
                           disabled={index === 0}
                           className="rounded-lg p-2 text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink disabled:cursor-not-allowed disabled:opacity-30"
                         >
                           <ChevronUp className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => moveQueueEntry(group.entry.id, 'down')}
-                          disabled={index === queueGroups.length - 1}
+                          aria-label={t.instanceWorkspace.moveDown + ' ' + entry.repoId + ' · ' + entry.files[0]?.name}
+                          onClick={() => moveQueueEntry(entry.id, 'down')}
+                          disabled={index === downloadQueue.length - 1}
                           className="rounded-lg p-2 text-ui-muted transition hover:bg-ui-hover hover:text-ui-ink disabled:cursor-not-allowed disabled:opacity-30"
                         >
                           <ChevronDown className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => removeFromDownloadQueue(group.entry.id)}
+                          aria-label={t.modelRepo.remove + ' ' + entry.repoId + ' · ' + entry.files[0]?.name}
+                          onClick={() => removeFromDownloadQueue(entry.id)}
                           className="rounded-lg p-2 text-ui-muted transition hover:bg-ui-hover hover:text-rose-500"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -764,11 +758,11 @@ export default function DownloadManager() {
                       </div>
                     </div>
                     <div className="mt-3 space-y-1 text-xs text-ui-muted">
-                      {group.files.slice(0, 4).map(file => (
+                      {entry.files.slice(0, 4).map(file => (
                         <div key={file.task_id || file.name} className="truncate" title={formatPathForDisplay(file.path || file.name)}>{file.name}</div>
                       ))}
-                      {group.files.length > 4 && (
-                        <div>{formatMessage(ui.moreFiles, { count: group.files.length - 4 })}</div>
+                      {entry.files.length > 4 && (
+                        <div>{formatMessage(ui.moreFiles, { count: entry.files.length - 4 })}</div>
                       )}
                     </div>
                   </div>

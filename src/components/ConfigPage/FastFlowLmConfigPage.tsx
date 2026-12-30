@@ -8,6 +8,8 @@ import { useConfigDraft } from './useConfigDraft'
 import { useConfigSaveShortcut } from './useConfigSaveShortcut'
 import { isEqualValue } from './configWorkspace'
 import { getConfigPageLabels } from '../../i18n/configPageCopy'
+import { configNumericIssue } from '../../validators'
+import { inputFeedback } from '../../i18n/inputFeedback'
 import { useI18n } from '../../i18n'
 import { fastFlowCopy } from '../../i18n/fastFlowCopy'
 import { invokeApp } from '../../lib/ipc'
@@ -32,7 +34,7 @@ const Badge = ({ tone, children }: { tone?: 'ok' | 'warn'; children: ReactNode }
   <span className={`rounded-full border border-ui-line px-2 py-0.5 text-xs ${tone === 'ok' ? 'text-ui-positive' : tone === 'warn' ? 'text-ui-warn' : 'text-ui-muted'}`}>{children}</span>
 
 export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const copy = fastFlowCopy(lang)
   const labels = getConfigPageLabels(lang)
   const saveShortcut = useConfigSaveShortcut()
@@ -124,17 +126,17 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
     return rows.some(row => !row.key.trim() && row.value) || keys.some(key => key.startsWith('-') || /\s/.test(key))
       || new Set(keys.filter(Boolean)).size !== keys.filter(Boolean).length
   }
+  const issue = configNumericIssue(local)
+  const inputError = issue === 'invalidPort' ? t.instanceWorkspace.invalidPort : issue ? inputFeedback(lang)[issue] : ''
   const problem = () => {
     if (!engine) return copy.missing
-    if (!Number.isInteger(local.port) || local.port < 1 || local.port > 65535) return copy.badPort
-    if (!Number.isInteger(local.ctx_size) || local.ctx_size < 0) return copy.badContext
     if (rowError()) return copy.badOption
     if ((role === 'chat' || role === 'embedding' || role === 'rerank') && !flm.primary_tag) return copy.needModel
     if (role === 'local' && (!flm.local_dir.trim() || !flm.family.trim())) return copy.needLocal
     return ''
   }
   const validate = async (persist: boolean) => {
-    if (saving.current || running) return
+    if (saving.current || running || inputError) return
     const issue = problem()
     if (issue) { setError(issue); return }
     saving.current = true; draft.setSaveStage('validating'); setBusy(true); setError(''); setSaved(false)
@@ -179,13 +181,13 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
       <div className="console-action-row">
         {changed && <span role="status" className="text-xs text-ui-warn">{labels.unsavedChanges}</span>}
         <BackToInstancesButton disabled={busy} />
-        <Button size="toolbar" icon={<Eye size={16}/>} disabled={busy || running || !engine} onClick={() => void validate(false)}>{copy.preview}</Button>
+        <Button size="toolbar" icon={<Eye size={16}/>} disabled={busy || running || !engine || !!inputError} onClick={() => void validate(false)}>{copy.preview}</Button>
         <Button size="toolbar" variant="primary" icon={busy ? <LoaderCircle size={16} className="animate-spin"/> : <Save size={16}/>}
-          disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>
+          disabled={busy || running || !engine || !!inputError} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>
       </div>
     </header>
     <EngineParameterSearch labels={labels} />
-    {error && <p role="alert" className="break-words text-sm text-ui-danger">{error}</p>}
+    {(inputError || error) && <p role="alert" className="break-words text-sm text-ui-danger">{inputError || error}</p>}
     {saved && <p role="status" className="text-sm text-ui-positive">{copy.saved}</p>}
     {running && <p role="status" className="text-sm text-ui-warn">{copy.running}</p>}
     {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-4 text-xs text-ui-ink">{command}</pre>}
@@ -240,16 +242,16 @@ export function FastFlowLmConfigPage({ instance }: { instance: Instance }) {
             </label>
             <label htmlFor={`${id}-port`} className="flex min-w-0 flex-col gap-2 text-sm">
               <span className="font-medium leading-5">{copy.port}</span>
-              <TextInput id={`${id}-port`} type="number" min={1} max={65535} step={1} value={String(local.port)}
-                onChange={event => set('port', Number(event.target.value))} />
+              <TextInput id={`${id}-port`} type="number" min={1} max={65535} step={1} value={Number.isNaN(local.port) ? '' : local.port}
+                onChange={event => set('port', event.target.valueAsNumber)} />
             </label>
           </div>
           <div className={`grid items-end gap-x-4 gap-y-2 ${backends.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             <label htmlFor={`${id}-ctx`} className="flex min-w-0 flex-col gap-2 text-sm">
               <span className="font-medium leading-5">{copy.context}</span>
-              <TextInput id={`${id}-ctx`} type="number" min={0} step={1} value={String(local.ctx_size)}
+              <TextInput id={`${id}-ctx`} type="number" min={0} step={1} value={Number.isNaN(local.ctx_size) ? '' : local.ctx_size}
                 aria-describedby={nativeContext ? `${id}-ctx-default` : undefined}
-                onChange={event => edit({ ctx_size: Number(event.target.value), ctx_size_auto: false })} />
+                onChange={event => edit({ ctx_size: event.target.valueAsNumber, ctx_size_auto: false })} />
             </label>
             {nativeContext ? <p id={`${id}-ctx-default`} className="text-sm text-ui-muted sm:col-span-full sm:row-start-2">
               {copy.contextDefault(nativeContext)}

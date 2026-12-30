@@ -1,3 +1,4 @@
+import { validPort } from './port'
 import type { EngineInfo, InstanceConfig, ModelInfo } from './store/types'
 import type { Translations } from './i18n'
 import { defaultInstanceConfig } from './store/defaults'
@@ -290,6 +291,28 @@ function hasMirostatIgnoredSettings(config: InstanceConfig, defaults: InstanceCo
     || config.repeat_last_n !== defaults.repeat_last_n
     || Boolean(config.samplers.trim())
     || Boolean(config.sampler_seq.trim())
+}
+
+export function validUnsignedSize(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 0xffffffff
+}
+
+export function configNumericIssue(config: InstanceConfig) {
+  if (!validPort(config.port)) return 'invalidPort'
+  if (config.engine_kind === 'qwenox') {
+    if (config.qwenox.engine_port !== 0 && !validPort(config.qwenox.engine_port)) return 'enginePort'
+    if (!Number.isInteger(config.ctx_size) || config.ctx_size < 1024 || config.ctx_size > 1048576) return 'qwenoxContext'
+    return null
+  }
+  if (!validUnsignedSize(config.ctx_size)) return 'context'
+  if (!config.engine_kind || config.engine_kind === 'llama_cpp') {
+    for (const key of ['batch_size', 'ubatch_size'] as const) {
+      // Older configs can use zero for an omitted option. Only explicit managed values must be positive.
+      const explicit = config.launch_mode !== 'manual' && config.explicit_overrides?.includes(key)
+      if (!validUnsignedSize(config[key]) || (explicit && config[key] === 0)) return 'batchRange'
+    }
+  }
+  return null
 }
 
 export function validateConfig(

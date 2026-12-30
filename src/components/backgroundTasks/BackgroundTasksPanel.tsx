@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw, Trash2 } from 'lucide-react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { useI18n } from '../../i18n'
@@ -26,12 +26,24 @@ export function BackgroundTasksPanel({ onClose }: { onClose: () => void }) {
   const normalized = query.trim().toLowerCase()
   const rows = model.tasks.filter(task => (!status || task.status === status)
     && (!normalized || `${task.id} ${task.operation}`.toLowerCase().includes(normalized)))
-  const detail = model.detail
+  const selected = rows.find(task => task.id === model.selectedId)
+  // The list and detail arrive separately. Never offer actions for a hidden
+  // row or for a previous state while its replacement detail is in flight.
+  const detail = selected && model.detail && selected.status === model.detail.status
+    && selected.updated_at === model.detail.updated_at && selected.operation === model.detail.operation
+    ? model.detail : null
+  const detailError = selected && model.detailError
   const feedback = model.feedback?.id === model.selectedId ? model.feedback : null
   const resourceTab = detail && resourceTabs[detail.operation.split('.')[0]]
   const date = (value: number) => new Date(value).toLocaleString(lang)
   const badge = (state: TaskStatus) => <Badge tone={tones[state] ?? 'slate'}>{copy.states[state] ?? state}</Badge>
   const busy = confirming || !!model.cancelling || !!model.removing
+  const deletableId = detail && isFinishedTask(detail.status) && !model.listError ? detail.id : ''
+  const confirmationTarget = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    confirmationTarget.current = model.listError ? null : deletableId
+    return () => { confirmationTarget.current = null }
+  }, [deletableId, model.listError])
   const removeHistory = async (id?: string) => {
     if (confirmationLock.current || busy) return
     confirmationLock.current = true
@@ -39,7 +51,11 @@ export function BackgroundTasksPanel({ onClose }: { onClose: () => void }) {
     try {
       const accepted = await confirm(id ? `${copy.deleteConfirm}\n\n${id}` : copy.clearConfirm,
         { title: id ? copy.delete : copy.clear, kind: 'warning', okLabel: copy.confirmDelete, cancelLabel: copy.cancelDelete })
-      if (accepted) await model.removeHistory(id)
+      // The native prompt may outlive the selected task or the whole panel.
+      // Bulk cleanup intentionally includes records outside the active filter.
+      if (accepted && confirmationTarget.current !== null && (!id || confirmationTarget.current === id)) {
+        await model.removeHistory(id)
+      }
     } finally { confirmationLock.current = false; setConfirming(false) }
   }
 
@@ -78,8 +94,8 @@ export function BackgroundTasksPanel({ onClose }: { onClose: () => void }) {
         </button>)}
       </div>
       <div className="min-w-0 space-y-4 rounded-lg border border-ui-line p-4" data-testid="task-detail">
-        {model.detailError && <p role="alert" className="break-words text-sm text-ui-danger">{model.detailError}</p>}
-        {!detail && !model.detailError && <p className="text-sm">{model.selectedId ? copy.loading : copy.select}</p>}
+        {detailError && <p role="alert" className="break-words text-sm text-ui-danger">{detailError}</p>}
+        {!detail && !detailError && <p className="text-sm">{selected ? copy.loading : copy.select}</p>}
         {detail && <>
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-all font-semibold">{detail.operation}</h3>{badge(detail.status)}</div>
           <dl className="space-y-2 text-xs">
@@ -92,7 +108,7 @@ export function BackgroundTasksPanel({ onClose }: { onClose: () => void }) {
           <div className="flex flex-wrap gap-2">
             <Button disabled={detail.status !== 'queued' || busy || !!model.listError}
               onClick={() => void model.cancel(detail.id)}>{model.cancelling === detail.id ? copy.cancelling : copy.cancel}</Button>
-            <Button variant="danger" disabled={!isFinishedTask(detail.status) || busy || !!model.listError}
+            <Button variant="danger" disabled={!deletableId || busy}
               onClick={() => void removeHistory(detail.id)}>{model.removing === detail.id ? copy.removing : copy.delete}</Button>
             {resourceTab && <Button onClick={() => { setActiveTab(resourceTab); onClose() }}>{copy.resource}</Button>}
           </div>

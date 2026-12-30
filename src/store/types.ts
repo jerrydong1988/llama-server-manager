@@ -318,6 +318,7 @@ export interface Instance {
 export type InstanceLifecyclePhase = 'starting' | 'stopping'
 
 export interface LogEntry {
+  replayed?: boolean
   instanceId: string
   text: string
   timestamp: number

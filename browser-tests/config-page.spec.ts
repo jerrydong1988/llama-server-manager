@@ -157,6 +157,9 @@ test('integer controls accept arbitrary integers and retain incomplete intent ed
   const context = page.locator('[data-config-field="ctx_size"]')
   await context.getByRole('combobox').selectOption('manual')
   const input = context.locator('input[type=number]')
+  await input.fill('-1')
+  await expect(page.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled()
+  await expect(page.getByText(/上下文大小必须.*4294967295/).first()).toBeVisible()
   await input.fill('2049')
   expect(await input.evaluate(element => (element as HTMLInputElement).checkValidity())).toBe(true)
   await input.fill('')
@@ -831,4 +834,28 @@ test('cancelling a local checkpoint test targets its own attempt and keeps it un
   expect(calls).toHaveLength(2)
   expect((calls[0].payload as { validationId: string }).validationId).toBeTruthy()
   expect((calls[1].payload as { validationId: string }).validationId).toBe((calls[0].payload as { validationId: string }).validationId)
+})
+
+test('failed llama.cpp save retains newer changes to the same instance', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('lang','zh-CN'); localStorage.setItem('lastTab','instances') })
+  await page.goto('/?scenario=delayed-config-save')
+  await page.getByRole('button', { name: '配置参数', exact: true }).last().click()
+  await page.locator('[data-config-field="temp"] input[type=number]').fill('0.7')
+  const save = page.getByRole('button', { name: '保存配置', exact: true })
+  await save.click()
+  await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.filter(call => call.command === 'save_config').length)).toBe(1)
+  await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    const store = useAppStore.getState()
+    const instance = store.instances.find((item: { id: string }) => item.id === 'browser-test-instance')
+    store.updateInstance(instance.id, { config: { ...instance.config, alias: 'newer-alias' } })
+    window.__TAURI_BROWSER_TEST__.releaseSave(true)
+  })
+  await expect(save).toBeEnabled()
+  expect(await page.evaluate(async () => {
+    const modulePath = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ modulePath)
+    return useAppStore.getState().instances.find((item: { id: string }) => item.id === 'browser-test-instance').config.alias
+  })).toBe('newer-alias')
 })

@@ -1,7 +1,7 @@
 import { withoutCancelled } from './downloadCancellation'
 import { startTransition } from 'react'
 import { hasUnsavedManagementChanges, managementSignature, markManagementSaved, setManagementRevision } from './managementRevision'
-import { invokeApp as invoke } from '../lib/ipc'
+import { invokeWithQueueRevision as invoke } from './downloadIpc'
 import { ensureManagedPublicModelAlias, normalizeInstanceConfig } from '../modelPolicy'
 import { migrateParameterIntent } from '../parameterIntent'
 import { dedupePaths, pathBasename, pathComparisonKey } from '../utils/path'
@@ -168,6 +168,10 @@ function hydrateDownloadTasksFromSnapshot(
       const source = entry.source as 'modelscope' | 'huggingface'
       const saveDir = entry.save_dir || 'models'
       for (const file of entry.files) {
+        // Restore assigns identities to legacy waiting entries. Hydrating an
+        // earlier anonymous copy would leave an unremovable duplicate.
+        if ((!entry.status || entry.status === 'queued') && (!file.task_id || !file.run_id)
+          && restoredDownloadStatus(file.status ?? undefined, entry.status) === 'queued') continue
         const taskId = file.task_id || crypto.randomUUID()
         if (existing[taskId]) continue
 

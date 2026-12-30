@@ -1,5 +1,7 @@
+import { detectModelWorkload } from './modelPolicy'
+import { pathsEqual } from './utils/path'
 import { defaultInstanceConfig } from './store/defaults'
-import type { EngineInfo, InstanceConfig } from './store/types'
+import type { EngineInfo, InstanceConfig, ModelInfo } from './store/types'
 
 export const QWEN4_NATIVE_CONTEXT = 1_048_576
 export const GUFO_INITIAL_CONTEXT = 32_768
@@ -12,6 +14,11 @@ const families = [
 
 export function gufoFamilyForModel(modelPath: string) {
   return families.find(([pattern]) => pattern.test(modelPath))?.[1] ?? 'qwen38_flash_next'
+}
+
+export function incompatibleGufoTextModel(path: string, models: ModelInfo[]) {
+  if (!path) return false
+  return detectModelWorkload(models.find(model => pathsEqual(model.path, path)), path) !== 'inference'
 }
 
 export function nativeHipPreferred(engine: EngineInfo): boolean {

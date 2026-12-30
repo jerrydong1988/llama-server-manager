@@ -85,7 +85,8 @@ export function mergeRestoredDownloadTask(
   return {
     ...restored,
     id: existing.id,
-    runId: existingIsNewer ? existing.runId : restored.runId,
+    runId: existingIsNewer && (existing.runId || (existing.version ?? 0) > restoredVersion)
+      ? existing.runId : restored.runId,
     downloaded: existingIsNewer ? Math.max(existing.downloaded ?? 0, restored.downloaded ?? 0) : restored.downloaded,
     total: existingIsNewer ? existing.total || restored.total : restored.total,
     speed: existingIsNewer && existing.status === 'active' ? existing.speed : restored.speed,

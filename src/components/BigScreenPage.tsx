@@ -212,7 +212,7 @@ export default function BigScreenPage() {
     () => {
       const instanceNames = new Map(instances.map(instance => [instance.id, instance.name]))
       return recentLogs
-        .slice()
+        .filter(entry => !entry.replayed)
         .reverse()
         .map(entry => ({
           ...entry,
@@ -227,11 +227,12 @@ export default function BigScreenPage() {
       instances,
       downloads: allDownloads,
       logs: flatLogs,
+      now: trendEnd,
       telemetryError,
       droppedWrites: overview.dropped_writes,
       lastWriteError: overview.last_write_error,
     }),
-    [instances, allDownloads, flatLogs, telemetryError, overview.dropped_writes, overview.last_write_error],
+    [instances, allDownloads, flatLogs, trendEnd, telemetryError, overview.dropped_writes, overview.last_write_error],
   )
 
   const activeRequestTasks = useMemo(

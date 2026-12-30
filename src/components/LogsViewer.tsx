@@ -1,3 +1,4 @@
+import { classifyLogLevel } from '../logLevel'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -9,12 +10,11 @@ import { getLogsLabels } from '../i18n/pageLabels'
 import { useLogSelection } from '../hooks/useLogSelection'
 import { Button, InsetSurface, SelectInput, Surface, TextInput } from './ui'
 
-const ERROR_LOG_PATTERN = /error|fail|panic|fatal|\u9519\u8bef|\u5931\u8d25|\u5f02\u5e38|\u81f4\u547d/i
-const WARNING_LOG_PATTERN = /warn|warning|\u8b66\u544a|\u8b66\u793a/i
 const EMPTY_LOGS: never[] = []
 
 function logLevel(text: string) {
-  return ERROR_LOG_PATTERN.test(text) ? 'error' : WARNING_LOG_PATTERN.test(text) ? 'warn' : 'info'
+  const level = classifyLogLevel(text)
+  return level === 'warning' ? 'warn' : level
 }
 
 const LogsViewer = () => {
@@ -276,15 +276,16 @@ const LogsViewer = () => {
               >
                 {logVirtualizer.getVirtualItems().map(virtualRow => {
                   const entry = displayLogs[virtualRow.index]
-                  const time = new Date(entry.timestamp).toLocaleTimeString()
+                  const time = entry.replayed ? labels.replay : new Date(entry.timestamp).toLocaleTimeString()
                   const instanceName = instanceNames.get(entry.instanceId) || entry.instanceId
                   const text = entry.text
                   const lower = text.toLowerCase()
 
                   let tone = 'text-ui-body'
-                  if (ERROR_LOG_PATTERN.test(text)) {
+                  const severity = logLevel(text)
+                  if (severity === 'error') {
                     tone = 'text-ui-danger'
-                  } else if (WARNING_LOG_PATTERN.test(text)) {
+                  } else if (severity === 'warn') {
                     tone = 'text-ui-warn'
                   } else if (/listening|ready|ok|success|loaded/.test(lower)) {
                     tone = 'text-ui-positive'

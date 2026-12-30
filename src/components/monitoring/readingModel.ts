@@ -17,7 +17,8 @@ export type Reading = {
 const decimal = [0, 1, 2].map(maximumFractionDigits => new Intl.NumberFormat(undefined, { maximumFractionDigits }))
 export function numberText(value: number | null | undefined, digits = 1) {
   if (value == null || !Number.isFinite(value)) return '—'
-  return (decimal[digits] ?? decimal[1]).format(value)
+  const precision = decimal[digits] ? digits : 1
+  return decimal[precision].format(Math.abs(value) < 0.5 * 10 ** -precision ? 0 : value)
 }
 
 export function fraction(used?: number | null, total?: number | null) {

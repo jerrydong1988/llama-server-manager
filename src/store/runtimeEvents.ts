@@ -1,4 +1,5 @@
-import { invokeApp as invoke } from '../lib/ipc'
+import { classifyLogLevel } from '../logLevel'
+import { invokeWithQueueRevision as invoke, queueChanged } from './downloadIpc'
 import { listen, type Event } from '@tauri-apps/api/event'
 import type { StoreApi } from 'zustand'
 import { formatStartupCommand } from './commandFormatting'
@@ -199,6 +200,7 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
       void refreshWorkerInventory(workers => { if (!isDisposed()) store.setState({ workers }) }).catch(report)
     }
     if (operation.startsWith('downloads.')) {
+      queueChanged()
       const refresh = ++managementDownloadRefresh
       const effect = event.payload.download_effect
       const legacy = effect?.cancel_all && effect.cancelled == null
@@ -341,17 +343,15 @@ function registerServiceListeners({ store, registerListener, isDisposed }: Liste
     })
 }
 
+// Older emitters gave no origin. Only use absolute dates, never llama.cpp's
+// elapsed clock. A tagged live batch always uses the receipt time.
+function legacyLogTimestamp(text: string, received: number) {
+  const stamp = /^\[?(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)(?=[\]\s]|$)/.exec(text)?.[1]
+  const parsed = stamp ? Date.parse(stamp.replace(' ', 'T')) : NaN
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= received ? parsed : received
+}
+
 function registerServerListeners({ store, registerListener }: ListenerGroup) {
-  const classifyLogLevel = (text: string): 'info' | 'warning' | 'error' => {
-    const normalized = text.trim().toLowerCase()
-    if (/\b(?:no errors?|errors?\s*[=:]\s*0|failed\s*[=:]\s*0)\b/.test(normalized)
-      || /(?:无错误|错误\s*[=:]\s*0|失败\s*[=:]\s*0)/.test(normalized)) return 'info'
-    if (/(?:^|[\s[({:])(fatal|panic|exception|error|failed)(?:[\s\])}:]|$)/.test(normalized)
-      || /(?:错误|失败|异常)/.test(normalized)) return 'error'
-    if (/(?:^|[\s[({:])(warn|warning)(?:[\s\])}:]|$)/.test(normalized)
-      || /(?:警告|提醒)/.test(normalized)) return 'warning'
-    return 'info'
-  }
   registerListener<{ instanceId: string; text: string }>(store, 'server-log', (event) => {
     store.getState().addLog({
       instanceId: event.payload.instanceId,
@@ -361,12 +361,14 @@ function registerServerListeners({ store, registerListener }: ListenerGroup) {
     })
   })
 
-  registerListener<{ instanceId: string; lines: string[] }>(store, 'server-log-batch', (event) => {
+  registerListener<{ instanceId: string; lines: string[]; replayed?: boolean }>(store, 'server-log-batch', (event) => {
     const timestamp = Date.now()
-    store.getState().addLogs(event.payload.lines.map((text, index) => ({
-      instanceId: event.payload.instanceId,
+    const { instanceId, lines, replayed } = event.payload
+    store.getState().addLogs(lines.map(text => ({
+      instanceId,
       text,
-      timestamp: timestamp + index,
+      replayed,
+      timestamp: replayed == null ? legacyLogTimestamp(text, timestamp) : timestamp,
       level: classifyLogLevel(text),
     })))
   })
@@ -475,6 +477,7 @@ function registerDownloadListeners({ store, registerListener }: ListenerGroup) {
     const queue = event.payload.queueId
       ? state.downloadQueue.filter((entry) => entry.id !== event.payload.queueId)
       : state.downloadQueue.filter((entry) => !entry.files.some((file) => file.task_id === event.payload.taskId))
+    queueChanged()
     store.setState({ downloadQueue: queue })
   })
 
@@ -594,6 +597,7 @@ function registerDownloadListeners({ store, registerListener }: ListenerGroup) {
     const tasks = { ...state.downloadTasks }
     delete tasks[taskId]
     delete lastProgressUpdate[taskId]
+    queueChanged()
     state.setDownloadTasks(tasks)
   })
 }

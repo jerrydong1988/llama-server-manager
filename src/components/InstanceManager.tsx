@@ -1,3 +1,4 @@
+import { inputFeedback } from '../i18n/inputFeedback'
 import { formatUptime } from '../store/instanceSummary'
 import { GufoCreateSource, type GufoService } from './InstanceManager/GufoCreateSource'
 import { useInstanceMenu } from './InstanceManager/useInstanceMenu'
@@ -17,7 +18,8 @@ import { Button, EmptyState, InstanceEndpoint, PathText, SelectInput, Surface, T
 import { ModelAssetPicker } from './ModelAssetPicker'
 import { findMatchingProjector } from '../modelProjector'
 import { CommandFeedbackModal, MissingEngineBanner } from './InstanceManager/CommandFeedbackModal'
-import { configForEngine, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../gufo'
+import { EnginePicker } from './InstanceManager/EnginePicker'
+import { configForEngine, incompatibleGufoTextModel, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../gufo'
 import { FlmLive } from './FlmPanel'
 import { QwenoxSource, QwenoxLive, useQwenoxProfiles, prepareQwenox } from './Qwenox'
 import { flmRole, useFlmCatalog } from '../fastflowlm'
@@ -25,6 +27,7 @@ import { gufoCopy } from '../i18n/gufoCopy'
 import { isConfiguredEngineMissing, resolveEffectiveEngine } from '../store/engineResolution'
 import { markExplicitOverride } from '../parameterIntent'
 import { pathsEqual } from '../utils/path'
+import { validPort } from '../port'
 import { usePortAvailability } from './InstanceManager/usePortAvailability'
 import { updateInstanceListView, useInstanceSelection } from './InstanceManager/useInstanceSelection'
 import { useGuideTourStore } from './guide/guideTourStore'
@@ -52,7 +55,7 @@ const InstanceManager = () => {
   const renameInstance = useAppStore(s => s.renameInstance)
   const { t, lang } = useI18n()
   const labels = t.instanceWorkspace
-  const { portStatus, setPortStatus, schedulePortCheck } = usePortAvailability(labels)
+  const { portStatus: checkedPortStatus, setPortStatus, schedulePortCheck, confirmPort, resetPortCheck } = usePortAvailability(labels)
 
   const [showCreateModal, setShowCreateModal] = useState(() => Boolean(useAppStore.getState().instanceListView.createRequested))
   useEffect(() => {
@@ -71,6 +74,7 @@ const InstanceManager = () => {
   const [pickerCollapsed, setPickerCollapsed] = useState<Set<string>>(new Set())
   const [service, setService] = useState<GufoService>('llm')
   const [newInst, setNewInst] = useState({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: 8080, engineId: '', native1M: false })
+  const portStatus = validPort(newInst.port) ? checkedPortStatus : labels.invalidPort
   const [testResults, setTestResults] = useState<Record<string, TestState>>({})
   const [editingId, setEditingId] = useState('')
   const [editName, setEditName] = useState('')
@@ -138,23 +142,41 @@ const InstanceManager = () => {
   const flmCatalog = useFlmCatalog(creatingFlm && showCreateModal ? createEngine.id : '', '')
   const selectedFlm = flmCatalog.models.find(m => m.installed && m.name === newInst.modelId)
   const vector = createEngine?.kind === 'gufo' && service !== 'llm'
+  const incompatibleGufo = !vector && createEngine?.kind === 'gufo' &&
+    incompatibleGufoTextModel(newInst.modelPath, models)
   const creatingGufoQwen4 = !vector && createEngine?.kind === 'gufo' && gufoFamilyForModel(newInst.modelPath) === 'qwen4_35b_a3b'
   const gufoLabels = gufoCopy(lang)
+  const attempt = useRef<symbol | null>(null)
+  const [creating, setCreating] = useState(false)
+  const closeCreate = () => {
+    attempt.current = null
+    setCreating(false)
+    resetPortCheck()
+    setShowCreateModal(false)
+  }
   const handleCreate = async () => {
+    if (attempt.current) return
+    const token = Symbol()
+    attempt.current = token
+    setCreating(true)
+    const current = () => mountedRef.current && attempt.current === token
+    try {
+      await createFromDraft(current)
+    } finally {
+      if (current()) {
+        attempt.current = null
+        setCreating(false)
+      }
+    }
+  }
+  const createFromDraft = async (current: () => boolean) => {
+    if (incompatibleGufo) return
+    if (!validPort(newInst.port)) return setPortStatus(labels.invalidPort)
     const model = models.find(m => m.id === newInst.modelId)
     if (creatingQwenox ? !newInst.modelPath : creatingFlm ? !selectedFlm : (!vector && !model) || !newInst.modelPath) return
 
-    try {
-      const portFree = await invoke<boolean>('check_port', { port: newInst.port, host: '127.0.0.1' })
-      if (!portFree) {
-        setPortStatus(labels.portInUse)
-        return
-      }
-    } catch (error) {
-      setPortStatus(labels.portCheckFailed)
-      useAppStore.getState().addRuntimeWarning(`${labels.portCheckFailed}: ${String(error)}`)
-      return
-    }
+    if (!await confirmPort(newInst.port)) return
+    if (!current()) return
 
     const id = crypto.randomUUID()
     let config = defaultInstanceConfig()
@@ -169,7 +191,8 @@ const InstanceManager = () => {
     if (vector) config = { ...config, embedding: true, reranking: service === 'rerank', alias: config.name }
     if (creatingQwenox) {
       try { config=await prepareQwenox(config,selectedQx,labels.configuredEngineMissing) }
-      catch(err) {setPortStatus(String(err));return}
+      catch(err) { if (current()) setPortStatus(String(err)); return }
+      if (!current()) return
     }
     if (creatingFlm && selectedFlm) {
       const role = flmRole(selectedFlm)
@@ -194,14 +217,16 @@ const InstanceManager = () => {
       config: normalized.config,
     })
 
-    setSelectedInstanceId(id)
-    setShowCreateModal(false)
+    setSelectedInstanceId(id, true)
+    closeCreate()
+    const nextPort = newInst.port + (creatingQwenox ? 2 : 1)
     setService('llm')
-    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: newInst.port + (creatingQwenox ? 2 : 1), engineId: newInst.engineId, native1M: false })
-    setPortStatus('')
+    setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: validPort(nextPort) ? nextPort : 8080, engineId: newInst.engineId, native1M: false })
   }
   const handleDelete = async (id: string) => {
-    if (!await confirm(t.instance.confirmDelete, { title: t.instance.delete, kind: 'warning' })) return
+    const target = instances.find(item => item.id === id)
+    if (!target) return
+    if (!await confirm(t.instance.confirmDelete + '\n' + target.name + ' (' + id + ')', { title: t.instance.delete, kind: 'warning' })) return
     try {
       await stopInstance(id)
       await deleteInstance(id)
@@ -732,9 +757,9 @@ const InstanceManager = () => {
           <Surface className="w-full max-w-md overflow-hidden">
             <div className="flex items-center justify-between border-b border-ui-line bg-ui-inset px-6 py-4">
               <h3 id="create-instance-title" className="text-lg font-semibold text-ui-ink">{t.instance.newInstance}</h3>
-              <Button onClick={() => setShowCreateModal(false)} variant="subtle" size="icon" aria-label={t.appShell.close}><X className="h-5 w-5" /></Button>
+              <Button onClick={closeCreate} variant="subtle" size="icon" aria-label={t.appShell.close}><X className="h-5 w-5" /></Button>
             </div>
-            <div className="space-y-4 p-6">
+            <fieldset disabled={creating} className="min-w-0 space-y-4 p-6">
               <div>
                 <label className="mb-1 block text-sm font-medium text-ui-body">{t.instance.name}</label>
                 <TextInput
@@ -777,10 +802,12 @@ const InstanceManager = () => {
                   onChange={e => {
                     const next = engines.find(item => item.id === (e.target.value || defaultEngineId))?.kind
                     const nextFlm = next === 'fastflowlm'
+                    const port = newInst.port === 8080 ? (nextFlm ? 52626 : next === 'qwenox' ? 18871 : 8080) : newInst.port
+                    if (port !== newInst.port) schedulePortCheck(port)
                     setService('llm')
                     setNewInst({ ...newInst, engineId: e.target.value, native1M: false,
                       ...(vector || creatingQwenox || next === 'qwenox' || nextFlm !== creatingFlm ? {modelId:'',modelPath:'',mmprojPath:''} : {}),
-                      port: nextFlm && newInst.port === 8080 ? 52626 : next === 'qwenox' && newInst.port === 8080 ? 18871 : newInst.port })
+                      port })
                   }}
                 >
                   <option value="">{t.instance.sysPath}</option>
@@ -800,23 +827,24 @@ const InstanceManager = () => {
                   type="number"
                   min={1}
                   max={65535}
-                  value={newInst.port}
+                  value={Number.isNaN(newInst.port) ? '' : newInst.port}
                   onChange={e => {
-                    const port = parseInt(e.target.value) || 8080
+                    const port = e.target.valueAsNumber
                     setNewInst({ ...newInst, port })
                     schedulePortCheck(port)
                   }}
                 />
               </div>
+              {incompatibleGufo && <p role="alert" className="text-sm text-ui-danger">{inputFeedback(lang).gufo}</p>}
               {portStatus && (
                 <p className={`text-xs ${portStatus === labels.portAvailable ? 'text-ui-positive' : portStatus === labels.checkingPort ? 'text-ui-info' : 'text-ui-danger'}`}>
                   {portStatus}
                 </p>
               )}
-            </div>
+            </fieldset>
             <div className="flex gap-3 border-t border-ui-line px-6 py-4">
-              <Button onClick={() => setShowCreateModal(false)} variant="subtle" className="flex-1">{t.instance.cancelCreate}</Button>
-              <Button onClick={handleCreate} disabled={creatingQwenox ? !newInst.modelPath : creatingFlm ? !selectedFlm : vector ? !newInst.modelPath.trim() : !newInst.modelId} variant="primary" className="flex-1">{t.instance.create}</Button>
+              <Button onClick={closeCreate} variant="subtle" className="flex-1">{t.instance.cancelCreate}</Button>
+              <Button onClick={handleCreate} disabled={creating || incompatibleGufo || !validPort(newInst.port) || (creatingQwenox ? !newInst.modelPath : creatingFlm ? !selectedFlm : vector ? !newInst.modelPath.trim() : !newInst.modelId)} variant="primary" className="flex-1">{t.instance.create}</Button>
             </div>
           </Surface>
         </div>
@@ -854,40 +882,7 @@ const InstanceManager = () => {
         onRecover={commandError.missingEngine ? () => { setSelectedInstanceId(commandError.instanceId); setEnginePickerForId(commandError.instanceId); setCommandError(null) } : undefined}
       />}
 
-      {enginePickerForId && (() => {
-        const inst = instances.find(i => i.id === enginePickerForId)
-        if (!inst) return null
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-ui-scrim p-4">
-            <Surface className="w-full max-w-sm overflow-hidden">
-              <div className="flex items-center justify-between border-b border-ui-line bg-ui-inset px-6 py-4">
-                <h3 className="min-w-0 truncate text-lg font-semibold text-ui-ink" title={`${t.instance.selectEngine} - ${inst.name}`}>{t.instance.selectEngine} - {inst.name}</h3>
-                <Button onClick={() => setEnginePickerForId('')} variant="subtle" size="icon" className="shrink-0" aria-label={t.appShell.close}><X className="h-5 w-5" /></Button>
-              </div>
-              <div className="max-h-64 overflow-y-auto p-2">
-                {engines.map(engine => (
-                  <button
-                    key={engine.id}
-                    onClick={() => {
-                      const state = useAppStore.getState()
-                      const idx = state.instances.findIndex(i => i.id === enginePickerForId)
-                      if (idx < 0) { setEnginePickerForId(''); return }
-                      const next = [...state.instances]
-                      next[idx] = { ...next[idx], config: configForEngine(next[idx].config, engine) }
-                      useAppStore.setState({ instances: next })
-                      void useAppStore.getState().saveConfig().catch(() => {})
-                      setEnginePickerForId('')
-                    }}
-                    className={`w-full break-all rounded px-4 py-2 text-left text-sm hover:bg-ui-hover ${pathsEqual(inst.config.engine_id || defaultEngineId || '', engine.id) ? 'bg-ui-selected text-ui-action-ink' : ''}`}
-                  >
-                    {engine.name} <span className="text-xs text-ui-muted">({engine.backend})</span>
-                  </button>
-                ))}
-              </div>
-            </Surface>
-          </div>
-        )
-      })()}
+      {enginePickerForId && <EnginePicker key={enginePickerForId} id={enginePickerForId} close={() => setEnginePickerForId('')} />}
     </div>
   )
 }

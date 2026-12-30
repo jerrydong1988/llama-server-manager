@@ -10,6 +10,7 @@ import { getInferenceLabels, inferenceRateDetail } from '../../i18n/inferenceMon
 import { Badge, Button, InstanceEndpoint, Surface } from '../ui'
 import { currentInferenceRate, formatInferenceRate, inferenceTrend } from '../monitoring/inferenceThroughput'
 import { TrendChart } from '../monitoring/MonitoringPrimitives'
+import { numberText } from '../monitoring/readingModel'
 
 function isCurrent(instance: Instance, frame?: MonitoringFrame) {
   return instance.status === 'running' && frame?.instanceId === instance.id
@@ -28,7 +29,7 @@ export function dashboardRate(instance: Instance, frame: MonitoringFrame | undef
   }
   if (frame.state === 'unavailable' || frame.state === 'warming' || frame.ts > now + 1000 || now - frame.ts > 8000
     || frame.itemsPerSecond == null || !Number.isFinite(frame.itemsPerSecond) || frame.itemsPerSecond < 0) return '—'
-  return frame.itemsPerSecond.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + itemsUnit
+  return numberText(frame.itemsPerSecond) + ' ' + itemsUnit
 }
 
 export function DashboardInspector({ instance, now, engine, health, uptime, openConfig }: {

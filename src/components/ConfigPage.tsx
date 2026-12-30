@@ -1,9 +1,10 @@
+import { inputFeedback } from '../i18n/inputFeedback'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, AlertTriangle, CheckCircle2, ListChecks, LoaderCircle, RotateCcw, Settings, ShieldCheck, Save, Sparkles, X } from 'lucide-react'
 import { useAppStore, type InstanceConfig, defaultInstanceConfig } from '../store'
 import { useI18n } from '../i18n'
 import { getConfigPageLabels, getConfigTemplates, type ConfigTemplate } from '../i18n/configPageCopy'
-import { validateConfig, type Warning } from '../validators'
+import { configNumericIssue, validateConfig, type Warning } from '../validators'
 import { BasicSection, ReasoningSection, PerformanceSection, AdvancedSection } from './ConfigPage/sections'
 import { getActiveParams } from './ConfigPage/activeParams'
 import { pathBasename } from '../utils/path'
@@ -143,9 +144,10 @@ const LlamaConfigPage = () => {
   const currentEngine = useMemo(() => {
     return local ? resolveEffectiveEngine(local, engines, defaultEngineId) : null
   }, [defaultEngineId, engines, local])
-  const compatibilityConfig = useMemo(() => local
+  const numericIssue = local && configNumericIssue(local)
+  const compatibilityConfig = useMemo(() => local && !numericIssue
     ? configForPreflight(local, currentModel, committedModelPathRef.current)
-    : null, [committedModelPathRef, currentModel, local])
+    : null, [committedModelPathRef, currentModel, local, numericIssue])
   const trustedEngineId = local?.engine_id || defaultEngineId || ''
   const { unsupportedEngineFlags, setUnsupportedEngineFlags, commandPreview, commandPreviewKey, previewingCommand, probingEngineCompatibility, capabilityProbeRequired } = useEngineCompatibility({ local: compatibilityConfig, currentEngine, trustedEngineId })
   const savedBaseline = baseline ?? defaultInstanceConfig()
@@ -213,7 +215,7 @@ const LlamaConfigPage = () => {
 
   const manualMode = local.launch_mode === 'manual'
   const save = async () => {
-    if (!inst || saveInFlightRef.current || (!manualMode && (probingEngineCompatibility || capabilityProbeRequired))) {
+    if (!inst || numericIssue || saveInFlightRef.current || (!manualMode && (probingEngineCompatibility || capabilityProbeRequired))) {
       return
     }
 
@@ -230,6 +232,8 @@ const LlamaConfigPage = () => {
     const targetInstanceId = inst.id
     const saveRevision = editRevisionRef.current
     const previousSave = { config: inst.config, committedModelPath: committedModelPathRef.current }
+    let submitted = false
+    const currentConfig = () => useAppStore.getState().instances.find(item => item.id === targetInstanceId)?.config
     const targetIsActive = () => mountedRef.current && useAppStore.getState().activeConfigInstanceId === targetInstanceId
     const saveIsCurrent = () => targetIsActive() && editRevisionRef.current === saveRevision
     const localSnapshot = local
@@ -267,10 +271,12 @@ const LlamaConfigPage = () => {
         return
       }
 
+      if (currentConfig() !== previousSave.config) throw new Error(labels.saveFailed)
       setSaveStage('persisting')
       committedModelPathRef.current = normalizeModelPath(normalized.config.model_path)
       setLocal(normalized.config)
       updateInstance(targetInstanceId, { config: normalized.config })
+      submitted = true
       await saveConfig()
       timing.mark('persist')
       const persistedConfig = useAppStore.getState().instances
@@ -305,8 +311,18 @@ const LlamaConfigPage = () => {
       outcome = 'success'
     } catch (error) {
       if (targetIsActive()) setSaveFailedFor(targetInstanceId)
-      updateInstance(targetInstanceId, { config: previousSave.config })
-      if (saveIsCurrent()) { committedModelPathRef.current = previousSave.committedModelPath; setLocal(localSnapshot) }
+      const latest = currentConfig()
+      if (submitted && latest === normalized.config) {
+        updateInstance(targetInstanceId, { config: previousSave.config })
+      }
+      if (saveIsCurrent()) {
+        committedModelPathRef.current = previousSave.committedModelPath
+        setLocal(localSnapshot)
+      }
+      // A concurrent update must survive a rejected preview or persistence.
+      if (latest && latest !== previousSave.config && (!submitted || latest !== normalized.config)) {
+        setBaseline(latest, previousSave.config)
+      }
       if (manualMode) {
         addRuntimeWarning(`${labels.manualValidationFailed}: ${String(error)}`)
       } else if (error && typeof error === 'object' && String((error as { code?: string }).code || '').startsWith('ENGINE_')) {
@@ -404,7 +420,11 @@ const LlamaConfigPage = () => {
   const visibleWarnings = saved ? saveWarnings : liveWarnings
   const warningCounts = { high: liveWarnings.filter(warning => warning.severity === 'high').length, medium: liveWarnings.filter(warning => warning.severity === 'medium').length, low: liveWarnings.filter(warning => warning.severity === 'low').length }
   const warningTone = warningCounts.high > 0 ? 'red' : warningCounts.medium > 0 ? 'amber' : warningCounts.low > 0 ? 'sky' : 'emerald'
+  const feedback = inputFeedback(lang)
   const checkMessages = [
+    ...(numericIssue ? [{ tone: 'red', text: numericIssue === 'invalidPort' ? t.instanceWorkspace.invalidPort : feedback[numericIssue] }] : []),
+    ...(compatibilityConfig?.embedding && compatibilityConfig.batch_size < local.batch_size
+      ? [{ tone: 'amber', text: feedback.batch(compatibilityConfig.batch_size) }] : []),
     ...(commandPreview?.unavailableModel ? [{ tone: 'red', text: labels.unavailableModel + ': ' + commandPreview.unavailableModel }] : []),
     ...(!manualMode && !primaryModelPath ? [{ tone: 'red', text: labels.missingModel }] : []),
     ...(!currentEngine ? [{ tone: 'amber', text: labels.missingEngine }] : []),
@@ -555,7 +575,7 @@ const LlamaConfigPage = () => {
     </Surface>
   )
 
-  const saveDisabled = !inst || saving || (!manualMode && (probingEngineCompatibility || capabilityProbeRequired || unsupportedEngineFlags.length > 0))
+  const saveDisabled = !inst || !!numericIssue || saving || (!manualMode && (probingEngineCompatibility || capabilityProbeRequired || unsupportedEngineFlags.length > 0))
   const savingLabel = saveStage === 'validating' ? t.configPage.validating : saveStage === 'persisting' ? t.configPage.persisting : t.configPage.saving
 
   return (

@@ -337,6 +337,9 @@ test('only the latest port availability response updates the create dialog', asy
 
   await page.getByRole('button', { name: '创建实例', exact: true }).first().click()
   const portInput = page.locator('input[type="number"]').last()
+  await portInput.fill('65536')
+  await expect(page.getByText(/端口必须.*65535/)).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('button', { name: '创建实例' })).toBeDisabled()
   await portInput.fill('18090')
   await expect.poll(() => page.evaluate(() => (
     window.__TAURI_BROWSER_TEST__.calls.filter(call => call.command === 'check_port').length

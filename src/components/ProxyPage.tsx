@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { inputFeedback } from '../i18n/inputFeedback'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Copy, GitFork, KeyRound, RefreshCw, Save, SlidersHorizontal, Square, Zap } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
 import { invokeApp as invoke } from '../lib/ipc'
@@ -14,6 +15,8 @@ import ApiKeysWorkspace from './routing/ApiKeysWorkspace'
 import RouterSettings from './routing/RouterSettings'
 import RoutesWorkspace from './routing/RoutesWorkspace'
 import {
+  routeNumberBounds,
+  invalidRouterSettings,
   defaultConfig,
   defaultRuntimeService,
   endpointUrl,
@@ -68,6 +71,7 @@ export default function ProxyPage() {
     return () => window.clearTimeout(timeout)
   }, [notice])
   const [commandsReady, setCommandsReady] = useState(true)
+  const routeTestRevision = useRef(0)
   const [testingRouteId, setTestingRouteId] = useState<string | null>(null)
   const [routeTests, setRouteTests] = useState<Record<string, RouteTestView>>({})
   const [stopRuntimeConfirmOpen, setStopRuntimeConfirmOpen] = useState(false)
@@ -108,21 +112,30 @@ export default function ProxyPage() {
     ? displayedTargets
     : displayedTargets.map((target) => ({ ...target, status: 'unknown' as const }))
   const selectedTarget = effectiveTargets.find((target) => target.instanceId === draft.defaultInstanceId)
-  const endpoint = endpointUrl(status.boundAddr, draft)
+  const invalidSettings = invalidRouterSettings(draft)
+  const endpoint = endpointUrl(status.boundAddr, invalidSettings.has('port') ? config : draft)
   const routeIssues = useMemo(() => {
     const knownTargetIds = new Set(effectiveTargets.map((target) => target.instanceId))
     const issues = new Map<string, RouteIssue>()
+    const feedback = inputFeedback(lang)
     for (const route of draft.routes) {
-      if (!route.enabled) continue
       const issue: RouteIssue = {}
-      if (!route.modelAlias.trim()) issue.modelAlias = labels.routeModelRequired
-      if (!route.targetInstanceId.trim()) issue.targetInstanceId = labels.routeTargetRequired
-      else if (!knownTargetIds.has(route.targetInstanceId.trim())) issue.targetInstanceId = labels.routeTargetMissing
-      if (issue.modelAlias || issue.targetInstanceId) issues.set(route.id, issue)
+      for (const field of Object.keys(routeNumberBounds) as (keyof typeof routeNumberBounds)[]) {
+        const [min, max] = routeNumberBounds[field]
+        const value = route[field]
+        if (!Number.isInteger(value) || value < min || value > max) issue[field] = feedback[field]
+      }
+      if (route.enabled) {
+        if (!route.modelAlias.trim()) issue.modelAlias = labels.routeModelRequired
+        if (!route.targetInstanceId.trim()) issue.targetInstanceId = labels.routeTargetRequired
+        else if (!knownTargetIds.has(route.targetInstanceId.trim())) issue.targetInstanceId = labels.routeTargetMissing
+      }
+      if (Object.keys(issue).length) issues.set(route.id, issue)
     }
     return issues
-  }, [draft.routes, effectiveTargets, labels])
+  }, [draft.routes, effectiveTargets, labels, lang])
   const hasRouteIssues = routeIssues.size > 0
+  const invalidDraft = hasRouteIssues || hasApiKeyIssues || invalidSettings.size > 0
   const routeAvailability = useMemo(() => {
     const targetById = new Map(effectiveTargets.map((target) => [target.instanceId, target]))
     const savedById = new Map(config.routes.map((route) => [route.id, route]))
@@ -183,20 +196,35 @@ export default function ProxyPage() {
     return byId
   }, [config.routes, config.routingStrategy, draft.routes, effectiveTargets])
 
-  const loadProxy = async () => {
+  const invalidateRouteTests = useCallback((id?: string) => {
+    routeTestRevision.current++
+    if (!id) {
+      setRouteTests({})
+      return
+    }
+    setRouteTests(current => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  // Refresh discards the draft captured at the time it was requested, never
+  // newer settings edits. Stopping the runtime passes the saved config instead.
+  const loadProxy = useCallback(async (preserveFrom: ProxyConfig) => {
     if (ioBusy.current) return
     ioBusy.current = true
     setLoading(true)
     setError('')
     setNotice('')
-    setRouteTests({})
+    invalidateRouteTests()
 
     try {
       const configResult = await invoke<unknown>('get_proxy_config')
       configRevision.current = (configResult as { config_revision?: string } | null)?.config_revision
       const nextConfig = normalizeConfig(configResult)
       setConfig(nextConfig)
-      setDraft(nextConfig)
+      setDraft(current => rebaseDraft(current, preserveFrom, nextConfig))
       setCommandsReady(true)
 
       const [statusResult, targetsResult, runtimeResult] = await Promise.allSettled([
@@ -239,11 +267,11 @@ export default function ProxyPage() {
       ioBusy.current = false
       setLoading(false)
     }
-  }
+  }, [invalidateRouteTests])
 
   useEffect(() => {
-    void loadProxy()
-  }, [])
+    void loadProxy(defaultConfig)
+  }, [loadProxy])
 
   useEffect(() => {
     let disposed = false
@@ -253,7 +281,7 @@ export default function ProxyPage() {
       if (ioBusy.current || JSON.stringify(config) !== JSON.stringify(draft)) {
         setError(getAgentManagementLabels(lang).routerConflict)
       } else {
-        void loadProxy()
+        void loadProxy(draft)
       }
     })
       .then((stop) => {
@@ -265,7 +293,7 @@ export default function ProxyPage() {
       disposed = true
       unlisten?.()
     }
-  }, [config, draft, lang])
+  }, [config, draft, lang, loadProxy])
 
   useEffect(() => {
     let cancelled = false
@@ -317,11 +345,7 @@ export default function ProxyPage() {
   }
 
   const updateRoute = (id: string, patch: Partial<ProxyRoute>) => {
-    setRouteTests((current) => {
-      const next = { ...current }
-      delete next[id]
-      return next
-    })
+    invalidateRouteTests(id)
     setDraft((current) => ({
       ...current,
       routes: current.routes.map((route) => (route.id === id ? { ...route, ...patch } : route)),
@@ -337,7 +361,7 @@ export default function ProxyPage() {
         {
           id,
           enabled: true,
-          priority: Math.max(0, ...current.routes.map((route) => route.priority)) + 1,
+          priority: Math.min(routeNumberBounds.priority[1], Math.max(0, ...current.routes.map(route => route.priority).filter(Number.isFinite)) + 1),
           weight: 1,
           maxConcurrentRequests: 0,
           modelAlias: '',
@@ -350,11 +374,7 @@ export default function ProxyPage() {
   }
 
   const removeRoute = (id: string) => {
-    setRouteTests((current) => {
-      const next = { ...current }
-      delete next[id]
-      return next
-    })
+    invalidateRouteTests(id)
     setDraft((current) => ({
       ...current,
       routes: current.routes.filter((route) => route.id !== id),
@@ -372,13 +392,11 @@ export default function ProxyPage() {
     }
 
     setTestingRouteId(route.id)
-    setRouteTests((current) => {
-      const next = { ...current }
-      delete next[route.id]
-      return next
-    })
+    invalidateRouteTests(route.id)
+    const revision = routeTestRevision.current
     try {
       const resolvedValue = await invoke<unknown>('test_proxy_route', { model: saved.modelAlias.trim() })
+      if (revision !== routeTestRevision.current) return
       const resolved = normalizeTarget(resolvedValue, 0)
       const selected = resolved.instanceId === saved.targetInstanceId.trim()
       setRouteTests((current) => ({
@@ -389,6 +407,7 @@ export default function ProxyPage() {
         },
       }))
     } catch (testError) {
+      if (revision !== routeTestRevision.current) return
       setRouteTests((current) => ({
         ...current,
         [route.id]: { tone: 'red', message: `${labels.routeTestFailed}: ${errorMessage(testError)}` },
@@ -409,6 +428,7 @@ export default function ProxyPage() {
     const receipt = response ?? (await invoke<unknown>('get_proxy_config'))
     const saved = normalizeConfig(receipt)
     configRevision.current = (receipt as { config_revision?: string }).config_revision
+    invalidateRouteTests()
     setConfig(saved)
     setDraft((current) => rebaseDraft(current, baseline, saved))
     setCommandsReady(true)
@@ -416,7 +436,7 @@ export default function ProxyPage() {
   }
 
   async function saveConfig() {
-    if (ioBusy.current || !commandsReady || hasRouteIssues || hasApiKeyIssues) return
+    if (ioBusy.current || !commandsReady || invalidDraft) return
     ioBusy.current = true
     setSaving(true)
     setError('')
@@ -426,7 +446,6 @@ export default function ProxyPage() {
       const live = await invoke<unknown>('get_proxy_status').catch(() => null)
       if (live) setStatus(normalizeStatus(live, saved))
       setStatusFresh(live != null)
-      setRouteTests({})
       setNotice(labels.saved)
     } catch (e) {
       setError(errorMessage(e))
@@ -469,7 +488,7 @@ export default function ProxyPage() {
     }
   }
   const setProxyRunning = async (action: 'start' | 'stop') => {
-    if (ioBusy.current || !commandsReady) return
+    if (ioBusy.current || !commandsReady || (action === 'start' && (requiresLoopbackHost || invalidDraft))) return
     ioBusy.current = true
     setBusyAction(action)
     setError('')
@@ -522,13 +541,13 @@ export default function ProxyPage() {
       await invoke('stop_background_runtime')
       setStopRuntimeConfirmOpen(false)
       ioBusy.current = false
-      await loadProxy()
+      await loadProxy(config)
       setNotice(labels.backgroundStopped)
     } catch (stopError) {
       const message = errorMessage(stopError)
       setStopRuntimeConfirmOpen(false)
       ioBusy.current = false
-      await loadProxy()
+      await loadProxy(config)
       setError(message)
     } finally {
       setStoppingRuntime(false)
@@ -542,7 +561,7 @@ export default function ProxyPage() {
     { id: 'settings', label: w.settings, icon: SlidersHorizontal },
   ] as const
   const configView = view === 'routes' || view === 'settings'
-  const saveDisabled = busy || !commandsReady || hasRouteIssues || hasApiKeyIssues
+  const saveDisabled = busy || !commandsReady || invalidDraft
   return (
     <div className="router-workspace space-y-4">
       <section
@@ -572,7 +591,7 @@ export default function ProxyPage() {
             className="h-8 w-8"
             label={labels.refresh}
             disabled={busy}
-            onClick={() => (dirty ? setConfirmReload(true) : void loadProxy())}
+            onClick={() => (dirty ? setConfirmReload(true) : void loadProxy(draft))}
             icon={<RefreshCw size={14} />}
           />
           {configView && dirty && (
@@ -595,7 +614,7 @@ export default function ProxyPage() {
               size="sm"
               variant="success"
               disabled={
-                busy || !commandsReady || !statusFresh || requiresLoopbackHost || hasRouteIssues || hasApiKeyIssues
+                busy || !commandsReady || !statusFresh || requiresLoopbackHost || invalidDraft
               }
               icon={<Zap size={14} />}
               onClick={() => void setProxyRunning('start')}
@@ -672,7 +691,7 @@ export default function ProxyPage() {
                 disabled={busy}
                 onClick={() => {
                   setConfirmReload(false)
-                  void loadProxy()
+                  void loadProxy(draft)
                 }}
               >
                 {labels.refresh}
@@ -682,25 +701,29 @@ export default function ProxyPage() {
         </div>
       )}
       <div id="router-panel-routes" role="tabpanel" aria-labelledby="router-tab-routes" hidden={view !== 'routes'}>
-        <RoutesWorkspace
-          routes={draft.routes}
-          targets={effectiveTargets}
-          targetsFresh={targetsFresh}
-          availability={routeAvailability}
-          metrics={[
-            [labels.healthyRoutes, statusFresh ? `${status.healthyRoutes}/${status.activeRoutes}` : '—'],
-            [labels.inFlightRequests, statusFresh ? status.inFlightRequests : '—'],
-            [labels.requests, statusFresh ? status.totalRequests : '—'],
-            [labels.defaultTarget, selectedTarget?.name || labels.noDefault],
-          ]}
-          issues={routeIssues}
-          tests={routeTests}
-          testingId={testingRouteId}
-          onAdd={addRoute}
-          onUpdate={updateRoute}
-          onRemove={removeRoute}
-          onTest={testRoute}
-        />
+        {/* Routes are rebased as an array. Don't let an edit to an old row
+            replace the entire incoming table while a refresh is pending. */}
+        <fieldset className="min-w-0" disabled={loading}>
+          <RoutesWorkspace
+            routes={draft.routes}
+            targets={effectiveTargets}
+            targetsFresh={targetsFresh}
+            availability={routeAvailability}
+            metrics={[
+              [labels.healthyRoutes, statusFresh ? `${status.healthyRoutes}/${status.activeRoutes}` : '—'],
+              [labels.inFlightRequests, statusFresh ? status.inFlightRequests : '—'],
+              [labels.requests, statusFresh ? status.totalRequests : '—'],
+              [labels.defaultTarget, selectedTarget?.name || labels.noDefault],
+            ]}
+            issues={routeIssues}
+            tests={routeTests}
+            testingId={testingRouteId}
+            onAdd={addRoute}
+            onUpdate={updateRoute}
+            onRemove={removeRoute}
+            onTest={testRoute}
+          />
+        </fieldset>
       </div>
       <div id="router-panel-keys" role="tabpanel" aria-labelledby="router-tab-keys" hidden={view !== 'keys'}>
         <ApiKeysWorkspace
@@ -724,6 +747,7 @@ export default function ProxyPage() {
         <RouterSettings
           config={config}
           draft={draft}
+          invalid={invalidSettings}
           targets={effectiveTargets}
           endpoint={endpoint}
           requiresLoopback={requiresLoopbackHost}
@@ -747,6 +771,9 @@ export default function ProxyPage() {
               <p className="text-xs font-semibold">{labels.unsaved}</p>
               {hasRouteIssues && (
                 <p className="max-w-xs text-xs text-rose-700 dark:text-rose-300">{labels.routeValidationSummary}</p>
+              )}
+              {invalidSettings.size > 0 && (
+                <p className="max-w-xs text-xs text-rose-700 dark:text-rose-300">{w.invalidSettings}</p>
               )}
             </div>
             <Button

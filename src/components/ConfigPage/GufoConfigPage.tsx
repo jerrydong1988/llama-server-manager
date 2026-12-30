@@ -1,3 +1,5 @@
+import { configNumericIssue, validUnsignedSize } from '../../validators'
+import { inputFeedback } from '../../i18n/inputFeedback'
 import { cancelPlan, planFor, runPlan, useExecution } from '../../servicePlans'
 import { operationCopy } from '../../i18n/operationCopy'
 import { GufoReview } from './GufoReview'
@@ -15,7 +17,7 @@ import { useConfigSaveShortcut } from './useConfigSaveShortcut'
 import { isEqualValue } from './configWorkspace'
 import { getConfigPageLabels } from '../../i18n/configPageCopy'
 import { useI18n } from '../../i18n'
-import { QWEN4_NATIVE_CONTEXT } from '../../gufo'
+import { incompatibleGufoTextModel, gufoFamilyForModel, GUFO_INITIAL_CONTEXT, QWEN4_NATIVE_CONTEXT } from '../../gufo'
 import { gufoCopy } from '../../i18n/gufoCopy'
 import { resolveEffectiveEngine } from '../../store/engineResolution'
 import { Button, SelectInput, Surface, TextInput } from '../ui'
@@ -34,7 +36,7 @@ function GufoSection({ id, title, children }: { id: string; title: string; child
 }
 
 export function GufoConfigPage({ instance }: { instance: Instance }) {
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const copy = gufoCopy(lang)
   const service = serviceCopy(lang)
   const labels = getConfigPageLabels(lang)
@@ -60,6 +62,10 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   const providers = engine?.capabilities?.gufoProviders ?? []
   const role = local.reranking ? 'rerank' : local.embedding ? 'embedding' : 'llm'
   const vector = role !== 'llm'
+  const incompatible = !vector && incompatibleGufoTextModel(local.model_path, models)
+  const feedback = inputFeedback(lang)
+  const issue = configNumericIssue(local)
+  const blockingError = incompatible ? feedback.gufo : issue === 'invalidPort' ? t.instanceWorkspace.invalidPort : issue ? feedback[issue] : ''
   const flags = engine?.capabilities?.gufoServiceFlags
   const family = local.gufo.model_family
   const families: Array<[string, string]> = [['qwen38_flash_next', 'Qwen3.8-Flash-Next'], ['qwen38_27b', 'Qwen3.8-27B']]
@@ -99,7 +105,13 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     model_path: copy.model, mmproj_path: copy.projector, mtp_model: local.gufo.model_family === 'qwen4_35b_a3b' ? copy.embeddedMtp : copy.mtp, dflash_model: copy.dflash, dspark_model: 'DSpark GGUF',
   }
   const setPath = (key: GufoPathField, value: string) => {
-    if (key === 'model_path' || key === 'mmproj_path') set(key, value)
+    if (key === 'model_path') {
+      if (value !== local.model_path) edit({ model_path: value, mmproj_path: '', gufo: {
+        ...local.gufo, model_family: gufoFamilyForModel(value), speculative: 'off',
+        mtp_model: '', dflash_model: '', dspark_model: '', enable_yarn: false,
+        sessions: 1, stream_experts: null, expert_cache_mib: null,
+      } })
+    } else if (key === 'mmproj_path') set(key, value)
     else gufo(key, value)
   }
   const getPath = (key: GufoPathField) => key === 'model_path' || key === 'mmproj_path' ? local[key] : local.gufo[key] ?? ''
@@ -121,7 +133,11 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <span className="font-medium leading-5">{label}</span>
       <TextInput id={`${id}-${key}`} type={numeric ? 'number' : 'text'} step={numeric ? 'any' : undefined}
         title={numeric ? undefined : String(local[key] ?? '')}
-        value={String(local[key] ?? '')} onChange={event => set(key, (numeric ? Number(event.target.value) : event.target.value) as never)} />
+        value={Number.isNaN(local[key]) ? '' : String(local[key] ?? '')}
+        onChange={event => {
+          if (key === 'port' || key === 'ctx_size') set(key, event.target.valueAsNumber)
+          else set(key, (numeric ? Number(event.target.value) : event.target.value) as never)
+        }} />
     </label>
   )
   const gufoField = (key: keyof GufoConfig, label: string, numeric = false) => (
@@ -159,6 +175,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
   }
   const validate = async (persist: boolean) => {
     if (saving.current || running) return
+    if (blockingError) return
     if (!engine) { setError(copy.missing); return }
     if (!vector && nativeContext && engine.capabilities?.status === 'detected' && engine.capabilities.supportedFlags.includes('--enable-yarn')
       && Boolean(local.gufo.enable_yarn) !== (local.ctx_size > nativeContext)) {
@@ -192,7 +209,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
     finally { saving.current = false; draft.setSaveStage(null); setBusy(false) }
   }
   async function reloadWhenIdle(){
-    if (!active || running || execution.busy || saving.current) return
+    if (blockingError || !active || running || execution.busy || saving.current) return
     setBusy(true); saving.current=true; draft.setSaveStage('validating'); setError('')
     try {
       const steps=planFor(useAppStore.getState().instances,{[instance.id]:'on'},instance.id)
@@ -220,14 +237,15 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
       <div className="console-action-row">
         {changed && <span role="status" className="text-xs text-ui-warn">{labels.unsavedChanges}</span>}
         <BackToInstancesButton disabled={busy} />
-        <Button size="toolbar" icon={<Eye size={16}/>} disabled={busy || running || !engine} onClick={() => void validate(false)}>{copy.preview}</Button>
-        {active && !running ? <Button size="toolbar" variant="primary" disabled={busy || execution.busy || !changed || !engine}
+        <Button size="toolbar" icon={<Eye size={16}/>} disabled={busy || running || !engine || !!blockingError} onClick={() => void validate(false)}>{copy.preview}</Button>
+        {active && !running ? <Button size="toolbar" variant="primary" disabled={busy || execution.busy || !changed || !engine || !!blockingError}
           onClick={() => void reloadWhenIdle()}>{operation.schedule}</Button> :
         <Button size="toolbar" variant="primary" icon={busy ? <LoaderCircle size={16} className="animate-spin"/> : <Save size={16}/>}
-          disabled={busy || running || !engine} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>}
+          disabled={busy || running || !engine || !!blockingError} onClick={() => void validate(true)}>{busy ? copy.busy : copy.save}</Button>}
       </div>
     </header>
     <EngineParameterSearch labels={labels} />
+    {blockingError && <p role="alert" className="text-sm text-ui-danger">{blockingError}</p>}
     {error && <p role="alert" className="break-words text-sm text-ui-danger">{error}</p>}
     {saved && <p role="status" className="text-sm text-ui-positive">{copy.saved}</p>}
     {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ui-inset p-4 text-xs text-ui-ink">{command}</pre>}
@@ -243,7 +261,13 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             <SelectInput aria-label={service.role} value={role} onChange={e => {
               const next = e.target.value
               if (next !== 'llm' && local.api_key) { setError(service.clearKey); return }
+              // Vector services hide the context input. Keep a valid choice, but
+              // don't let an incomplete text draft block a different service.
+              const previousContext = (draft.baseline ?? instance.config).ctx_size
+              const context = validUnsignedSize(local.ctx_size) ? local.ctx_size
+                : validUnsignedSize(previousContext) ? previousContext : GUFO_INITIAL_CONTEXT
               edit({ embedding: next !== 'llm', reranking: next === 'rerank', model_path: '', mmproj_path: '',
+                ctx_size: context,
                 gufo: { ...local.gufo, speculative: 'off', enable_yarn: false, sessions: 1 } })
             }}>
               <option value="llm">{service.text}</option>
@@ -252,7 +276,7 @@ export function GufoConfigPage({ instance }: { instance: Instance }) {
             <Button size="sm" onClick={() => void probeDraftPolicy()} disabled={!engine || busy}>{service.needProbe}</Button>
           </div>
         </GufoSection>
-        <GufoReview config={local} edit={edit} lang={lang} />
+        <div hidden={!Number.isFinite(local.ctx_size)}><GufoReview config={local} edit={edit} lang={lang} /></div>
         {vector ? <GufoSection id={`${id}-directory`} title={service.dir}>
           <p className="text-sm text-ui-muted">{service.vectorHint}</p>
           {!flags?.[role] && <p className="text-sm text-ui-warn">{service.noEvidence}</p>}
