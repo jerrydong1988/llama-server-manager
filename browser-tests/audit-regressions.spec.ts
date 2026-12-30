@@ -16,12 +16,13 @@ test.afterEach(async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('data-tauri-mock-unhandled', '[]')
 })
 
-test('referenced engine removal reports the backend refusal and keeps inventory', async ({ page }) => {
+test('referenced engine removal identifies users before mutation', async ({ page }) => {
   await openTab(page, 'engine', 'engine-delete-referenced')
   await page.getByRole('button', { name: '移出列表', exact: true }).last().click()
   await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.some(call => (
-    call.command === 'plugin:dialog|message' && String((call.payload as { message?: unknown })?.message).includes('Engine is default, referenced or running')
+    call.command === 'plugin:dialog|message' && String((call.payload as { message?: unknown })?.message).includes('Browser Parameter Regression')
   )))).toBe(true)
+  expect(await page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls.some(c => c.command === 'delete_engine'))).toBe(false)
   await expect(page.getByRole('button', { name: '移出列表', exact: true }).last()).toBeVisible()
 })
 

@@ -10,7 +10,7 @@ import { Activity, ScrollText, Play, Square, Plus, Trash2, Globe, X, Terminal, S
 import { useAppStore, defaultInstanceConfig } from '../store'
 import { exportShellCommand } from '../store/commandFormatting'
 import { AppInvokeError, invokeApp as invoke } from '../lib/ipc'
-import { confirm } from '@tauri-apps/plugin-dialog'
+import { useInstanceRemoval } from './InstanceManager/useInstanceRemoval'
 import { formatMessage, useI18n } from '../i18n'
 import { normalizeInstanceConfig } from '../modelPolicy'
 import type { Instance, InstanceLifecyclePhase } from '../store/types'
@@ -38,7 +38,6 @@ type CommandErrorState = { instanceId: string; message: string; missingEngine: b
 const InstanceManager = () => {
   const instances = useAppStore(s => s.instances)
   const addInstance = useAppStore(s => s.addInstance)
-  const deleteInstance = useAppStore(s => s.deleteInstance)
   const startInstance = useAppStore(s => s.startInstance)
   const stopInstance = useAppStore(s => s.stopInstance)
   const instanceLifecycle = useAppStore(s => s.instanceLifecycle)
@@ -223,19 +222,7 @@ const InstanceManager = () => {
     setService('llm')
     setNewInst({ name: '', modelId: '', modelPath: '', mmprojPath: '', port: validPort(nextPort) ? nextPort : 8080, engineId: newInst.engineId, native1M: false })
   }
-  const handleDelete = async (id: string) => {
-    const target = instances.find(item => item.id === id)
-    if (!target) return
-    if (!await confirm(t.instance.confirmDelete + '\n' + target.name + ' (' + id + ')', { title: t.instance.delete, kind: 'warning' })) return
-    try {
-      await stopInstance(id)
-      await deleteInstance(id)
-      await useAppStore.getState().clearCheckpoint(id)
-      await invoke('delete_instance_log', { instanceId: id })
-    } catch (error) {
-      useAppStore.getState().addRuntimeWarning(`instance deletion cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
+  const { handleDelete, removalDialog } = useInstanceRemoval()
   const [copyFeedback, setCopyFeedback] = useState(false)
   const handleCopyCommand = async (text: string) => {
     try {
@@ -338,6 +325,7 @@ const InstanceManager = () => {
 
   return (
     <div className="console-page space-y-4" data-workspace="instances">
+      {removalDialog}
       {engines.length === 0 && (
         <div className="rounded-lg border border-ui-line bg-ui-warn-bg px-4 py-3 text-sm text-ui-warn">
           {labels.noEnginePrefix}

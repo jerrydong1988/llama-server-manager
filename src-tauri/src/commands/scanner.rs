@@ -2937,47 +2937,34 @@ mod incremental_scan_tests {
     }
 }
 
+#[tauri::command]
+pub fn preview_engine_removal(id: String, state: tauri::State<'_, AppState>) -> serde_json::Value {
+    engine_references(&state, &id)
+}
+
 pub(crate) fn engine_references(state: &AppState, id: &str) -> serde_json::Value {
     let directory = state.config_dir.lock().unwrap().clone();
     let global = crate::commands::config::read_config_from_disk(&directory);
-    let fallback = if global.default_engine_id.is_empty() {
-        state
-            .engines
-            .lock()
-            .unwrap()
-            .first()
-            .map(|engine| engine.id.clone())
-            .unwrap_or_default()
-    } else {
-        global.default_engine_id.clone()
+    let engines = state.engines.lock().unwrap().clone();
+    let uses_engine = |config: &InstanceConfig| {
+        if !config.engine_id.is_empty() {
+            return paths_equal(Path::new(&config.engine_id), Path::new(id));
+        }
+        crate::engine_selection::select(&engines, config.engine_kind, "", &global.default_engine_id)
+            .is_ok_and(|engine| paths_equal(Path::new(&engine.id), Path::new(id)))
     };
-    let instances = global
-        .instances
-        .iter()
-        .filter(|(_, instance)| {
-            let effective = if instance.engine_id.is_empty() {
-                &fallback
-            } else {
-                &instance.engine_id
-            };
-            crate::path_utils::paths_equal(Path::new(effective), Path::new(id))
-        })
+    let instances = global.instances.iter()
+        .filter(|(_, config)| uses_engine(config))
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
-    let running = state
-        .running
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, running)| {
-            running.launch_config.as_ref().is_some_and(|config| {
-                let selected = if config.engine_id.is_empty() {
-                    &fallback
-                } else {
-                    &config.engine_id
-                };
-                crate::path_utils::paths_equal(Path::new(selected), Path::new(id))
-            })
+    let executable = engines.iter()
+        .find(|engine| paths_equal(Path::new(&engine.id), Path::new(id)))
+        .map(|engine| Path::new(&engine.exe));
+    let running = state.running.lock().unwrap().iter()
+        .filter(|(_, process)| {
+            process.launch_config.as_ref().is_some_and(uses_engine)
+                || executable.is_some_and(|exe| !process.executable_path.is_empty()
+                    && paths_equal(exe, Path::new(&process.executable_path)))
         })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();

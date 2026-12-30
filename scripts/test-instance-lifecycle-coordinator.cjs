@@ -29,22 +29,21 @@ const instanceManagerSource = fs.readFileSync(
   path.join(__dirname, '..', 'src', 'components', 'InstanceManager.tsx'),
   'utf8',
 )
-const deleteSection = instanceManagerSource.slice(
-  instanceManagerSource.indexOf('const handleDelete'),
-  instanceManagerSource.indexOf('const [copyFeedback'),
-)
+const deleteSection = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'InstanceManager', 'useInstanceRemoval.tsx'), 'utf8')
+assert.match(instanceManagerSource, /useInstanceRemoval\(\)/)
+assert.match(deleteSection, /await review\(target\)[\s\S]*await stopInstance\(id\)/)
 assert.ok(
-  deleteSection.indexOf('await stopInstance(id)') < deleteSection.indexOf('deleteInstance(id)'),
+  deleteSection.indexOf('await stopInstance(id)') < deleteSection.indexOf('deleteInstance(id, approved?.revision, initial.config)'),
   'deleting an instance must stop its backend process before removing the config',
 )
 assert.ok(
   deleteSection.indexOf('await stopInstance(id)') < deleteSection.indexOf('await useAppStore.getState().clearCheckpoint(id)')
-    && deleteSection.indexOf('await useAppStore.getState().clearCheckpoint(id)') > deleteSection.indexOf('await deleteInstance(id)'),
+    && deleteSection.indexOf('await useAppStore.getState().clearCheckpoint(id)') > deleteSection.indexOf('await deleteInstance(id, approved?.revision, initial.config)'),
   'checkpoint cleanup must follow the successful configuration transaction',
 )
 assert.ok(
   deleteSection.indexOf("await invoke('delete_instance_log'") > deleteSection.indexOf('await useAppStore.getState().clearCheckpoint(id)')
-    && deleteSection.indexOf("await invoke('delete_instance_log'") > deleteSection.indexOf('await deleteInstance(id)'),
+    && deleteSection.indexOf("await invoke('delete_instance_log'") > deleteSection.indexOf('await deleteInstance(id, approved?.revision, initial.config)'),
   'log cleanup must follow the successful configuration transaction',
 )
 assert.match(

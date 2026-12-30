@@ -76,8 +76,8 @@ test('row delete confirmation names its own instance', async ({ page }) => {
   const row = page.locator('.instance-list-row').filter({ hasText: 'Embedding Mini' })
   await row.locator('summary').click()
   await row.getByRole('button', { name: '删除实例' }).click()
-  await expect.poll(() => page.evaluate(() => window.__TAURI_BROWSER_TEST__.calls
-    .find(call => call.command === 'plugin:dialog|message')?.payload)).toMatchObject({ message: expect.stringContaining('Embedding Mini') })
+  await expect(page.getByRole('dialog')).toContainText('Embedding Mini')
+  await expect(page.getByRole('dialog')).toContainText('embedding-mini')
 })
 
 test('switching an existing embedding instance to a Gufo text profile cannot save the wrong model', async ({ page }) => {

@@ -1,3 +1,4 @@
+import { removalCopy } from '../i18n/removal'
 import { EngineImpact } from './EngineImpact'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Cpu, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, ShieldCheck, Star, Trash2 } from 'lucide-react'
@@ -131,20 +132,39 @@ const EngineManager = () => {
     }
   }
 
+  const canRemove = async (items: EngineInfo[]) => {
+    const copy = removalCopy(lang)
+    const { instances, defaultEngineId: currentDefault } = useAppStore.getState()
+    const blockers: string[] = []
+    try {
+      for (const engine of items) {
+        const refs = await invoke<{ default: boolean; instances: string[]; running: string[] }>('preview_engine_removal', { id: engine.id })
+        const ids = new Set([...refs.instances, ...refs.running])
+        for (const instance of instances) {
+          if (pathsEqual(instance.config.engine_id, engine.id)) ids.add(instance.id)
+        }
+        const names = [...ids].map(id => instances.find(item => item.id === id)?.name || id)
+        if (refs.default || (currentDefault && pathsEqual(currentDefault, engine.id))) names.unshift(copy.defaultEngine)
+        if (names.length) blockers.push(engine.name + ' · ' + names.join(', '))
+      }
+    } catch {
+      await message(copy.checkEngine, { title: t.engineMgr.remove, kind: 'warning' })
+      return false
+    }
+    if (!blockers.length) return true
+    await message([copy.engine, ...blockers].join('\n'), { title: t.engineMgr.removeDirInUseTitle, kind: 'warning' })
+    return false
+  }
+
   const handleRemoveDir = async (dir: string) => {
     if (probeOperationRef.current) return
     const removedEngines = engines.filter(engine => isPathWithinRoot(engine.dir, dir))
-    const referenced = useAppStore.getState().instances.filter(instance => (
-      removedEngines.some(engine => pathsEqual(engine.id, instance.config.engine_id))
-    ))
-    if (referenced.length > 0) {
-      await message(formatMessage(t.engineMgr.removeDirInUse, { count: referenced.length }), { title: t.engineMgr.removeDirInUseTitle, kind: 'warning' })
-      return
-    }
-    const confirmed = await confirm(t.engineMgr.removeDirConfirm, { title: t.engineMgr.remove, kind: 'warning' })
+    if (!await canRemove(removedEngines)) return
+    const confirmed = await confirm(t.engineMgr.removeDirConfirm + '\n' + dir, { title: t.engineMgr.remove, kind: 'warning' })
     if (!confirmed) return
 
-    const nextDirs = engineDirs.filter(item => !pathsEqual(item, dir))
+    if (!await canRemove(useAppStore.getState().engines.filter(engine => isPathWithinRoot(engine.dir, dir)))) return
+    const nextDirs = useAppStore.getState().engineDirs.filter(item => !pathsEqual(item, dir))
     setEngineDirs(nextDirs)
     setScanError((await scanEngines(nextDirs)) ?? '')
   }
@@ -152,20 +172,12 @@ const EngineManager = () => {
   const handleDelete = async (id: string) => {
     if (probeOperationRef.current) return
     const engine = engines.find(item => item.id === id)
-    if (!engine) return
-
-    const confirmed = await confirm(t.engineMgr.removeConfirm, { title: t.engineMgr.remove, kind: 'warning' })
-    if (!confirmed) return
-
+    if (!engine || !await canRemove([engine])) return
+    if (!await confirm([t.engineMgr.removeConfirm, engine.name, engine.dir].join('\n'), { title: t.engineMgr.remove, kind: 'warning' })) return
     try {
       await deleteEngine(id)
-      if (defaultEngineId && pathsEqual(defaultEngineId, id)) {
-        setDefaultEngineId(null)
-      }
-    } catch (error) {
-      const detail = String(error)
-      addRuntimeWarning(detail)
-      await message(detail, { title: t.engineMgr.remove, kind: 'error' })
+    } catch {
+      await message(engine.name + '\n' + removalCopy(lang).failedEngine, { title: t.engineMgr.remove, kind: 'error' })
     }
   }
 

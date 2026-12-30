@@ -90,12 +90,12 @@ const ModelRepo = () => {
   }
 
   const handleRemoveDir = async (dir: string) => {
-    const confirmed = await confirm(t.modelRepo.removeDirConfirm, { title: t.modelRepo.remove, kind: 'warning' })
+    const confirmed = await confirm(t.modelRepo.removeDirConfirm + '\n' + dir, { title: t.modelRepo.remove, kind: 'warning' })
     if (!confirmed) {
       return
     }
 
-    const nextDirs = modelDirs.filter(item => !pathsEqual(item, dir))
+    const nextDirs = useAppStore.getState().modelDirs.filter(item => !pathsEqual(item, dir))
     setModelDirs(nextDirs)
     const error = await scanModels(nextDirs)
     setScanError(error ?? '')
@@ -113,7 +113,7 @@ const ModelRepo = () => {
         return
       }
       const confirmed = await confirm(
-        formatMessage(t.modelRepo.deleteArtifactSetConfirm, {
+        path + '\n' + formatMessage(t.modelRepo.deleteArtifactSetConfirm, {
           count: preview.artifactCount,
           size: formatSize(preview.totalBytes),
         }),

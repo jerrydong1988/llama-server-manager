@@ -63,16 +63,40 @@ pub(crate) fn validate_instance_removal(global: &GlobalConfig, id: &str) -> Resu
     Ok(())
 }
 
+fn apply_instance_removal(global: &mut GlobalConfig, id: &str, detach: Option<&str>) -> Result<(), String> {
+    if !global.instances.contains_key(id) {
+        return Err("NOT_FOUND: instance not found".into());
+    }
+    if let Some(expected) = detach {
+        let proxy = &mut global.proxy_config;
+        if expected != crate::commands::proxy::config_revision(proxy) {
+            return Err("CONFIG_CONFLICT: route references changed".into());
+        }
+        proxy.routes.retain(|route| route.target_instance_id != id);
+        if proxy.default_instance_id == id {
+            proxy.default_instance_id.clear();
+        }
+    }
+    validate_instance_removal(global, id)?;
+    global.instances.remove(id);
+    global.instance_order.retain(|item| item != id);
+    Ok(())
+}
+
 // Both desktop and management clients commit deletion here. Artifacts are only
 // cleaned after this transaction succeeds; a rejected delete has no side effects.
 #[tauri::command]
-pub fn delete_instance_config(
+pub async fn delete_instance_config(
     instance_id: String,
     expected_revision: Option<String>,
     expected_management_revision: Option<u64>,
+    detach_proxy_revision: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<serde_json::Value> {
-    delete_instance_configuration(&instance_id, expected_revision.as_deref(), expected_management_revision, &state)
+    // Runtime recovery also holds this lock. Wait without holding CONFIG_WRITE_LOCK,
+    // then revalidate both revisions against the latest committed configuration.
+    let _transition = state.proxy_lifecycle_lock.lock().await;
+    delete_instance_configuration(&instance_id, expected_revision.as_deref(), expected_management_revision, detach_proxy_revision.as_deref(), &state)
         .map_err(|message| {
             let code = message.split_once(':').map(|(code, _)| code).unwrap_or("INSTANCE_DELETE_FAILED").to_string();
             AppError::new(code, message, false)
@@ -83,6 +107,7 @@ fn delete_instance_configuration(
     instance_id: &str,
     expected_revision: Option<&str>,
     expected_management_revision: Option<u64>,
+    detach: Option<&str>,
     state: &AppState,
 ) -> Result<serde_json::Value, String> {
     crate::commands::server::validate_instance_id(instance_id).map_err(|e| e.message)?;
@@ -95,17 +120,21 @@ fn delete_instance_configuration(
     {
         return Err("CONFIG_CONFLICT: configuration changed; reload before deleting".into());
     }
-    validate_instance_removal(&global, instance_id)?;
+    if let Some(expected) = detach {
+        if crate::commands::proxy::config_revision(&state.proxy_config.lock().unwrap()) != expected {
+            return Err("CONFIG_CONFLICT: router changed".into());
+        }
+    }
+    apply_instance_removal(&mut global, instance_id, detach)?;
     let running = state.running.lock().unwrap();
     let starting = state.starting.lock().unwrap();
     if running.contains_key(instance_id) || starting.contains(instance_id) {
         return Err("CONFLICT: stop the instance before deleting its configuration".into());
     }
-    if global.instances.remove(instance_id).is_none() {
-        return Err("NOT_FOUND: instance not found".into());
-    }
-    global.instance_order.retain(|id| id != instance_id);
     persist_global_config_unlocked(&directory, &global)?;
+    if detach.is_some() {
+        *state.proxy_config.lock().unwrap() = global.proxy_config.clone();
+    }
     *state.instances.lock().unwrap() = global.instances.clone();
     state.runtime_managed_instances.lock().unwrap().remove(instance_id);
     state.restored_runtime_instances.lock().unwrap().remove(instance_id);
@@ -825,6 +854,34 @@ mod tests {
         assert_eq!(management_config_revision(&original), management_config_revision(&equivalent));
         original.default_engine_id = "changed".into();
         assert_ne!(management_config_revision(&original), management_config_revision(&equivalent));
+    }
+
+    #[test]
+    fn detach_requires_current_routes_and_only_removes_the_reviewed_target() {
+        let mut global = default_global_config();
+        for id in ["a", "b"] {
+            global.instances.insert(id.into(), InstanceConfig::default());
+            global.instance_order.push(id.into());
+            global.proxy_config.routes.push(crate::models::ProxyRoute {
+                target_instance_id: id.into(), model_alias: "shared".into(),
+                enabled: id == "b", ..Default::default()
+            });
+        }
+        global.proxy_config.default_instance_id = "a".into();
+        let revision = crate::commands::proxy::config_revision(&global.proxy_config);
+        assert!(apply_instance_removal(&mut global, "a", None).is_err());
+        global.proxy_config.routes[0].priority += 1;
+        assert!(apply_instance_removal(&mut global, "a", Some(&revision)).is_err());
+        assert!(global.instances.contains_key("a"));
+        assert_eq!(global.proxy_config.routes.len(), 2);
+        let current = crate::commands::proxy::config_revision(&global.proxy_config);
+        apply_instance_removal(&mut global, "a", Some(&current)).unwrap();
+        assert!(!global.instances.contains_key("a"));
+        assert!(global.instances.contains_key("b"));
+        assert_eq!(global.instance_order, ["b"]);
+        assert!(global.proxy_config.default_instance_id.is_empty());
+        assert_eq!(global.proxy_config.routes.len(), 1);
+        assert_eq!(global.proxy_config.routes[0].target_instance_id, "b");
     }
 
     #[test]

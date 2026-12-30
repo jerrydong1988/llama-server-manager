@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ask } from '@tauri-apps/plugin-dialog'
+import { confirmWorkerRemoval } from './workerRemoval'
+import { removalCopy } from '../../i18n/removal'
 import { invokeApp as invoke } from '../../lib/ipc'
 import { Check, Copy, Play, Plus, Radio, RefreshCw, Server, Square, StopCircle, Trash2, X, Zap } from 'lucide-react'
 import { useAppStore, type WorkerInfo } from '../../store'
@@ -354,17 +355,15 @@ export default function ClusterPage() {
   }
 
   const handleDelete = async (worker: WorkerInfo) => {
-    const confirmed = await ask(t.clusterPage.confirmDelete, { kind: 'warning' })
-    if (!confirmed) {
-      return
-    }
     try {
+      if (!await confirmWorkerRemoval(worker, lang, t.clusterPage.confirmDelete)) return
       await invoke('remove_worker', { id: worker.id })
       removeWorker(worker.id)
-      await refreshWorkerInventory(setWorkers)
-    } catch (error) {
-      console.error('Failed to remove worker:', error)
+    } catch {
+      addRuntimeWarning(worker.host + ' · ' + removalCopy(lang).workerError)
+      return
     }
+    await refreshWorkerInventory(setWorkers).catch(() => addRuntimeWarning(labels.workerLoadFailed))
   }
 
   const handleCopyCmd = async () => {

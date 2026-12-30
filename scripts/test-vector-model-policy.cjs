@@ -474,7 +474,7 @@ const processConfigSource = section(bootstrapSource, 'async function processConf
 assert.doesNotMatch(processConfigSource, /models:\s*\[\]/, 'hydration must retain the last good inventory until a fresh scan completes')
 
 const instanceManagerSource = readSource('src', 'components', 'InstanceManager.tsx')
-const createInstanceSource = section(instanceManagerSource, 'const handleCreate', 'const handleDelete')
+const createInstanceSource = section(instanceManagerSource, 'const handleCreate', 'const { handleDelete')
 const showCommandSource = section(instanceManagerSource, 'const handleShowCommand', 'const handleTestConnection')
 const commandFeedbackSource = readSource('src', 'components', 'InstanceManager', 'CommandFeedbackModal.tsx')
 const browserMockSource = readSource('browser-tests', 'tauriMock.ts')

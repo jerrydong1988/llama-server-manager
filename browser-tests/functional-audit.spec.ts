@@ -77,7 +77,13 @@ for (const failure of ['reference', 'write', 'revision', 'none']) {
     const row = page.locator('.instance-list-row').filter({ hasText: name }).first()
     await row.locator('summary').click()
     await row.getByRole('button', { name: '删除实例', exact: true }).click()
-    await expect.poll(() => page.evaluate(() => (window as any).auditDeleteCalls.includes('delete_instance_config'))).toBe(true)
+    if (failure === 'reference') {
+      await expect(page.getByRole('dialog')).toContainText('audit')
+      await page.keyboard.press('Escape')
+      expect(await page.evaluate(() => (window as any).auditDeleteCalls.filter((c: string) => ['stop_server', 'delete_instance_config'].includes(c)))).toEqual([])
+    } else {
+      await expect.poll(() => page.evaluate(() => (window as any).auditDeleteCalls.includes('delete_instance_config'))).toBe(true)
+    }
     if (failure !== 'none') {
       await expect(row).toBeVisible()
       expect(await page.evaluate(() => Boolean(window.__TAURI_BROWSER_TEST__.state.instances['browser-test-instance']))).toBe(true)
