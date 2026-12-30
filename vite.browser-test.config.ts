@@ -26,6 +26,8 @@ export default defineConfig(({ command }) => {
       host: '127.0.0.1',
       port: 4173,
       strictPort: true,
+      // Watching Cargo artifacts can stall the first Playwright navigation on Windows.
+      watch: { ignored: ['**/src-tauri/target/**'] },
     },
   })
 })
