@@ -45,3 +45,4 @@ src-tauri/configs/
 
 # Codebase memory index (auto-generated, large binary)
 .codebase-memory/graph.db.zst
+.codebase-memory/artifact.json
