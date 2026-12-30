@@ -10,6 +10,8 @@ async function open(page: Page, tab: string, lang = 'zh-CN') {
   }, { tab, lang })
   await page.goto('/?scenario=docs-screenshots')
   await expect(page.locator('[data-nav-id="' + tab + '"]')).toHaveAttribute('aria-current', 'page')
+  // The shell can highlight the tab before the instance list has selected a config target.
+  if (tab === 'instances') await expect(page.locator('.instance-inspector h3')).toHaveText('Qwen3 8B Chat')
 }
 
 test.afterEach(async ({ page }) => {
