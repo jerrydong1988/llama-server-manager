@@ -1,3 +1,4 @@
+import { withoutCancelled } from './downloadCancellation'
 import { startTransition } from 'react'
 import { hasUnsavedManagementChanges, managementSignature, markManagementSaved, setManagementRevision } from './managementRevision'
 import { invokeWithQueueRevision as invoke } from './downloadIpc'
@@ -278,27 +279,32 @@ async function processConfig(
     })
   }
 
+  const snapshotRead = get().beginDownloadRead()
   invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
     .then((snapshot) => {
       if (snapshot) {
-        hydrateDownloadTasksFromSnapshot(snapshot, get, set)
+        const queue = withoutCancelled(snapshot.queue, snapshotRead.cancelled)
+        hydrateDownloadTasksFromSnapshot({ ...snapshot, queue }, get, set)
       }
     })
     .catch((error) => {
       get().addRuntimeWarning(`download snapshot failed: ${errorMessage(error)}`)
     })
+    .finally(snapshotRead.finish)
 
+  const queueRead = get().beginDownloadRead()
   invoke<PersistedQueueEntry[]>('restore_download_queue', {})
     .then((queue) => {
       if (queue?.length > 0) {
         startTransition(() => {
-          get().restoreDownloadQueue(queue)
+          get().restoreDownloadQueue(withoutCancelled(queue, queueRead.cancelled))
         })
       }
     })
     .catch((error) => {
       get().addRuntimeWarning(`download queue restore failed: ${errorMessage(error)}`)
     })
+    .finally(queueRead.finish)
 
   invoke<ModelInfo[]>('scan_models', { paths: global.model_dirs || [] })
     .then((models) => {

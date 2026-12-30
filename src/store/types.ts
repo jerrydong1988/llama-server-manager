@@ -368,6 +368,12 @@ export interface Usb4Adapter {
   ip?: string
 }
 
+export type DownloadRun = {
+  taskId: string
+  runId: string | null
+  version: number
+}
+
 export interface DownloadProgress {
   id: string
   runId?: string
@@ -883,6 +889,9 @@ export interface AppState {
   persistQueue: () => Promise<void>
   resumeAllDownloads: () => Promise<void>
   pauseAllDownloads: () => Promise<void>
+  beginDownloadRead: () => { cancelled: ReadonlySet<string>; finish: () => void }
+  legacyCancellationCandidates: () => DownloadRun[]
+  applyDownloadCancellation: (runs: DownloadRun[]) => void
   cancelAllDownloads: () => Promise<void>
   clearCompletedDownloadTasks: () => Promise<void>
   clearFailedDownloadTasks: () => Promise<void>

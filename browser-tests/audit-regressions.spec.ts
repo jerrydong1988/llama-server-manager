@@ -194,6 +194,67 @@ test('external download cleanup updates visible history only after success', asy
   await expect(page.getByText('browser-model.gguf', { exact: true })).toBeHidden()
 })
 
+test('cancel all keeps a new download queued while the old IPC call finishes', async ({ page }) => {
+  await openTab(page, 'downloads', 'download-resume')
+  await expect(page.getByTitle('▶ 继续')).toBeVisible()
+  await page.getByRole('button', { name: '全部取消', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => !!window.__TAURI_BROWSER_TEST__.finishCancelAll)).toBe(true)
+  await page.evaluate(async () => {
+    const file = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ file)
+    const ok = await useAppStore.getState().addToDownloadQueue({
+      repoId: 'test/another', source: 'huggingface', saveDir: 'models',
+      files: [{ task_id: 'new-task', name: 'new.gguf', path: 'new.gguf', size: 2048, file_type: 'model' }],
+    })
+    if (!ok) throw new Error('enqueue rejected')
+    window.__TAURI_BROWSER_TEST__.finishCancelAll!()
+  })
+  await expect.poll(() => page.evaluate(async () => {
+    const file = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ file)
+    const { downloadTasks, downloadQueue } = useAppStore.getState()
+    return [downloadTasks['browser-download-task'].status, downloadTasks['new-task'].status,
+      downloadQueue.length, downloadQueue[0]?.files[0]?.task_id]
+  })).toEqual(['cancelled', 'queued', 1, 'new-task'])
+})
+
+test('a delayed management cancellation preserves a newer run and its progress events', async ({ page }) => {
+  await openTab(page, 'downloads', 'download-resume')
+  await expect(page.getByTitle('▶ 继续')).toBeVisible()
+  await page.evaluate(async () => {
+    const backend = window.__TAURI_BROWSER_TEST__
+    const identity = { taskId: 'browser-download-task', runId: 'browser-download-run', version: 1 }
+    const file = { name: 'browser-model.gguf', path: 'browser-model.gguf', file_type: 'model', size: 1024,
+      task_id: identity.taskId, run_id: 'new-run', version: 2, status: 'active', downloaded: 64 }
+    backend.downloadQueueOverride = [{ id: 'new-batch', repo_id: 'browser/model', source: 'huggingface',
+      save_dir: 'models', added_at: 10, status: 'active', files: [file] }]
+    await backend.emitEvent('management-config-changed', { operation: 'downloads.resume', revision: 0 })
+  })
+  await expect(page.getByTitle('▶ 继续')).toBeHidden()
+  await page.evaluate(async () => {
+    const backend = window.__TAURI_BROWSER_TEST__
+    const old = { taskId: 'browser-download-task', runId: 'browser-download-run', version: 1 }
+    await backend.emitEvent('management-config-changed', { operation: 'downloads.cancel_all', revision: 0,
+      status: 'succeeded', download_effect: { cancel_all: true, cancelled: [old] } })
+    await backend.emitEvent('download-progress', { ...old, runId: 'new-run', version: 2, fileName: 'browser-model.gguf',
+      repoId: 'browser/model', source: 'huggingface', remotePath: 'browser-model.gguf', downloaded: 768, total: 1024 })
+  })
+  await expect.poll(() => page.evaluate(async () => {
+    const file = '/src/store.ts'
+    const { useAppStore } = await import(/* @vite-ignore */ file)
+    const task = useAppStore.getState().downloadTasks['browser-download-task']
+    return [task.runId, task.status, task.downloaded]
+  })).toEqual(['new-run', 'active', 768])
+  await page.evaluate(async () => {
+    const backend = window.__TAURI_BROWSER_TEST__
+    await backend.emitEvent('download-complete', { taskId: 'browser-download-task', runId: 'new-run', version: 2, fileName: 'browser-model.gguf',
+      repoId: 'browser/model', source: 'huggingface', remotePath: 'browser-model.gguf', downloaded: 1024, total: 1024,
+      path: 'C:/browser-test/downloads/browser/model/browser-model.gguf' })
+  })
+  await expect(page.getByTitle('入库扫描').first()).toBeVisible()
+  await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
+})
+
 test('external cancel all updates paused download cards', async ({ page }) => {
   await openTab(page, 'downloads', 'download-resume')
   await expect(page.getByTitle('▶ 继续')).toBeVisible()

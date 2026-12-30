@@ -135,7 +135,11 @@ async function main() {
     members(state).some(f => f.task_id === waiter.task_id && f.status === 'paused'), 10000)
   assert.ok(members(pausedWaiter).some(f => f.status === 'active'))
   assert.equal(fs.existsSync(path.join(waitingDir, repo, waiter.path + '.part')), false)
-  await client.mutate('downloads.cancel_all')
+  const identities = group => group.map(file => ({
+    taskId: file.task_id, runId: file.run_id, version: file.version,
+  })).sort((a, b) => a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0)
+  const cliReceipt = await client.mutate('downloads.cancel_all')
+  assert.deepEqual(cliReceipt.cancelled, identities(members(pausedWaiter)))
   await until('detach waiting batch', state => state.active_count === 0 && !members(state).length)
   record('pause-blocked-sibling-without-starting-a-transfer')
 
@@ -154,7 +158,8 @@ async function main() {
   const failed = await until('retryable publication failure', s =>
     find(s, backoffId)?.status === 'error' && s.active_count > 0)
   assert.match(find(failed, backoffId).error, /Failed to finalize download/)
-  await client.mutate('downloads.cancel_all')
+  const failedReceipt = await client.mutate('downloads.cancel_all')
+  assert.deepEqual(failedReceipt, { cancelled: [] })
   await sleep(2600)
   const afterStop = await snapshot()
   assert.equal(afterStop.active_count, 0)
@@ -181,8 +186,10 @@ async function main() {
   const sibling = oldPartial + '.keep'
   assert.ok(fs.statSync(oldPartial).size > 0)
   fs.writeFileSync(sibling, 'unrelated', { flag: 'wx' })
-  await mcp.mutate('downloads.cancel_all')
-  const cancelled = await until('mixed batch settled', s => s.active_count === 0)
+  // Consume the management task result after a replacement has already
+  // started. Its scope must remain the original scheduler transaction.
+  const stopTask = await mcp.tool('downloads.cancel_all', {})
+  const cancelled = await until('mixed batch settled', s => s.active_count === 0 && !find(s, pauseId) && !find(s, liveId))
   assert.equal(find(cancelled, doneId)?.status, 'completed')
   assert.equal(find(cancelled, pauseId), undefined)
   assert.equal(find(cancelled, liveId), undefined)
@@ -196,7 +203,17 @@ async function main() {
   assert.notEqual(newId, pauseId)
   await until('new transfer claims the cleaned destination', state => find(state, newId)?.downloaded > 0)
   assert.ok(fs.statSync(oldPartial).size > 0)
-  await client.mutate('downloads.cancel_all')
+  const prior = await mcp.tool('tasks.get', { id: stopTask.task_id })
+  assert.equal(prior.status, 'succeeded')
+  assert.deepEqual(prior.result.cancelled, identities([find(beforeStop, pauseId), find(beforeStop, liveId)]))
+  const live = await snapshot()
+  assert.equal(find(live, newId).status, 'active')
+  assert.ok(!prior.result.cancelled.some(run => run.taskId === newId))
+  const nextReceipt = await mcp.mutate('downloads.cancel_all')
+  assert.deepEqual(nextReceipt.cancelled, identities([find(live, newId)]))
+  record('late-cancel-receipt-excludes-active-replacement', {
+    previous: prior.result.cancelled, replacement: nextReceipt.cancelled,
+  })
   await until('replacement drained', state => state.active_count === 0 && !find(state, newId))
   assert.equal(fs.readFileSync(sibling, 'utf8'), 'unrelated')
   record('cleanup-removes-only-owned-partials-and-allows-destination-reuse')

@@ -5,6 +5,8 @@ import type { StoreApi } from 'zustand'
 import { formatStartupCommand } from './commandFormatting'
 import { getManagementRevision, hasUnsavedManagementChanges } from './managementRevision'
 import { beginEngineInventoryRequest, beginModelInventoryRequest, isCurrentEngineInventoryRequest, isCurrentModelInventoryRequest } from './bootstrap'
+import { missingRuns, withoutCancelled } from './downloadCancellation'
+import type { DownloadRun } from './types'
 import { refreshWorkerInventory } from './workerInventory'
 import type {
   AppState,
@@ -169,7 +171,10 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
   let managementDownloadRefresh = 0
   let managementReloadPending = false
   let managementReloadAgain = false
-  registerListener<{ operation: string; revision: number; status?: string; resource_id?: string; download_effect?: { clear_statuses?: string[]; cancel_all?: boolean; deleted_file?: string } | null }>(store, 'management-config-changed', (event) => {
+  registerListener<{ cancelled: DownloadRun[] }>(store, 'download-batch-cancelled', event => {
+    store.getState().applyDownloadCancellation(event.payload.cancelled)
+  })
+  registerListener<{ operation: string; revision: number; status?: string; resource_id?: string; download_effect?: { clear_statuses?: string[]; cancel_all?: boolean; cancelled?: DownloadRun[]; deleted_file?: string } | null }>(store, 'management-config-changed', (event) => {
     const operation = event.payload.operation
     const report = (error: unknown) => !isDisposed() && store.getState().addRuntimeWarning(`管理状态同步失败：${String(error)}`)
     if (event.payload.status === 'succeeded') {
@@ -198,25 +203,29 @@ function registerManagementListeners({ store, registerListener, isDisposed }: Li
       queueChanged()
       const refresh = ++managementDownloadRefresh
       const effect = event.payload.download_effect
-      if (effect) {
+      const legacy = effect?.cancel_all && effect.cancelled == null
+        ? store.getState().legacyCancellationCandidates()
+        : null
+      if (effect?.cancelled) store.getState().applyDownloadCancellation(effect.cancelled)
+      if (effect?.deleted_file || effect?.clear_statuses) {
         store.setState(state => {
           const tasks = { ...state.downloadTasks }
           for (const [id, task] of Object.entries(tasks)) {
             if (effect.deleted_file === id || effect.clear_statuses?.includes(task.status)) delete tasks[id]
-            else if (effect.cancel_all && ['active', 'paused', 'pausing', 'queued'].includes(task.status)) {
-              tasks[id] = { ...task, status: 'cancelled', speed: 0 }
-            }
           }
-          return { downloadTasks: tasks, ...(effect.cancel_all ? { downloadQueue: [] } : {}) }
+          return { downloadTasks: tasks }
         })
       }
+      const read = store.getState().beginDownloadRead()
       void invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
         .then(snapshot => {
           if (isDisposed() || refresh !== managementDownloadRefresh) return
-          store.getState().restoreDownloadQueue(snapshot.queue)
+          if (legacy) store.getState().applyDownloadCancellation(missingRuns(legacy, snapshot.queue))
+          const queue = withoutCancelled(snapshot.queue, read.cancelled)
+          store.getState().restoreDownloadQueue(queue)
           window.__downloadSnapshotMeta = snapshot
           window.dispatchEvent(new Event('lsm-download-settings-changed'))
-        }).catch(report)
+        }).catch(report).finally(read.finish)
     }
     if (event.payload.revision === getManagementRevision()) return
     if (hasUnsavedManagementChanges(store.getState())) {

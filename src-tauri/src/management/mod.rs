@@ -242,20 +242,18 @@ impl Host {
             } else {
                 "failed"
             };
+            // Copy the exact cancellation receipt before the bounded task
+            // journal can omit an oversized result.
+            let download_effect = match (request.operation.as_str(), &result) {
+                ("downloads.clear", Ok(_)) => json!({"clear_statuses":request.arguments["statuses"]}),
+                ("downloads.cancel_all", Ok(receipt)) => receipt.clone(),
+                ("downloads.delete_file", Ok(_)) => json!({"deleted_file":request.arguments["id"]}),
+                _ => Value::Null,
+            };
             if let Err(error) = host.update_task(&task_copy, status, Some(result)) {
                 eprintln!("management task persistence failed: {}", error.message);
             }
             host.cancellations.lock().unwrap().remove(&task_copy);
-            let download_effect = if status == "succeeded" {
-                match request.operation.as_str() {
-                    "downloads.clear" => json!({"clear_statuses":request.arguments["statuses"]}),
-                    "downloads.cancel_all" => json!({"cancel_all":true}),
-                    "downloads.delete_file" => json!({"deleted_file":request.arguments["id"]}),
-                    _ => Value::Null,
-                }
-            } else {
-                Value::Null
-            };
             let _ = host.app.emit("management-config-changed", json!({"operation":request.operation,"revision":crate::commands::config::management_revision(),"download_effect":download_effect,"status":status,"resource_id":request.arguments.get("id")}));
         });
         Ok(json!({"task_id":task_id,"status":"queued"}))

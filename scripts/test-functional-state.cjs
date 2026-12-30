@@ -121,6 +121,163 @@ async function managementInventoryOrdering() {
     }
   }
 }
+async function cancelAllOrdering() {
+  const old = { taskId: 'a', runId: 'run-a', version: 1 }
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const file = (id, run = 'run-' + id, version = 1) => ({
+    name: id + '.gguf', path: id + '.gguf', file_type: 'model', size: 100,
+    task_id: id, run_id: run, version, status: 'queued',
+  })
+  const group = files => ({ id: 'batch', repo_id: 'test/repo', save_dir: 'models',
+    source: 'huggingface', status: 'queued', files })
+  const seed = () => {
+    reset()
+    state.instances = []
+    state.restoreDownloadQueue([group([file('a'), file('b')])])
+  }
+  const queued = () => state.downloadQueue.flatMap(entry => entry.files.map(f => f.task_id)).sort()
+  const add = () => state.addToDownloadQueue({ repoId: 'test/repo', source: 'huggingface',
+    saveDir: 'models', files: [{ name: 'new.gguf', task_id: 'new', path: 'new.gguf', size: 100 }] })
+  const external = effect => emit('management-config-changed',
+    { operation: 'downloads.cancel_all', revision: 0, status: 'succeeded', download_effect: effect })
+
+  seed()
+  state.restoreDownloadQueue([{ ...group([{ ...file('a'), status: 'active' }, file('b')]), status: 'active' }])
+  assert.equal(state.downloadTasks.a.status, 'active')
+  assert.equal(state.downloadTasks.b.status, 'queued')
+  assert.deepEqual(queued(), [], 'an admitted batch must not return to the waiting list through a queued sibling')
+
+  seed()
+  invokeHook = async () => {}
+  assert.equal(await add(), true)
+  const replacement = state.downloadTasks.new
+  state.restoreDownloadQueue([{ ...group([file('new', 'previous', replacement.version)]), status: 'active' }])
+  assert.equal(state.downloadTasks.new.runId, replacement.runId)
+  assert.equal(state.downloadTasks.new.status, 'queued')
+  assert.deepEqual(queued(), ['a', 'b', 'new'], 'an older run in a late snapshot must not hide a newer enqueue')
+
+  seed()
+  let finish
+  invokeHook = cmd => cmd === 'cancel_all_downloads' ? new Promise(resolve => { finish = resolve }) : Promise.resolve()
+  const stopping = state.cancelAllDownloads()
+  assert.equal(await add(), true)
+  finish({ cancelled: [old] })
+  await stopping
+  assert.equal(state.downloadTasks.new.status, 'queued', 'a late response cannot cancel a new task')
+  assert.equal(state.downloadTasks.a.status, 'cancelled')
+  assert.deepEqual(queued(), ['b', 'new'], 'only matching files leave a mixed batch')
+  assert.equal(state.downloadTasks.b.status, 'queued')
+  invokeHook = async () => ({ cancelled: [] })
+  await state.cancelAllDownloads()
+  assert.deepEqual(queued(), ['b', 'new'], 'an empty receipt is a no-op')
+
+  for (const [run, version] of [['run-a', 2], ['replacement', 1], ['replacement', 2]]) {
+    seed()
+    state.downloadTasks.a = { ...state.downloadTasks.a, runId: run, version, status: 'active' }
+    invokeHook = async () => ({ queue: [group([file('a'), file('b')])] })
+    external({ cancel_all: true, cancelled: [old] })
+    await tick()
+    assert.equal(state.downloadTasks.a.status, 'active')
+    assert.equal(state.downloadTasks.a.runId, run)
+    assert.deepEqual(queued(), ['b'])
+  }
+
+  seed()
+  let enqueued, reads = 0, refreshed = false
+  window.addEventListener('lsm-download-settings-changed', () => { refreshed = true }, { once: true })
+  invokeHook = async (cmd, args) => {
+    if (cmd === 'enqueue_download_queue') enqueued = args.entry
+    if (cmd !== 'get_download_manager_snapshot') return
+    if (++reads === 1) return new Promise(resolve => { finish = resolve })
+    // A revision-aware reader can request a new snapshot after the enqueue.
+    return { queue: [group([file('b')]), enqueued] }
+  }
+  external({ cancel_all: true, cancelled: [old] })
+  assert.equal(await add(), true)
+  finish({ queue: [group([file('b')])] })
+  await tick()
+  assert.equal(refreshed, true, 'the delayed management snapshot must finish applying')
+  assert.deepEqual(queued(), ['b', 'new'], 'an earlier snapshot must retain a concurrent enqueue')
+  const task = state.downloadTasks.new
+  emit('download-progress', { taskId: 'new', runId: task.runId, version: task.version, fileName: task.fileName,
+    source: task.source, repoId: task.repoId, downloaded: 11, total: 100 })
+  assert.equal(state.downloadTasks.new.status, 'active')
+  assert.equal(state.downloadTasks.new.downloaded, 11)
+
+  seed()
+  invokeHook = async () => ({ queue: [group([file('b')])] })
+  external({ cancel_all: true })
+  await tick()
+  assert.equal(state.downloadTasks.a.status, 'cancelled')
+  assert.equal(state.downloadTasks.b.status, 'queued', 'legacy events cannot cancel a live backend task')
+  assert.deepEqual(queued(), ['b'])
+
+  seed()
+  invokeHook = cmd => cmd === 'cancel_all_downloads' ? new Promise(resolve => { finish = resolve }) :
+    Promise.resolve({ queue: [group([file('b')])] })
+  const legacy = state.cancelAllDownloads()
+  await add()
+  finish(null)
+  await legacy
+  assert.equal(state.downloadTasks.a.status, 'cancelled')
+  assert.deepEqual(queued(), ['b', 'new'])
+  seed()
+  invokeHook = cmd => cmd === 'enqueue_download_queue' ? new Promise(resolve => { finish = resolve }) :
+    Promise.resolve({ queue: [] })
+  const adding = add()
+  external({ cancel_all: true })
+  await tick()
+  finish()
+  await adding
+  assert.equal(state.downloadTasks.new.status, 'queued', 'legacy empty snapshot cannot cancel optimistic enqueue')
+  assert.deepEqual(queued(), ['new'])
+
+  seed()
+  emit('download-batch-cancelled', { cancelled: [old] })
+  emit('download-batch-cancelled', { cancelled: [old] })
+  assert.equal(state.downloadTasks.a.status, 'cancelled')
+  assert.deepEqual(queued(), ['b'])
+
+  seed()
+  invokeHook = () => new Promise(resolve => { finish = resolve })
+  emit('management-config-changed', { operation: 'downloads.add', revision: 0 })
+  emit('download-batch-cancelled', { cancelled: [{ taskId: 'unseen', runId: 'run-unseen', version: 1 }] })
+  finish({ queue: [group([file('unseen'), file('b')])] })
+  await tick()
+  assert.notEqual(state.downloadTasks.unseen?.status, 'queued', 'a stale read cannot import a cancelled task')
+  assert.ok(!queued().includes('unseen'))
+  assert.ok(queued().includes('b'))
+
+  seed()
+  state.downloadTasks.a.status = 'paused'
+  let snapshotReply, resumeReply
+  invokeHook = cmd => cmd === 'resume_all_downloads'
+    ? new Promise(resolve => { resumeReply = resolve })
+    : new Promise(resolve => { snapshotReply = resolve })
+  const pendingResume = state.resumeAllDownloads()
+  emit('management-config-changed', { operation: 'downloads.add', revision: 0 })
+  const resumed = { taskId: 'a', runId: 'newer', version: 2 }
+  emit('download-batch-cancelled', { cancelled: [resumed] })
+  snapshotReply({ queue: [group([{ ...file('a', 'newer', 2), status: 'active' }])] })
+  await tick()
+  invokeHook = async () => ({ queue: [] })
+  resumeReply([resumed])
+  await pendingResume
+  assert.equal(state.downloadTasks.a.status, 'cancelled', 'a delayed snapshot must not revive the cancelled resume')
+
+  for (const all of [false, true]) for (const cancelVersion of [1, 2]) {
+    seed()
+    state.downloadTasks.a.status = 'paused'
+    const next = { taskId: 'a', runId: 'next', version: 2 }
+    invokeHook = cmd => cmd === (all ? 'resume_all_downloads' : 'resume_download_task') ? new Promise(resolve => { finish = resolve }) :
+      Promise.resolve({ queue: [group([file('b')])] })
+    const resuming = all ? state.resumeAllDownloads() : state.resumeDownloadTask('a')
+    external({ cancelled: [cancelVersion === 1 ? old : next] })
+    finish(all ? [next] : next)
+    await resuming
+    assert.equal(state.downloadTasks.a.status, cancelVersion === 1 ? 'queued' : 'cancelled')
+  }
+}
 async function workerPageRefreshOrdering() {
   const { refreshWorkerInventory } = require(path.join(root, 'src/store/workerInventory.ts'))
   reset(); state.instances = []; state.workers = []
@@ -168,6 +325,7 @@ async function workerPageRefreshOrdering() {
   await enqueueFailure()
   await managementInventoryOrdering()
   await workerPageRefreshOrdering()
+  await cancelAllOrdering()
   reset()
   state.instances = []
   const reloads = []
@@ -194,7 +352,7 @@ async function workerPageRefreshOrdering() {
   emit('download-removed', { fileName: 'same.gguf', version: 2 })
   assert.deepEqual(state.downloadTasks, {})
   // A delayed batch event must not corrupt retained history for this very run.
-  invokeHook = async () => ({})
+  invokeHook = async () => ({ cancelled: [] })
   for (const status of ['completed', 'error', 'paused', 'pausing', 'active', 'queued']) {
     const payload = { taskId: status, runId: 'run-' + status, repoId: 'test/repo',
       fileName: status + '.gguf', version: 7, source: 'huggingface' }

@@ -1,7 +1,8 @@
 import { invokeWithQueueRevision as invoke, queueChanged } from './downloadIpc'
 import { mergeRestoredDownloadTask } from './downloadMerge'
 import type { AppStoreGet, AppStoreSet } from './helpers'
-import type { AppState, DownloadManagerSnapshot, DownloadProgress, MsFileEntry, PersistedQueueEntry } from './types'
+import type { AppState, DownloadManagerSnapshot, DownloadProgress, DownloadRun, MsFileEntry, PersistedQueueEntry } from './types'
+import { canCancel, cancellationPatch, mergePendingQueue, missingRuns, runKey, staleFile, taskRun, withoutCancelled } from './downloadCancellation'
 import { pathsEqual } from '../utils/path'
 
 type ResumeDownloadTaskResult = {
@@ -120,6 +121,9 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
   | 'persistQueue'
   | 'resumeAllDownloads'
   | 'pauseAllDownloads'
+  | 'beginDownloadRead'
+  | 'legacyCancellationCandidates'
+  | 'applyDownloadCancellation'
   | 'cancelAllDownloads'
   | 'clearCompletedDownloadTasks'
   | 'clearFailedDownloadTasks'
@@ -127,7 +131,16 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
   | 'redownloadFile'
   | 'moveQueueEntry'
 > {
+  const pendingReads = new Set<Set<string>>()
+  function beginDownloadRead() {
+    const cancelled = new Set<string>()
+    pendingReads.add(cancelled)
+    return { cancelled, finish: () => { pendingReads.delete(cancelled) } }
+  }
+  const enqueuing = new Set<string>()
+
   return {
+    beginDownloadRead,
     setDownloadTasks: (tasks) => set({ downloadTasks: tasks }),
     addToDownloadQueue: async (entry) => {
       const state = get()
@@ -189,6 +202,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
           .filter((taskId): taskId is string => Boolean(taskId))
           .map(taskId => [taskId, tasks[taskId]]),
       )
+      const runKeys = Object.values(taskUpdates).map(task => runKey(taskRun(task)))
+      for (const key of runKeys) enqueuing.add(key)
       // Register identities before the backend can emit events for this run.
       set(current => ({
         downloadTasks: { ...current.downloadTasks, ...taskUpdates },
@@ -210,6 +225,8 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         const message = error instanceof Error ? error.message : String(error)
         get().addRuntimeWarning(`download enqueue failed: ${message}`)
         return false
+      } finally {
+        for (const key of runKeys) enqueuing.delete(key)
       }
       return true
     },
@@ -298,10 +315,12 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       }
     },
     resumeDownloadTask: async (taskId) => {
+      const { cancelled, finish } = beginDownloadRead()
       try {
         const resumed = await invoke<ResumeDownloadTaskResult>('resume_download_task', { taskId })
         const task = get().downloadTasks[taskId]
-        if (!task) return
+        if (!task || (task.version ?? 0) > resumed.version) return
+        if (task.version === resumed.version && (task.runId !== resumed.runId || !canCancel(task))) return
 
         set({
           downloadTasks: {
@@ -310,7 +329,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
               ...task,
               runId: resumed.runId,
               version: resumed.version,
-              status: 'queued',
+              status: cancelled.has(runKey(resumed)) ? 'cancelled' : 'queued',
               speed: 0,
               error: undefined,
               updatedAt: Date.now(),
@@ -322,10 +341,12 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         // may precede that identity's reply, so reconcile an authoritative snapshot.
         queueChanged()
         const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-        get().restoreDownloadQueue(snapshot.queue)
+        get().restoreDownloadQueue(withoutCancelled(snapshot.queue, cancelled))
       } catch (error) {
         console.error(error)
         get().addRuntimeWarning(`download resume failed: ${errorMessage(error)}`)
+      } finally {
+        finish()
       }
     },
     restoreDownloadQueue: (entries) => {
@@ -336,6 +357,7 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
         const saveDir = entry.save_dir || 'models'
         for (const file of entry.files) {
           const taskId = file.task_id || crypto.randomUUID()
+          if (staleFile(tasks[taskId], file)) continue
           if (tasks[taskId]?.status === 'completed' && (tasks[taskId].version ?? 0) >= (file.version ?? 0)) continue
 
           tasks[taskId] = mergeRestoredDownloadTask(tasks[taskId], file, {
@@ -368,15 +390,17 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
           }
         }
       }
-      set({ downloadTasks: tasks, downloadQueue: restoredQueue })
+      set({ downloadTasks: tasks, downloadQueue: mergePendingQueue(get(), restoredQueue, tasks, entries) })
     },
     ...createQueueOrdering(set, get),
     resumeAllDownloads: async () => {
+      const { cancelled, finish } = beginDownloadRead()
       let identities: Array<{ taskId: string; runId: string; version: number }> = []
       try {
         identities = await invoke<Array<{ taskId: string; runId: string; version: number }>>('resume_all_downloads')
       } catch (error) {
         console.error(error)
+        finish()
         get().addRuntimeWarning(`resume all downloads failed: ${errorMessage(error)}`)
         return
       }
@@ -384,10 +408,11 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       const tasks = { ...get().downloadTasks }
       const identityByTaskId = new Map(identities.map(identity => [identity.taskId, identity]))
       for (const [id, identity] of identityByTaskId) {
-        if (tasks[id] && (tasks[id].status === 'paused' || tasks[id].status === 'pausing')) {
+        if (tasks[id] && (tasks[id].version ?? 0) < identity.version &&
+          ['paused', 'pausing', 'cancelled'].includes(tasks[id].status)) {
           tasks[id] = {
             ...tasks[id],
-            status: 'queued',
+            status: cancelled.has(runKey(identity)) ? 'cancelled' : 'queued',
             speed: 0,
             error: undefined,
             completedAt: undefined,
@@ -401,9 +426,11 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       try {
         queueChanged()
         const snapshot = await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')
-        get().restoreDownloadQueue(snapshot.queue)
+        get().restoreDownloadQueue(withoutCancelled(snapshot.queue, cancelled))
       } catch (error) {
         get().addRuntimeWarning(`download resume synchronization failed: ${errorMessage(error)}`)
+      } finally {
+        finish()
       }
     },
     pauseAllDownloads: async () => {
@@ -428,22 +455,27 @@ export function createDownloadSlice(set: AppStoreSet, get: AppStoreGet): Pick<
       })
       set({ downloadTasks: tasks, downloadQueue })
     },
+    legacyCancellationCandidates: () => Object.values(get().downloadTasks)
+      .filter(canCancel).map(taskRun).filter(run => !enqueuing.has(runKey(run))),
+    applyDownloadCancellation: runs => {
+      if (!runs.length) return
+      const keys = new Set(runs.map(runKey))
+      for (const pending of pendingReads) {
+        for (const key of keys) pending.add(key)
+      }
+      set(state => cancellationPatch(state, keys))
+    },
     cancelAllDownloads: async () => {
+      const before = get().legacyCancellationCandidates()
       try {
-        await invoke('cancel_all_downloads')
+        const result = await invoke<{ cancelled: DownloadRun[] } | null>('cancel_all_downloads')
+        const runs = result?.cancelled ?? missingRuns(before,
+          (await invoke<DownloadManagerSnapshot>('get_download_manager_snapshot')).queue)
+        get().applyDownloadCancellation(runs)
       } catch (error) {
         console.error(error)
         get().addRuntimeWarning(`cancel all downloads failed: ${errorMessage(error)}`)
-        return
       }
-
-      const tasks = { ...get().downloadTasks }
-      for (const id of Object.keys(tasks)) {
-        if (['active', 'paused', 'pausing', 'queued'].includes(tasks[id].status)) {
-          tasks[id] = { ...tasks[id], status: 'cancelled', speed: 0 }
-        }
-      }
-      set({ downloadTasks: tasks, downloadQueue: [] })
     },
     clearCompletedDownloadTasks: async () => {
       try {
